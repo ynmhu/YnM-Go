@@ -16,6 +16,35 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMDb"
 )
 
+// formatUptime: Go duration stringet (pl. "660h51m0s") alakít át
+// "27d 12h 51m 0s" formára. 24 óra alatt nem írja ki a napot.
+func formatUptime(s string) string {
+	d, err := time.ParseDuration(strings.TrimSpace(s))
+	if err != nil {
+		return s // ha nem parse-olható, marad az eredeti
+	}
+
+	total := int64(d.Seconds())
+	if total < 0 {
+		total = 0
+	}
+
+	days := total / 86400
+	hours := (total % 86400) / 3600
+	minutes := (total % 3600) / 60
+	seconds := total % 60
+
+	if days > 0 {
+		return fmt.Sprintf("%dd %dh %dm %ds", days, hours, minutes, seconds)
+	}
+	if hours > 0 {
+		return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
+	}
+	if minutes > 0 {
+		return fmt.Sprintf("%dm %ds", minutes, seconds)
+	}
+	return fmt.Sprintf("%ds", seconds)
+}
 type StatusPlugin struct {
 	client      *YnMIrC.Client
 	adminPlugin *owner.YnmAdminPlugin
@@ -211,8 +240,8 @@ func (p *StatusPlugin) BasicStatusCommand(channel string) {
 	}
 
 	p.client.SendMessage(channel, fmt.Sprintf("🤖 Bot: %s (%s) | %s %s", botNick, version, connStatus, tlsStatus))
-	p.client.SendMessage(channel, fmt.Sprintf("🕒 Uptime: %s | Max: %s", botUptimeStr, botMaxUptimeStr))
-	p.client.SendMessage(channel, fmt.Sprintf("🔌 Max connect: %s | 🖥️ Server: %s", botMaxConnectStr, server))
+	p.client.SendMessage(channel, fmt.Sprintf("🕒 Uptime: %s | Max: %s", formatUptime(botUptimeStr), formatUptime(botMaxUptimeStr)))
+	p.client.SendMessage(channel, fmt.Sprintf("🔌 Max connect: %s | 🖥️ Server: %s", formatUptime(botMaxConnectStr), server))
 	p.client.SendMessage(channel, fmt.Sprintf("🧠 RAM: %.1fMB | 🔄 CPU: %.1f%% | 🧵 %s", ramUsedMB, cpuPercent, loadAvg))
 	p.client.SendMessage(channel, fmt.Sprintf("🌐 Network: %s | 💾 Disk: %s", networkTraffic, diskUsage))
 	p.client.SendMessage(channel, fmt.Sprintf("📡 Channels: %d | 🏆 Owner: %s | 👥 Total Users: %d", channelCount, owner, totalUsers))
@@ -327,8 +356,8 @@ func (p *StatusPlugin) DetailedStatusCommand(channel string) {
 	p.client.SendMessage(channel, fmt.Sprintf("🤖 Bot: %s | Verzió: %s | Go: %s", botNick, version, goVersion))
 	p.client.SendMessage(channel, fmt.Sprintf("⚡ PID: %d | Útvonal: %s", pid, execPath))
 	p.client.SendMessage(channel, fmt.Sprintf("🔗 Kapcsolat: %s | %s", connStatus, tlsStatus))
-	p.client.SendMessage(channel, fmt.Sprintf("⏱️ Bot uptime: %s | Max uptime: %s", botUptimeStr, botMaxUptimeStr))
-	p.client.SendMessage(channel, fmt.Sprintf("🔌 Max connect: %s | Server uptime: %s", botMaxConnectStr, serverUptimeStr))
+	p.client.SendMessage(channel, fmt.Sprintf("⏱️ Bot uptime: %s | Max uptime: %s", formatUptime(botUptimeStr), formatUptime(botMaxUptimeStr)))
+	p.client.SendMessage(channel, fmt.Sprintf("🔌 Max connect: %s | Server uptime: %s", formatUptime(botMaxConnectStr), formatUptime(serverUptimeStr)))
 	p.client.SendMessage(channel, fmt.Sprintf("🧠 RAM: %.1fMB (Process: %.1fMB) | 🔄 CPU: %.1f%%", ramUsedMB, processMemoryMB, cpuPercent))
 	p.client.SendMessage(channel, fmt.Sprintf("🧵 Threads: %d | Load: %s", threadCount, loadAvg))
 	p.client.SendMessage(channel, fmt.Sprintf("🌐 Hálózat: %s", networkTraffic))
@@ -576,7 +605,7 @@ func (p *StatusPlugin) GlobalStatsCommand(channel string) {
 	)
 
 	err := p.Db.SQL.QueryRow(`
-		SELECT globaladmins, globalmods, globalvips, owner 
+		SELECT globaladmins, globalmods, globalvips, owner, total_users
 		FROM bot_stats 
 		WHERE key = 'YnM-Go'
 		ORDER BY last_updated DESC LIMIT 1

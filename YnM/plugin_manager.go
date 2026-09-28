@@ -155,6 +155,7 @@ func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels 
 		"hirek":           cfg.Plugins.EnableHirek,
 		"bruteforce":            cfg.Plugins.EnableBruteforceAttack,
 		"resourcemonitor":	cfg.Plugins.EnableResourceMonitor,
+		"diskmonitor":	cfg.Plugins.EnableDiskMonitor,
 		"webhook":         cfg.Plugins.EnableWebhook,
 		"external":		cfg.Plugins.EnableExternalTrigger,
 		"movie":           cfg.Plugins.EnableMovie,
@@ -719,6 +720,23 @@ if cfg.Plugins.EnableAlexa {
 		pm.manager.Register(resourcePlugin)
 		// log.Printf("✅ ResourceMonitor plugin regisztrálva")
 	}	
+
+	//		Disk Monitor Plugin (mountpoint + SMART, óránként)
+	if cfg.Plugins.EnableDiskMonitor {
+		diskMonitorCfg, err := ynm.LoadDiskMonitorConfig()
+		if err != nil {
+			log.Printf("⚠️ Disk Monitor config betöltési hiba: %v (kikapcsolva)", err)
+		} else {
+			diskMonitorPlugin, err := ynm.NewDiskMonitorPlugin(bot, diskMonitorCfg.MChan)
+			if err != nil {
+				log.Printf("⚠️ DiskMonitor plugin inicializálási hiba: %v (kikapcsolva)", err)
+			} else {
+				pm.manager.Register(diskMonitorPlugin)
+				diskMonitorPlugin.Start()
+				log.Printf("✅ Disk Monitor plugin regisztrálva (%d mount, %d device)", len(diskMonitorCfg.Mounts), len(diskMonitorCfg.Devices))
+			}
+		}
+	}
 	//		IMDB Plugin
 	if cfg.Plugins.EnableImdb {
 		 imdbCfg, err := ynm.LoadIMDBConfig("YnMConfig/ynm.yaml")
@@ -1292,6 +1310,10 @@ if cfg.Plugins.EnableWebhook {
 	case *ynm.ServiceMonitorPlugin:
 		p.Stop()
 		log.Printf("🛑 Service Monitor plugin leállítva")
+
+	case *ynm.DiskMonitorPlugin:
+		p.Stop()
+		log.Printf("🛑 Disk Monitor plugin leállítva")
 
 	case *ynm.ChatGPTPlugin:
 		// Nincs specifikus cleanup, csak logolás

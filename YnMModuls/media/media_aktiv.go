@@ -160,7 +160,7 @@ func GetJellyfinUsers(jellyfinURL, jellyfinToken string) ([]JellyfinUser, error)
 		return nil, err
 	}
 
-	req.Header.Set("X-Emby-Token", jellyfinToken)
+	req.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 	req.Header.Set("Accept", "application/json")
 
 	client := &http.Client{Timeout: 15 * time.Second}

@@ -195,6 +195,7 @@ type PluginConfig struct {
 	EnableHirek       bool `yaml:"enable_hirek"`
 	EnableBruteforceAttack         bool `yaml:"enable_bruteforce"`
 	EnableResourceMonitor	        bool `yaml:"enable_resource_monitor"`
+	EnableDiskMonitor              bool `yaml:"enable_disk_monitor"`
 	EnableWebhook      bool `yaml:"enable_webhook"`
 	EnableExternalTrigger      bool `yaml:"enable_ExTrigger"`
 	EnableYnMApi		bool `yaml:"enable_ynmapi"`
