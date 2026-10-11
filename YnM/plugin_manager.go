@@ -156,6 +156,8 @@ func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels 
 		"bruteforce":            cfg.Plugins.EnableBruteforceAttack,
 		"resourcemonitor":	cfg.Plugins.EnableResourceMonitor,
 		"diskmonitor":	cfg.Plugins.EnableDiskMonitor,
+		"kapu":			cfg.Plugins.EnableKapu,
+		"mailwatch":	 cfg.Plugins.EnableMailwatch,
 		"webhook":         cfg.Plugins.EnableWebhook,
 		"external":		cfg.Plugins.EnableExternalTrigger,
 		"movie":           cfg.Plugins.EnableMovie,
@@ -737,6 +739,29 @@ if cfg.Plugins.EnableAlexa {
 			}
 		}
 	}
+	//		Kapu Plugin (Home Assistant kapunyitás, csatornák: YnMConfig/kapu.yaml)
+	if cfg.Plugins.EnableKapu {
+		kapuPlugin, err := ynm.NewKapuPlugin(bot, ynmAdminPlugin)
+		if err != nil {
+			log.Printf("⚠️ Kapu plugin inicializálási hiba: %v (kikapcsolva)", err)
+		} else {
+			pm.manager.Register(kapuPlugin)
+			kapuPlugin.Start()
+			log.Printf("✅ Kapu plugin regisztrálva")
+		}
+	}
+	
+	// Mailwatch Plugin (IMAP levélfigyelő, szabályok: YnMConfig/mailwatch.yaml)
+	if cfg.Plugins.EnableMailwatch {
+		mailwatchPlugin, err := ynm.NewMailwatchPlugin(bot)
+		if err != nil {
+			log.Printf("⚠️ Mailwatch plugin inicializálási hiba: %v (kikapcsolva)", err)
+		} else {
+			pm.manager.Register(mailwatchPlugin)
+			mailwatchPlugin.Start()
+			log.Printf("✅ Mailwatch plugin regisztrálva")
+		}
+	}
 	//		IMDB Plugin
 	if cfg.Plugins.EnableImdb {
 		 imdbCfg, err := ynm.LoadIMDBConfig("YnMConfig/ynm.yaml")
@@ -1315,6 +1340,14 @@ if cfg.Plugins.EnableWebhook {
 		p.Stop()
 		log.Printf("🛑 Disk Monitor plugin leállítva")
 
+	case *ynm.KapuPlugin:
+		p.Stop()
+		log.Printf("🛑 Kapu plugin leállítva")
+		
+	case *ynm.MailwatchPlugin:
+		p.Stop()
+		log.Printf("🛑 Mailwatch plugin leállítva")
+		
 	case *ynm.ChatGPTPlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 ChatGPT plugin leállítva")

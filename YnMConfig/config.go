@@ -196,6 +196,8 @@ type PluginConfig struct {
 	EnableBruteforceAttack         bool `yaml:"enable_bruteforce"`
 	EnableResourceMonitor	        bool `yaml:"enable_resource_monitor"`
 	EnableDiskMonitor              bool `yaml:"enable_disk_monitor"`
+	EnableKapu                     bool `yaml:"enable_kapu"`
+	EnableMailwatch bool `yaml:"enable_mailwatch"`
 	EnableWebhook      bool `yaml:"enable_webhook"`
 	EnableExternalTrigger      bool `yaml:"enable_ExTrigger"`
 	EnableYnMApi		bool `yaml:"enable_ynmapi"`

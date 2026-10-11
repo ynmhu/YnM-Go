@@ -1,0 +1,610 @@
+// ==================================================
+//  Szerzői jog © 2025 Markus (markus@ynm.hu)
+//  https://ynm.hu   – főoldal
+//  https://forum.ynm.hu   – hivatalos fórum
+//  https://bot.ynm.hu     – bot oldala és dokumentáció
+//
+//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//  módosítani a szerző írásos engedélye nélkül.
+//
+//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+// ==================================================
+
+package ynm
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+)
+
+// Kapu plugin: Home Assistant REST API-n keresztül nyitja/zárja a kaput,
+// és figyeli, hogy nyitva maradt-e.
+//
+// Felismert alakok (kis/nagybetű, ékezet és a "!" utáni szóköz mindegy):
+//   !kapu nyit  | kapu nyit  | ! kapu nyit
+//   !kapu zar   | kapu zár   | ! kapu zár   ...
+//   !kapu allapot / status / statusz  (és "!" nélkül is)
+//
+// Csak a YnMConfig/kapu.yaml "channels" listájában szereplő IRC csatornákon,
+// legalább min_level jogosultsággal. A config módosítását a plugin magától
+// újratölti, új csatorna felvételéhez nem kell újraindítás.
+
+const kapuConfigPath = "./YnMConfig/kapu.yaml"
+
+// --------------------------------------------------
+// KONFIG STRUKTÚRA
+// --------------------------------------------------
+
+type KapuAction struct {
+	Domain   string `yaml:"domain"`    // pl. cover, switch, button, script
+	Service  string `yaml:"service"`   // pl. open_cover, turn_on, press
+	EntityID string `yaml:"entity_id"` // pl. cover.kapu
+}
+
+type KapuConfig struct {
+	HAURL           string                `yaml:"ha_url"`
+	HAToken         string                `yaml:"ha_token"`
+	StateEntity     string                `yaml:"state_entity"` // állapotlekérdezéshez (ha üres: a "nyit" akció entitása)
+	Channels        []string              `yaml:"channels"`
+	MinLevel        int                   `yaml:"min_level"` // 1=VIP, 2=MOD, 3=ADMIN, 4=OWNER
+	CooldownSeconds int                   `yaml:"cooldown_seconds"`
+	TimeoutSeconds  int                   `yaml:"timeout_seconds"`
+	LogFile         string                `yaml:"log_file"`
+	Actions         map[string]KapuAction `yaml:"actions"`
+
+	// Nyitva maradt kapu figyelése
+	MonitorEnabled         *bool    `yaml:"monitor_enabled"`          // alapból true
+	MonitorIntervalMinutes int      `yaml:"monitor_interval_minutes"` // ellenőrzés gyakorisága
+	MonitorConfirmChecks   int      `yaml:"monitor_confirm_checks"`   // ennyi egymás utáni "nyitva" mérés után riaszt
+	MonitorRepeatMinutes   int      `yaml:"monitor_repeat_minutes"`   // ismételt emlékeztető legfeljebb ennyi percenként
+	MonitorChannels        []string `yaml:"monitor_channels"`         // ha üres: channels
+}
+
+func (c *KapuConfig) channelAllowed(channel string) bool {
+	channel = strings.TrimSpace(channel)
+	if channel == "" {
+		return false
+	}
+	for _, ch := range c.Channels {
+		if strings.EqualFold(strings.TrimSpace(ch), channel) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *KapuConfig) monitorOn() bool {
+	return c.MonitorEnabled == nil || *c.MonitorEnabled
+}
+
+func (c *KapuConfig) alertChannels() []string {
+	if len(c.MonitorChannels) > 0 {
+		return c.MonitorChannels
+	}
+	return c.Channels
+}
+
+func (c *KapuConfig) stateEntityID() string {
+	if e := strings.TrimSpace(c.StateEntity); e != "" {
+		return e
+	}
+	if a, ok := c.Actions["nyit"]; ok {
+		return a.EntityID
+	}
+	return ""
+}
+
+func LoadKapuConfig() (*KapuConfig, error) {
+	data, err := os.ReadFile(kapuConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("nem sikerült megnyitni a config fájlt (%s): %w", kapuConfigPath, err)
+	}
+
+	var cfg KapuConfig
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("YAML feldolgozási hiba: %w", err)
+	}
+
+	cfg.HAURL = strings.TrimRight(strings.TrimSpace(cfg.HAURL), "/")
+	cfg.HAToken = strings.TrimSpace(cfg.HAToken)
+
+	if cfg.HAURL == "" {
+		return nil, fmt.Errorf("ha_url nincs megadva")
+	}
+	if cfg.HAToken == "" || cfg.HAToken == "IDE_A_TOKEN" {
+		return nil, fmt.Errorf("ha_token nincs beállítva (Home Assistant → Profil → Biztonság → Hosszú élettartamú token)")
+	}
+	if len(cfg.Channels) == 0 {
+		return nil, fmt.Errorf("a channels lista üres")
+	}
+
+	// Biztonsági minimum: legalább VIP kell, "bárki" nem engedélyezhető.
+	if cfg.MinLevel < 1 {
+		cfg.MinLevel = 1
+	}
+	if cfg.CooldownSeconds <= 0 {
+		cfg.CooldownSeconds = 10
+	}
+	if cfg.TimeoutSeconds <= 0 {
+		cfg.TimeoutSeconds = 8
+	}
+	if cfg.LogFile == "" {
+		cfg.LogFile = "./data/kapu.log"
+	}
+	if cfg.MonitorIntervalMinutes <= 0 {
+		cfg.MonitorIntervalMinutes = 10
+	}
+	if cfg.MonitorConfirmChecks <= 0 {
+		cfg.MonitorConfirmChecks = 2
+	}
+	if cfg.MonitorRepeatMinutes <= 0 {
+		cfg.MonitorRepeatMinutes = 30
+	}
+
+	// Akciók normalizálása (kisbetű, ékezet nélkül) és ellenőrzése
+	valid := make(map[string]KapuAction)
+	for name, a := range cfg.Actions {
+		key := kapuNormalize(strings.TrimSpace(name))
+		a.Domain = strings.TrimSpace(a.Domain)
+		a.Service = strings.TrimSpace(a.Service)
+		a.EntityID = strings.TrimSpace(a.EntityID)
+		if key == "" || a.Domain == "" || a.Service == "" || a.EntityID == "" {
+			log.Printf("[Kapu] hibás akció kihagyva: %q", name)
+			continue
+		}
+		valid[key] = a
+	}
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("nincs érvényes akció az actions alatt")
+	}
+	cfg.Actions = valid
+
+	return &cfg, nil
+}
+
+// --------------------------------------------------
+// PARANCS FELISMERÉS
+// --------------------------------------------------
+
+var kapuAccentReplacer = strings.NewReplacer(
+	"á", "a", "é", "e", "í", "i", "ó", "o", "ö", "o", "ő", "o", "ú", "u", "ü", "u", "ű", "u",
+)
+
+// kapuNormalize kisbetűsít és eltávolítja a magyar ékezeteket.
+func kapuNormalize(s string) string {
+	return kapuAccentReplacer.Replace(strings.ToLower(s))
+}
+
+func isKapuStatusSub(sub string) bool {
+	return sub == "allapot" || sub == "status" || sub == "statusz"
+}
+
+// parseKapuCommand felismeri a "!kapu nyit", "kapu nyit", "! kapu nyit" stb. alakokat.
+//
+// "!" előtaggal a "!kapu" önmagában is parancs (súgó), és az alparancs után lehet még szöveg.
+// "!" nélkül csak a pontosan kétszavas, ismert alparancsú üzenet számít parancsnak,
+// hogy a sima csevegés ("kapu nyitva van") ne váltson ki semmit.
+func parseKapuCommand(text string, cfg *KapuConfig) (sub string, ok bool) {
+	norm := kapuNormalize(strings.TrimSpace(text))
+	bang := false
+	if strings.HasPrefix(norm, "!") {
+		bang = true
+		norm = strings.TrimSpace(norm[1:])
+	}
+
+	fields := strings.Fields(norm)
+	if len(fields) == 0 || fields[0] != "kapu" {
+		return "", false
+	}
+
+	if bang {
+		if len(fields) == 1 {
+			return "", true // súgó
+		}
+		return fields[1], true
+	}
+
+	if len(fields) != 2 {
+		return "", false
+	}
+	sub = fields[1]
+	if _, known := cfg.Actions[sub]; known || isKapuStatusSub(sub) {
+		return sub, true
+	}
+	return "", false
+}
+
+// --------------------------------------------------
+// PLUGIN STRUCT
+// --------------------------------------------------
+
+type KapuPlugin struct {
+	bot         *YnMIrC.Client
+	adminPlugin *owner.YnmAdminPlugin
+
+	mu      sync.Mutex
+	config  *KapuConfig
+	cfgMod  time.Time
+	lastUse map[string]time.Time
+	logMu   sync.Mutex
+
+	// nyitva maradás figyelése
+	monMu      sync.Mutex
+	openChecks int
+	alerted    bool
+	lastAlert  time.Time
+	stopChan   chan struct{}
+	stopOnce   sync.Once
+}
+
+func NewKapuPlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin) (*KapuPlugin, error) {
+	cfg, err := LoadKapuConfig()
+	if err != nil {
+		return nil, err
+	}
+
+	p := &KapuPlugin{
+		bot:         bot,
+		adminPlugin: adminPlugin,
+		config:      cfg,
+		lastUse:     make(map[string]time.Time),
+		stopChan:    make(chan struct{}),
+	}
+	if info, err := os.Stat(kapuConfigPath); err == nil {
+		p.cfgMod = info.ModTime()
+	}
+	return p, nil
+}
+
+func (p *KapuPlugin) Name() string {
+	return "Kapu"
+}
+
+// currentConfig visszaadja az aktuális configot; ha a fájl módosult, újratölti.
+func (p *KapuPlugin) currentConfig() *KapuConfig {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if info, err := os.Stat(kapuConfigPath); err == nil && info.ModTime().After(p.cfgMod) {
+		p.cfgMod = info.ModTime()
+		if cfg, err := LoadKapuConfig(); err != nil {
+			log.Printf("[Kapu] config újratöltési hiba, a régi marad: %v", err)
+		} else {
+			p.config = cfg
+			log.Printf("[Kapu] config újratöltve (%d csatorna, %d akció)", len(cfg.Channels), len(cfg.Actions))
+		}
+	}
+	return p.config
+}
+
+// --------------------------------------------------
+// START / STOP (nyitva maradt kapu figyelése)
+// --------------------------------------------------
+
+func (p *KapuPlugin) Start() {
+	go func() {
+		// percenként ébred, de a configban megadott időközönként ellenőriz,
+		// így az időköz módosítása is újraindítás nélkül érvénybe lép
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+
+		var last time.Time
+		for {
+			select {
+			case <-ticker.C:
+				cfg := p.currentConfig()
+				if !cfg.monitorOn() {
+					continue
+				}
+				interval := time.Duration(cfg.MonitorIntervalMinutes) * time.Minute
+				if !last.IsZero() && time.Since(last) < interval-5*time.Second {
+					continue
+				}
+				last = time.Now()
+				p.checkGate(cfg)
+			case <-p.stopChan:
+				return
+			}
+		}
+	}()
+}
+
+func (p *KapuPlugin) Stop() {
+	p.stopOnce.Do(func() {
+		close(p.stopChan)
+	})
+}
+
+func (p *KapuPlugin) checkGate(cfg *KapuConfig) {
+	state, err := p.fetchState(cfg)
+	if err != nil {
+		// Hiba esetén a számlálókat nem nullázzuk, nem is riasztunk
+		log.Printf("[Kapu] figyelés: állapot lekérdezési hiba: %v", err)
+		return
+	}
+	state = strings.ToLower(state)
+
+	switch state {
+	case "open":
+		now := time.Now()
+		repeat := time.Duration(cfg.MonitorRepeatMinutes) * time.Minute
+
+		p.monMu.Lock()
+		p.openChecks++
+		checks := p.openChecks
+		shouldAlert := false
+		if checks >= cfg.MonitorConfirmChecks && (!p.alerted || now.Sub(p.lastAlert) >= repeat) {
+			p.alerted = true
+			p.lastAlert = now
+			shouldAlert = true
+		}
+		p.monMu.Unlock()
+
+		if shouldAlert {
+			msg := "⚠️ Figyelem! A kapu nyitva maradt"
+			if mins := (checks - 1) * cfg.MonitorIntervalMinutes; mins > 0 {
+				msg += fmt.Sprintf(" (legalább %d perce)", mins)
+			}
+			msg += "!"
+			if _, ok := cfg.Actions["zar"]; ok {
+				msg += " Zárás: !kapu zar"
+			}
+			p.broadcast(cfg, msg)
+			p.appendLog(cfg, "MONITOR | nyitva maradt riasztás")
+		}
+
+	case "closed":
+		p.monMu.Lock()
+		wasAlerted := p.alerted
+		p.openChecks = 0
+		p.alerted = false
+		p.monMu.Unlock()
+
+		if wasAlerted {
+			p.broadcast(cfg, "🟢 A kapu újra zárva.")
+			p.appendLog(cfg, "MONITOR | kapu újra zárva")
+		}
+
+	default:
+		// opening / closing / unavailable / unknown: nem csinálunk semmit
+	}
+}
+
+func (p *KapuPlugin) broadcast(cfg *KapuConfig, text string) {
+	if p.bot == nil {
+		return
+	}
+	for _, ch := range cfg.alertChannels() {
+		ch = strings.TrimSpace(ch)
+		if ch == "" {
+			continue
+		}
+		p.bot.SendMessage(ch, text)
+	}
+}
+
+// --------------------------------------------------
+// PARANCSKEZELÉS
+// --------------------------------------------------
+
+func (p *KapuPlugin) HandleMessage(msg YnMIrC.Message) string {
+	// gyors előszűrés, hogy ne olvassuk a configot minden üzenetnél
+	if !strings.Contains(kapuNormalize(msg.Text), "kapu") {
+		return ""
+	}
+
+	cfg := p.currentConfig()
+
+	sub, ok := parseKapuCommand(msg.Text, cfg)
+	if !ok {
+		return ""
+	}
+
+	// Csak IRC (hostmask nélkül nincs megbízható azonosítás), és csak az engedélyezett csatornákon.
+	// Máshol szó nélkül figyelmen kívül hagyjuk, hogy ne áruljuk el a parancs létezését.
+	if msg.Sender == "" || !cfg.channelAllowed(msg.Channel) {
+		return ""
+	}
+
+	nick, hostmask := p.adminPlugin.GetEffectiveUser(msg.Sender)
+	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, cfg.MinLevel) {
+		p.logEvent(cfg, msg, "DENIED", "nincs jogosultság")
+		return "❌ Nincs jogosultságod a kapu kezeléséhez."
+	}
+
+	if sub == "" {
+		return p.usage(cfg)
+	}
+
+	// Állapot lekérdezés
+	if isKapuStatusSub(sub) {
+		return p.handleStatus(cfg)
+	}
+
+	action, ok := cfg.Actions[sub]
+	if !ok {
+		return p.usage(cfg)
+	}
+
+	// Cooldown akciónként (spam ellen)
+	if left := p.cooldownLeft(sub, time.Duration(cfg.CooldownSeconds)*time.Second); left > 0 {
+		return fmt.Sprintf("⏳ Várj még %d másodpercet, %s.", int(left.Seconds())+1, msg.Nick)
+	}
+
+	if err := p.callService(cfg, action); err != nil {
+		log.Printf("[Kapu] Home Assistant hiba (%s, %s): %v", sub, msg.Nick, err)
+		p.logEvent(cfg, msg, "ERROR", fmt.Sprintf("%s: %v", sub, err))
+		return "❌ A kapu parancs nem sikerült (Home Assistant nem válaszolt rendesen)."
+	}
+
+	p.logEvent(cfg, msg, "OK", sub)
+	switch sub {
+	case "nyit":
+		return fmt.Sprintf("🚪 Kapunyitás elküldve, %s!", msg.Nick)
+	case "zar":
+		return fmt.Sprintf("🔒 Kapuzárás elküldve, %s!", msg.Nick)
+	default:
+		return fmt.Sprintf("✅ Kapu parancs (%s) elküldve, %s!", sub, msg.Nick)
+	}
+}
+
+func (p *KapuPlugin) usage(cfg *KapuConfig) string {
+	names := make([]string, 0, len(cfg.Actions)+1)
+	for name := range cfg.Actions {
+		names = append(names, "!kapu "+name)
+	}
+	sort.Strings(names)
+	names = append(names, "!kapu allapot")
+	return "Használat: " + strings.Join(names, " | ")
+}
+
+func (p *KapuPlugin) cooldownLeft(key string, d time.Duration) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if last, ok := p.lastUse[key]; ok {
+		if left := d - time.Since(last); left > 0 {
+			return left
+		}
+	}
+	p.lastUse[key] = time.Now()
+	return 0
+}
+
+// --------------------------------------------------
+// HOME ASSISTANT API
+// --------------------------------------------------
+
+func (p *KapuPlugin) callService(cfg *KapuConfig, a KapuAction) error {
+	body, err := json.Marshal(map[string]string{"entity_id": a.EntityID})
+	if err != nil {
+		return err
+	}
+
+	url := fmt.Sprintf("%s/api/services/%s/%s", cfg.HAURL, a.Domain, a.Service)
+	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.HAToken)
+	req.Header.Set("Content-Type", "application/json")
+
+	client := &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return fmt.Errorf("HTTP %s", resp.Status)
+	}
+	return nil
+}
+
+// fetchState lekérdezi a kapu entitás nyers állapotát (open, closed, opening, ...).
+func (p *KapuPlugin) fetchState(cfg *KapuConfig) (string, error) {
+	entity := cfg.stateEntityID()
+	if entity == "" {
+		return "", fmt.Errorf("nincs beállítva állapot entitás (state_entity)")
+	}
+
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s/api/states/%s", cfg.HAURL, entity), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.HAToken)
+
+	client := &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %s", resp.Status)
+	}
+
+	var st struct {
+		State string `json:"state"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		return "", fmt.Errorf("érvénytelen válasz: %w", err)
+	}
+	return st.State, nil
+}
+
+func (p *KapuPlugin) handleStatus(cfg *KapuConfig) string {
+	state, err := p.fetchState(cfg)
+	if err != nil {
+		log.Printf("[Kapu] állapot lekérdezési hiba: %v", err)
+		return "❌ Az állapot nem kérdezhető le (a Home Assistant nem elérhető, vagy az entitás nem található)."
+	}
+	return "🚪 Kapu állapota: " + kapuStateHU(state)
+}
+
+func kapuStateHU(state string) string {
+	switch strings.ToLower(state) {
+	case "open":
+		return "nyitva"
+	case "closed":
+		return "zárva"
+	case "opening":
+		return "nyílik"
+	case "closing":
+		return "záródik"
+	case "on":
+		return "be (on)"
+	case "off":
+		return "ki (off)"
+	case "unavailable":
+		return "nem elérhető"
+	case "unknown", "":
+		return "ismeretlen"
+	default:
+		return state
+	}
+}
+
+// --------------------------------------------------
+// NAPLÓZÁS
+// --------------------------------------------------
+
+func (p *KapuPlugin) logEvent(cfg *KapuConfig, msg YnMIrC.Message, result, detail string) {
+	p.appendLog(cfg, fmt.Sprintf("%s | %s | %s | %s | %s", result, msg.Channel, msg.Nick, msg.Sender, detail))
+}
+
+func (p *KapuPlugin) appendLog(cfg *KapuConfig, line string) {
+	p.logMu.Lock()
+	defer p.logMu.Unlock()
+
+	f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		log.Printf("[Kapu] log fájl hiba: %v", err)
+		return
+	}
+	defer f.Close()
+
+	fmt.Fprintf(f, "[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), line)
+}
+
+func (p *KapuPlugin) OnTick() []YnMIrC.Message {
+	return nil
+}
