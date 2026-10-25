@@ -383,7 +383,7 @@ func SuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 	if err != nil {
 		return err
 	}
-	reqGet.Header.Set("X-Emby-Token", jellyfinToken)
+	reqGet.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 	reqGet.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(reqGet)
@@ -409,7 +409,7 @@ func SuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 		if err != nil {
 			return err
 		}
-		reqUser.Header.Set("X-Emby-Token", jellyfinToken)
+		reqUser.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 		reqUser.Header.Set("Accept", "application/json")
 
 		resp2, err := client.Do(reqUser)
@@ -459,7 +459,7 @@ func SuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 	if err != nil {
 		return err
 	}
-	reqPost.Header.Set("X-Emby-Token", jellyfinToken)
+	reqPost.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 	reqPost.Header.Set("Content-Type", "application/json")
 
 	resp3, err := client.Do(reqPost)
@@ -571,7 +571,7 @@ func UnsuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 	if err != nil {
 		return err
 	}
-	reqGet.Header.Set("X-Emby-Token", jellyfinToken)
+	reqGet.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 	reqGet.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(reqGet)
@@ -596,7 +596,7 @@ func UnsuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 		if err != nil {
 			return err
 		}
-		reqUser.Header.Set("X-Emby-Token", jellyfinToken)
+		reqUser.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 		reqUser.Header.Set("Accept", "application/json")
 
 		resp2, err := client.Do(reqUser)
@@ -644,7 +644,7 @@ func UnsuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 	if err != nil {
 		return err
 	}
-	reqPost.Header.Set("X-Emby-Token", jellyfinToken)
+	reqPost.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, jellyfinToken))
 	reqPost.Header.Set("Content-Type", "application/json")
 
 	resp3, err := client.Do(reqPost)

@@ -56,7 +56,27 @@ type KapuAction struct {
 	EntityID string `yaml:"entity_id"` // pl. cover.kapu
 }
 
+// KapuPresence egy figyelt személy (telefon device_tracker / person entitása + név).
+type KapuPresence struct {
+	Entity string `yaml:"entity"`
+	Name   string `yaml:"name"`
+}
+
+// kapuPresState egy személy utolsó megerősített állapota.
+type kapuPresState struct {
+	home    bool
+	pending int
+}
+
 type KapuConfig struct {
+	// Köztes zónák (pl. a ház körüli külső zónák): ha a telefon ilyenben van,
+	// a jelenlét-figyelő nem tekinti sem hazaérkezésnek, sem távozásnak (GPS-pattogás ellen)
+	PresenceNeutralZones []string `yaml:"presence_neutral_zones"`
+
+	// Kapu bezáródásának jelzése az IRC csatornában (nyitva → zárva váltáskor, alapból be)
+	GateCloseNotify          *bool `yaml:"gate_close_notify"`
+	GateWatchIntervalSeconds int   `yaml:"gate_watch_interval_seconds"`
+
 	HAURL           string                `yaml:"ha_url"`
 	HAToken         string                `yaml:"ha_token"`
 	StateEntity     string                `yaml:"state_entity"` // állapotlekérdezéshez (ha üres: a "nyit" akció entitása)
@@ -73,6 +93,14 @@ type KapuConfig struct {
 	MonitorConfirmChecks   int      `yaml:"monitor_confirm_checks"`   // ennyi egymás utáni "nyitva" mérés után riaszt
 	MonitorRepeatMinutes   int      `yaml:"monitor_repeat_minutes"`   // ismételt emlékeztető legfeljebb ennyi percenként
 	MonitorChannels        []string `yaml:"monitor_channels"`         // ha üres: channels
+
+	// Jelenlét figyelése (hazaérkezés / távozás jelzése)
+	Presences               []KapuPresence `yaml:"presences"` // figyelt személyek listája
+	PresenceEntity          string   `yaml:"presence_entity"`           // pl. device_tracker.sm_s928b vagy person.markus (üres = kikapcsolva)
+	PresenceName            string   `yaml:"presence_name"`             // a név, ami az üzenetben szerepel
+	PresenceIntervalSeconds int      `yaml:"presence_interval_seconds"` // lekérdezés gyakorisága
+	PresenceConfirmChecks   int      `yaml:"presence_confirm_checks"`   // ennyi egymás utáni azonos mérés kell (GPS-ugrás ellen)
+	PresenceChannels        []string `yaml:"presence_channels"`         // ha üres: monitor_channels / channels
 }
 
 func (c *KapuConfig) channelAllowed(channel string) bool {
@@ -90,6 +118,18 @@ func (c *KapuConfig) channelAllowed(channel string) bool {
 
 func (c *KapuConfig) monitorOn() bool {
 	return c.MonitorEnabled == nil || *c.MonitorEnabled
+}
+
+func (c *KapuConfig) gateCloseNotifyOn() bool {
+	return c.GateCloseNotify == nil || *c.GateCloseNotify
+}
+
+// presenceChannelList: ahova a jelenlét- és kapuzárás-üzenetek mennek.
+func (c *KapuConfig) presenceChannelList() []string {
+	if len(c.PresenceChannels) > 0 {
+		return c.PresenceChannels
+	}
+	return c.alertChannels()
 }
 
 func (c *KapuConfig) alertChannels() []string {
@@ -155,6 +195,38 @@ func LoadKapuConfig() (*KapuConfig, error) {
 	if cfg.MonitorRepeatMinutes <= 0 {
 		cfg.MonitorRepeatMinutes = 30
 	}
+	if cfg.PresenceIntervalSeconds <= 0 {
+		cfg.PresenceIntervalSeconds = 60
+	}
+	if cfg.GateWatchIntervalSeconds <= 0 {
+		cfg.GateWatchIntervalSeconds = 10
+	}
+	if cfg.PresenceConfirmChecks <= 0 {
+		cfg.PresenceConfirmChecks = 2
+	}
+	if strings.TrimSpace(cfg.PresenceName) == "" {
+		cfg.PresenceName = "Valaki"
+	}
+
+	// Régi, egyszemélyes forma (presence_entity) is működik, ha nincs presences lista
+	if len(cfg.Presences) == 0 && strings.TrimSpace(cfg.PresenceEntity) != "" {
+		cfg.Presences = []KapuPresence{{Entity: cfg.PresenceEntity, Name: cfg.PresenceName}}
+	}
+	cleaned := make([]KapuPresence, 0, len(cfg.Presences))
+	seen := make(map[string]bool)
+	for _, pr := range cfg.Presences {
+		pr.Entity = strings.TrimSpace(pr.Entity)
+		pr.Name = strings.TrimSpace(pr.Name)
+		if pr.Entity == "" || seen[pr.Entity] {
+			continue
+		}
+		if pr.Name == "" {
+			pr.Name = "Valaki"
+		}
+		seen[pr.Entity] = true
+		cleaned = append(cleaned, pr)
+	}
+	cfg.Presences = cleaned
 
 	// Akciók normalizálása (kisbetű, ékezet nélkül) és ellenőrzése
 	valid := make(map[string]KapuAction)
@@ -250,6 +322,14 @@ type KapuPlugin struct {
 	lastAlert  time.Time
 	stopChan   chan struct{}
 	stopOnce   sync.Once
+
+	// jelenlét figyelése
+	presMu     sync.Mutex
+	presStates map[string]*kapuPresState
+
+	// kapu bezáródásának figyelése
+	gateMu   sync.Mutex
+	lastGate string
 }
 
 func NewKapuPlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin) (*KapuPlugin, error) {
@@ -297,6 +377,8 @@ func (p *KapuPlugin) currentConfig() *KapuConfig {
 // --------------------------------------------------
 
 func (p *KapuPlugin) Start() {
+	go p.presenceLoop()
+	go p.gateWatchLoop()
 	go func() {
 		// percenként ébred, de a configban megadott időközönként ellenőriz,
 		// így az időköz módosítása is újraindítás nélkül érvénybe lép
@@ -376,13 +458,184 @@ func (p *KapuPlugin) checkGate(cfg *KapuConfig) {
 		p.monMu.Unlock()
 
 		if wasAlerted {
-			p.broadcast(cfg, "🟢 A kapu újra zárva.")
+			// ha a kapuzárás-jelzés (gateWatchLoop) be van kapcsolva, az önállóan jelez, ezért itt nem duplikáljuk
+			if !cfg.gateCloseNotifyOn() {
+				p.broadcast(cfg, "🟢 A kapu újra zárva.")
+			}
 			p.appendLog(cfg, "MONITOR | kapu újra zárva")
 		}
 
 	default:
 		// opening / closing / unavailable / unknown: nem csinálunk semmit
 	}
+}
+
+// gateWatchLoop sűrűn nézi a kapu állapotát, hogy a bezáródást azonnal jelezni tudja.
+func (p *KapuPlugin) gateWatchLoop() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	var last time.Time
+	for {
+		select {
+		case <-ticker.C:
+			cfg := p.currentConfig()
+			if !cfg.gateCloseNotifyOn() {
+				continue
+			}
+			interval := time.Duration(cfg.GateWatchIntervalSeconds) * time.Second
+			if !last.IsZero() && time.Since(last) < interval-time.Second {
+				continue
+			}
+			last = time.Now()
+			p.checkGateClosed(cfg)
+		case <-p.stopChan:
+			return
+		}
+	}
+}
+
+// checkGateClosed jelzi, ha a kapu nyitott/nyitódó/záródó állapotból "closed" lett.
+// Az első mérés csak alapállapot; unavailable/unknown esetén az előző állapot marad.
+func (p *KapuPlugin) checkGateClosed(cfg *KapuConfig) {
+	raw, err := p.fetchState(cfg)
+	if err != nil {
+		log.Printf("[Kapu] kapu-figyelés: állapot lekérdezési hiba: %v", err)
+		return
+	}
+	state := strings.ToLower(strings.TrimSpace(raw))
+	switch state {
+	case "open", "opening", "closing", "closed":
+	default:
+		return
+	}
+
+	p.gateMu.Lock()
+	prev := p.lastGate
+	p.lastGate = state
+	p.gateMu.Unlock()
+
+	var msg string
+	switch {
+	case prev == "closed" && (state == "opening" || state == "open"):
+		msg = "🔓 A kapu nyílik."
+	case state == "closed" && (prev == "open" || prev == "opening" || prev == "closing"):
+		msg = "🔒 A kapu bezáródott."
+	default:
+		return
+	}
+	if p.bot != nil {
+		for _, ch := range cfg.presenceChannelList() {
+			ch = strings.TrimSpace(ch)
+			if ch == "" {
+				continue
+			}
+			p.bot.SendMessage(ch, msg)
+		}
+	}
+	p.appendLog(cfg, "GATE | "+msg)
+}
+
+// presenceLoop időnként lekérdezi a jelenlét entitást (device_tracker / person).
+func (p *KapuPlugin) presenceLoop() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	var last time.Time
+	for {
+		select {
+		case <-ticker.C:
+			cfg := p.currentConfig()
+			if len(cfg.Presences) == 0 {
+				continue
+			}
+			interval := time.Duration(cfg.PresenceIntervalSeconds) * time.Second
+			if !last.IsZero() && time.Since(last) < interval-time.Second {
+				continue
+			}
+			last = time.Now()
+			p.checkPresence(cfg)
+		case <-p.stopChan:
+			return
+		}
+	}
+}
+
+// checkPresence jelez, ha az entitás "home" és más állapot között vált.
+// Az első mérés csak alapállapot (indításkor nem szól), a váltást pedig
+// csak akkor jelenti, ha PresenceConfirmChecks egymás utáni mérés megerősíti.
+func (p *KapuPlugin) checkPresence(cfg *KapuConfig) {
+	for _, person := range cfg.Presences {
+		p.checkPerson(cfg, person)
+	}
+}
+
+// checkPerson egy személy jelenlétét ellenőrzi.
+func (p *KapuPlugin) checkPerson(cfg *KapuConfig, person KapuPresence) {
+	entity := person.Entity
+	raw, err := p.fetchEntityState(cfg, entity)
+	if err != nil {
+		log.Printf("[Kapu] jelenlét lekérdezési hiba: %v", err)
+		return
+	}
+	state := strings.ToLower(strings.TrimSpace(raw))
+	if state == "" || state == "unavailable" || state == "unknown" {
+		return
+	}
+	for _, z := range cfg.PresenceNeutralZones {
+		if kapuNormalize(strings.TrimSpace(z)) == kapuNormalize(state) {
+			return // köztes zóna: az utolsó megerősített állapot marad
+		}
+	}
+	atHome := state == "home"
+
+	p.presMu.Lock()
+	if p.presStates == nil {
+		p.presStates = make(map[string]*kapuPresState)
+	}
+	st := p.presStates[entity]
+	if st == nil {
+		// első mérés: csak alapállapot, nem jelez
+		p.presStates[entity] = &kapuPresState{home: atHome}
+		p.presMu.Unlock()
+		return
+	}
+	if atHome == st.home {
+		st.pending = 0
+		p.presMu.Unlock()
+		return
+	}
+	st.pending++
+	if st.pending < cfg.PresenceConfirmChecks {
+		p.presMu.Unlock()
+		return
+	}
+	st.home = atHome
+	st.pending = 0
+	p.presMu.Unlock()
+
+	name := person.Name
+	var msg string
+	if atHome {
+		msg = fmt.Sprintf("🏠 %s hazaért.", name)
+	} else {
+		msg = fmt.Sprintf("🚗 %s elindult hazulról.", name)
+	}
+
+	channels := cfg.PresenceChannels
+	if len(channels) == 0 {
+		channels = cfg.alertChannels()
+	}
+	if p.bot != nil {
+		for _, ch := range channels {
+			ch = strings.TrimSpace(ch)
+			if ch == "" {
+				continue
+			}
+			p.bot.SendMessage(ch, msg)
+		}
+	}
+	p.appendLog(cfg, fmt.Sprintf("PRESENCE | %s | %s", entity, msg))
 }
 
 func (p *KapuPlugin) broadcast(cfg *KapuConfig, text string) {
@@ -524,6 +777,11 @@ func (p *KapuPlugin) fetchState(cfg *KapuConfig) (string, error) {
 	if entity == "" {
 		return "", fmt.Errorf("nincs beállítva állapot entitás (state_entity)")
 	}
+	return p.fetchEntityState(cfg, entity)
+}
+
+// fetchEntityState lekérdezi egy tetszőleges HA entitás nyers állapotát.
+func (p *KapuPlugin) fetchEntityState(cfg *KapuConfig, entity string) (string, error) {
 
 	req, err := http.NewRequest("GET", fmt.Sprintf("%s/api/states/%s", cfg.HAURL, entity), nil)
 	if err != nil {
