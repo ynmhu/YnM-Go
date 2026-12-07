@@ -51,7 +51,7 @@ func (p *WeatherPlugin) OnTick() []YnMIrC.Message {
 }
 
 func (p *WeatherPlugin) getWeatherResponse(location string) string {
-	apiKey := p.config.APIKey
+	apiKey := strings.TrimSpace(p.config.APIKey)
 	if apiKey == "" {
 		return "⚠️ Nincs megadva Google API kulcs."
 	}
@@ -119,7 +119,8 @@ type googleWeatherResponse struct {
 	} `json:"wind"`
 }
 
-type geocodeResponse struct {
+type googleGeocodeResponse struct {
+	Status  string `json:"status"`
 	Results []struct {
 		FormattedAddress string `json:"formatted_address"`
 		Geometry         struct {
@@ -131,9 +132,20 @@ type geocodeResponse struct {
 	} `json:"results"`
 }
 
-func geocodeLocation(apiKey, location string) (float64, float64, string, error) {
-	endpoint := fmt.Sprintf("https://maps.googleapis.com/maps/api/geocode/json?address=%s&key=%s",
-		url.QueryEscape(location), url.QueryEscape(apiKey))
+type openMeteoGeoResponse struct {
+	Results []struct {
+		Name      string  `json:"name"`
+		Country   string  `json:"country"`
+		Latitude  float64 `json:"latitude"`
+		Longitude float64 `json:"longitude"`
+	} `json:"results"`
+}
+
+func geocodeWithGoogle(apiKey, query, lang string) (float64, float64, string, error) {
+	endpoint := fmt.Sprintf(
+		"https://maps.googleapis.com/maps/api/geocode/json?address=%s&language=%s&key=%s",
+		url.QueryEscape(query), url.QueryEscape(lang), url.QueryEscape(apiKey),
+	)
 
 	resp, err := http.Get(endpoint)
 	if err != nil {
@@ -142,7 +154,7 @@ func geocodeLocation(apiKey, location string) (float64, float64, string, error) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return 0, 0, "", fmt.Errorf("geocode HTTP %d", resp.StatusCode)
+		return 0, 0, "", fmt.Errorf("google geocode HTTP %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
@@ -150,44 +162,119 @@ func geocodeLocation(apiKey, location string) (float64, float64, string, error) 
 		return 0, 0, "", err
 	}
 
-	var geo geocodeResponse
+	var geo googleGeocodeResponse
 	if err := json.Unmarshal(body, &geo); err != nil {
 		return 0, 0, "", err
 	}
-	if len(geo.Results) == 0 {
-		return 0, 0, "", fmt.Errorf("helyszín nem található: %s", location)
+
+	if geo.Status != "OK" || len(geo.Results) == 0 {
+		return 0, 0, "", fmt.Errorf("google geocode status: %s", geo.Status)
 	}
 
 	loc := geo.Results[0].Geometry.Location
 	return loc.Lat, loc.Lng, geo.Results[0].FormattedAddress, nil
 }
 
+func geocodeWithOpenMeteo(query, lang string) (float64, float64, string, error) {
+	endpoint := fmt.Sprintf(
+		"https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=%s&format=json",
+		url.QueryEscape(query), url.QueryEscape(lang),
+	)
+
+	resp, err := http.Get(endpoint)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, "", fmt.Errorf("open-meteo geocode HTTP %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, 0, "", err
+	}
+
+	var geo openMeteoGeoResponse
+	if err := json.Unmarshal(body, &geo); err != nil {
+		return 0, 0, "", err
+	}
+
+	if len(geo.Results) == 0 {
+		return 0, 0, "", fmt.Errorf("helyszín nem található: %s", query)
+	}
+
+	r := geo.Results[0]
+	label := r.Name
+	if r.Country != "" {
+		label = fmt.Sprintf("%s, %s", r.Name, r.Country)
+	}
+	return r.Latitude, r.Longitude, label, nil
+}
+
+func resolveCoordinates(apiKey, location, lang string) (float64, float64, string, error) {
+	if lang == "" {
+		lang = "hu"
+	}
+
+	// Első próbálkozás: Google Geocoding API
+	lat, lng, name, err := geocodeWithGoogle(apiKey, location, lang)
+	if err == nil {
+		return lat, lng, name, nil
+	}
+
+	// Kötőjel nélküli próbálkozás Google Geocoding API-val
+	cleaned := strings.TrimSpace(strings.ReplaceAll(location, "-", " "))
+	if cleaned != "" && cleaned != location {
+		if lat, lng, name, err := geocodeWithGoogle(apiKey, cleaned, lang); err == nil {
+			return lat, lng, name, nil
+		}
+	}
+
+	// Dinamikus fallback bármilyen helyszínre Google Geocoding hiba/üres válasz esetén
+	if lat, lng, name, err := geocodeWithOpenMeteo(cleaned, lang); err == nil {
+		return lat, lng, name, nil
+	}
+
+	return 0, 0, "", fmt.Errorf("helyszín nem található: %s", location)
+}
+
+type googleAPIError struct {
+	Error struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Status  string `json:"status"`
+	} `json:"error"`
+}
+
 func getWeather(apiKey, location, units, lang string) (*googleWeatherResponse, error) {
 	cache := loadCache()
 
-	cacheKey := fmt.Sprintf("%s_%s_%s", strings.ToLower(location), units, lang)
+	cleanLang := strings.TrimSpace(lang)
+	if cleanLang == "" {
+		cleanLang = "hu"
+	}
+
+	unitSystem := "METRIC"
+	if strings.EqualFold(strings.TrimSpace(units), "imperial") {
+		unitSystem = "IMPERIAL"
+	}
+
+	cacheKey := fmt.Sprintf("%s_%s_%s", strings.ToLower(strings.TrimSpace(location)), unitSystem, strings.ToLower(cleanLang))
 	if entry, ok := cache[cacheKey]; ok && time.Since(entry.Timestamp) < cacheDuration {
 		data := entry.Data
 		return &data, nil
 	}
 
-	lat, lng, resolvedName, err := geocodeLocation(apiKey, location)
+	lat, lng, resolvedName, err := resolveCoordinates(apiKey, location, cleanLang)
 	if err != nil {
 		return nil, err
 	}
 
-	unitSystem := "METRIC"
-	if strings.EqualFold(units, "imperial") {
-		unitSystem = "IMPERIAL"
-	}
-
-	if lang == "" {
-		lang = "hu"
-	}
-
 	reqURL := fmt.Sprintf(
 		"https://weather.googleapis.com/v1/currentConditions:lookup?key=%s&location.latitude=%.6f&location.longitude=%.6f&unitsSystem=%s&languageCode=%s",
-		url.QueryEscape(apiKey), lat, lng, unitSystem, url.QueryEscape(lang),
+		url.QueryEscape(apiKey), lat, lng, unitSystem, url.QueryEscape(cleanLang),
 	)
 
 	resp, err := http.Get(reqURL)
@@ -196,13 +283,17 @@ func getWeather(apiKey, location, units, lang string) (*googleWeatherResponse, e
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("weather HTTP %d", resp.StatusCode)
-	}
-
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		var apiErr googleAPIError
+		if json.Unmarshal(body, &apiErr) == nil && apiErr.Error.Message != "" {
+			return nil, fmt.Errorf("weather HTTP %d: %s", resp.StatusCode, apiErr.Error.Message)
+		}
+		return nil, fmt.Errorf("weather HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var data googleWeatherResponse
