@@ -7,8 +7,9 @@ package ynm
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 )
 
 const cacheDuration = time.Hour
+
 var cacheFile = filepath.Join("data", "weather_cache.json")
 
 type WeatherPlugin struct {
@@ -33,15 +35,12 @@ func NewWeatherPlugin(bot *YnMIrC.Client, cfg YnMConfig.WeatherConfig) *WeatherP
 	}
 }
 
-// ✅ JAVÍTOTT: HandleMessage visszaadja a választ
 func (p *WeatherPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if strings.HasPrefix(msg.Text, "!ido ") {
 		location := strings.TrimSpace(strings.TrimPrefix(msg.Text, "!ido "))
 		if location == "" {
 			location = p.config.DefaultLocation
 		}
-		
-		// ✅ SZINKRON hívás, nem goroutine!
 		return p.getWeatherResponse(location)
 	}
 	return ""
@@ -51,11 +50,10 @@ func (p *WeatherPlugin) OnTick() []YnMIrC.Message {
 	return []YnMIrC.Message{}
 }
 
-// ✅ ÚJ: Visszaadja a választ string-ként
 func (p *WeatherPlugin) getWeatherResponse(location string) string {
 	apiKey := p.config.APIKey
 	if apiKey == "" {
-		return "⚠️ Nincs megadva OpenWeatherMap API kulcs."
+		return "⚠️ Nincs megadva Google API kulcs."
 	}
 
 	weather, err := getWeather(apiKey, location, p.config.Units, p.config.Language)
@@ -63,90 +61,165 @@ func (p *WeatherPlugin) getWeatherResponse(location string) string {
 		return fmt.Sprintf("🌐 Hiba: %v", err)
 	}
 
-	if weather == nil || weather.Main.Temp == 0 {
+	if weather == nil {
 		return fmt.Sprintf("🌫️ Nem található időjárás: %s", location)
 	}
 
-	unit := map[string]string{"metric": "°C", "imperial": "°F"}[p.config.Units]
-	windUnit := map[string]string{"metric": "m/s", "imperial": "mph"}[p.config.Units]
+	tempUnit := "°C"
+	windUnit := "km/h"
+	if strings.EqualFold(p.config.Units, "imperial") {
+		tempUnit = "°F"
+		windUnit = "mph"
+	}
 
-	reply := fmt.Sprintf("🌦️ %s, %s: %s, %.1f%s (érzet: %.1f%s), páratartalom: %d%%, szél: %.1f %s",
-		weather.Name,
-		weather.Sys.Country,
-		strings.Title(weather.Weather[0].Description),
-		weather.Main.Temp,
-		unit,
-		weather.Main.FeelsLike,
-		unit,
-		weather.Main.Humidity,
-		weather.Wind.Speed,
+	desc := weather.WeatherCondition.Description.Text
+	if desc == "" {
+		desc = weather.WeatherCondition.Type
+	}
+
+	return fmt.Sprintf("🌦️ %s: %s, %.1f%s (érzet: %.1f%s), páratartalom: %d%%, szél: %.1f %s",
+		weather.ResolvedName,
+		desc,
+		weather.Temperature.Degrees,
+		tempUnit,
+		weather.FeelsLikeTemperature.Degrees,
+		tempUnit,
+		weather.RelativeHumidity,
+		weather.Wind.Speed.Value,
 		windUnit,
 	)
-
-	return reply
 }
 
-// ❌ RÉGI FÜGGVÉNY - már nem használjuk
 func (p *WeatherPlugin) replyWeather(channel, location string) {
-	// Ez már nem kell, de meghagyom kompatibilitás miatt
 	response := p.getWeatherResponse(location)
 	if response != "" {
 		p.bot.SendMessage(channel, response)
 	}
 }
 
-type weatherData struct {
-	Name    string `json:"name"`
-	Sys     struct{ Country string } `json:"sys"`
-	Weather []struct {
-		Description string `json:"description"`
-	} `json:"weather"`
-	Main struct {
-		Temp      float64 `json:"temp"`
-		FeelsLike float64 `json:"feels_like"`
-		Humidity  int     `json:"humidity"`
-	} `json:"main"`
-	Wind struct {
-		Speed float64 `json:"speed"`
+type googleWeatherResponse struct {
+	ResolvedName     string `json:"-"`
+	WeatherCondition struct {
+		Type        string `json:"type"`
+		Description struct {
+			Text string `json:"text"`
+		} `json:"description"`
+	} `json:"weatherCondition"`
+	Temperature struct {
+		Degrees float64 `json:"degrees"`
+	} `json:"temperature"`
+	FeelsLikeTemperature struct {
+		Degrees float64 `json:"degrees"`
+	} `json:"feelsLikeTemperature"`
+	RelativeHumidity int `json:"relativeHumidity"`
+	Wind             struct {
+		Speed struct {
+			Value float64 `json:"value"`
+		} `json:"speed"`
 	} `json:"wind"`
 }
 
-func getWeather(apiKey, location, units, lang string) (*weatherData, error) {
-	cache := loadCache()
+type geocodeResponse struct {
+	Results []struct {
+		FormattedAddress string `json:"formatted_address"`
+		Geometry         struct {
+			Location struct {
+				Lat float64 `json:"lat"`
+				Lng float64 `json:"lng"`
+			} `json:"location"`
+		} `json:"geometry"`
+	} `json:"results"`
+}
 
-	key := fmt.Sprintf("%s_%s", location, lang)
-	if entry, ok := cache[key]; ok && time.Since(entry.Timestamp) < cacheDuration {
-		return &entry.Data, nil
+func geocodeLocation(apiKey, location string) (float64, float64, string, error) {
+	endpoint := fmt.Sprintf("https://maps.googleapis.com/maps/api/geocode/json?address=%s&key=%s",
+		url.QueryEscape(location), url.QueryEscape(apiKey))
+
+	resp, err := http.Get(endpoint)
+	if err != nil {
+		return 0, 0, "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, "", fmt.Errorf("geocode HTTP %d", resp.StatusCode)
 	}
 
-	url := fmt.Sprintf("https://api.openweathermap.org/data/2.5/weather?q=%s&appid=%s&units=%s&lang=%s",
-		location, apiKey, units, lang)
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return 0, 0, "", err
+	}
 
-	resp, err := http.Get(url)
+	var geo geocodeResponse
+	if err := json.Unmarshal(body, &geo); err != nil {
+		return 0, 0, "", err
+	}
+	if len(geo.Results) == 0 {
+		return 0, 0, "", fmt.Errorf("helyszín nem található: %s", location)
+	}
+
+	loc := geo.Results[0].Geometry.Location
+	return loc.Lat, loc.Lng, geo.Results[0].FormattedAddress, nil
+}
+
+func getWeather(apiKey, location, units, lang string) (*googleWeatherResponse, error) {
+	cache := loadCache()
+
+	cacheKey := fmt.Sprintf("%s_%s_%s", strings.ToLower(location), units, lang)
+	if entry, ok := cache[cacheKey]; ok && time.Since(entry.Timestamp) < cacheDuration {
+		data := entry.Data
+		return &data, nil
+	}
+
+	lat, lng, resolvedName, err := geocodeLocation(apiKey, location)
+	if err != nil {
+		return nil, err
+	}
+
+	unitSystem := "METRIC"
+	if strings.EqualFold(units, "imperial") {
+		unitSystem = "IMPERIAL"
+	}
+
+	if lang == "" {
+		lang = "hu"
+	}
+
+	reqURL := fmt.Sprintf(
+		"https://weather.googleapis.com/v1/currentConditions:lookup?key=%s&location.latitude=%.6f&location.longitude=%.6f&unitsSystem=%s&languageCode=%s",
+		url.QueryEscape(apiKey), lat, lng, unitSystem, url.QueryEscape(lang),
+	)
+
+	resp, err := http.Get(reqURL)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("weather HTTP %d", resp.StatusCode)
 	}
 
-	body, _ := ioutil.ReadAll(resp.Body)
-	var data weatherData
-	if err := json.Unmarshal(body, &data); err != nil {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
 		return nil, err
 	}
 
-	cache[key] = cacheEntry{Data: data, Timestamp: time.Now()}
+	var data googleWeatherResponse
+	if err := json.Unmarshal(body, &data); err != nil {
+		return nil, err
+	}
+	data.ResolvedName = resolvedName
+
+	cache[cacheKey] = cacheEntry{Data: data, Timestamp: time.Now()}
 	saveCache(cache)
 
 	return &data, nil
 }
 
 type cacheEntry struct {
-	Data      weatherData `json:"data"`
-	Timestamp time.Time   `json:"timestamp"`
+	Data      googleWeatherResponse `json:"data"`
+	Timestamp time.Time             `json:"timestamp"`
 }
 
 func loadCache() map[string]cacheEntry {
