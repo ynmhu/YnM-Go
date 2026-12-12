@@ -63,9 +63,11 @@ type KapuPresence struct {
 }
 
 // kapuPresState egy személy utolsó megerősített állapota.
+// A state a HA nyers állapota (home / not_home / zónanév), ez a korábbi "old_state".
 type kapuPresState struct {
-	home    bool
-	pending int
+	state   string // utolsó megerősített nyers állapot
+	pending string // függő, még nem megerősített új állapot
+	count   int    // hány egymás utáni mérés erősítette meg a függő állapotot
 }
 
 type KapuConfig struct {
@@ -330,6 +332,11 @@ type KapuPlugin struct {
 	// kapu bezáródásának figyelése
 	gateMu   sync.Mutex
 	lastGate string
+
+	// HA zónák friendly_name cache-e (jelenlét-üzenetekhez)
+	zoneMu    sync.Mutex
+	zoneNames map[string]string // normalizált név / slug -> friendly_name
+	zoneFetch time.Time
 }
 
 func NewKapuPlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin) (*KapuPlugin, error) {
@@ -578,16 +585,16 @@ func (p *KapuPlugin) checkPerson(cfg *KapuConfig, person KapuPresence) {
 		log.Printf("[Kapu] jelenlét lekérdezési hiba: %v", err)
 		return
 	}
-	state := strings.ToLower(strings.TrimSpace(raw))
+	rawState := strings.TrimSpace(raw)
+	state := kapuNormalize(rawState)
 	if state == "" || state == "unavailable" || state == "unknown" {
 		return
 	}
 	for _, z := range cfg.PresenceNeutralZones {
-		if kapuNormalize(strings.TrimSpace(z)) == kapuNormalize(state) {
+		if kapuNormalize(strings.TrimSpace(z)) == state {
 			return // köztes zóna: az utolsó megerősített állapot marad
 		}
 	}
-	atHome := state == "home"
 
 	p.presMu.Lock()
 	if p.presStates == nil {
@@ -596,46 +603,158 @@ func (p *KapuPlugin) checkPerson(cfg *KapuConfig, person KapuPresence) {
 	st := p.presStates[entity]
 	if st == nil {
 		// első mérés: csak alapállapot, nem jelez
-		p.presStates[entity] = &kapuPresState{home: atHome}
+		p.presStates[entity] = &kapuPresState{state: rawState}
 		p.presMu.Unlock()
 		return
 	}
-	if atHome == st.home {
-		st.pending = 0
+	if kapuNormalize(st.state) == state {
+		st.pending, st.count = "", 0
 		p.presMu.Unlock()
 		return
 	}
-	st.pending++
-	if st.pending < cfg.PresenceConfirmChecks {
+	// ugyanazt az új állapotot kell PresenceConfirmChecks-szer egymás után mérni
+	if st.count == 0 || kapuNormalize(st.pending) != state {
+		st.pending, st.count = rawState, 0
+	}
+	st.count++
+	if st.count < cfg.PresenceConfirmChecks {
 		p.presMu.Unlock()
 		return
 	}
-	st.home = atHome
-	st.pending = 0
+	prev := st.state // az előző megerősített állapot (old_state)
+	st.state = rawState
+	st.pending, st.count = "", 0
 	p.presMu.Unlock()
 
-	name := person.Name
-	var msg string
-	if atHome {
-		msg = fmt.Sprintf("🏠 %s hazaért.", name)
-	} else {
-		msg = fmt.Sprintf("🚗 %s elindult hazulról.", name)
+	msgs := p.presenceMessages(cfg, person.Name, prev, rawState)
+	if len(msgs) == 0 {
+		return
 	}
 
 	channels := cfg.PresenceChannels
 	if len(channels) == 0 {
 		channels = cfg.alertChannels()
 	}
-	if p.bot != nil {
-		for _, ch := range channels {
-			ch = strings.TrimSpace(ch)
-			if ch == "" {
-				continue
+	for _, msg := range msgs {
+		if p.bot != nil {
+			for _, ch := range channels {
+				ch = strings.TrimSpace(ch)
+				if ch == "" {
+					continue
+				}
+				p.bot.SendMessage(ch, msg)
 			}
-			p.bot.SendMessage(ch, msg)
 		}
+		p.appendLog(cfg, fmt.Sprintf("PRESENCE | %s | %s -> %s | %s", entity, prev, rawState, msg))
 	}
-	p.appendLog(cfg, fmt.Sprintf("PRESENCE | %s | %s", entity, msg))
+}
+
+// presenceMessages összeállítja az indulás / érkezés üzeneteket az előző és az új állapot alapján.
+//   - új állapot "home": "hazaért" (zónából jövet a zóna nevével kiegészítve), indulás-üzenet nincs
+//   - különben: indulás az előző állapotból (home -> "hazulról", zóna -> "innen: zóna",
+//     egyéb előző állapot -> semmi), majd ha az új állapot zóna, "megérkezett: zóna"
+func (p *KapuPlugin) presenceMessages(cfg *KapuConfig, name, prev, cur string) []string {
+	prevZone, prevIsZone := p.zoneName(cfg, prev)
+	curZone, curIsZone := p.zoneName(cfg, cur)
+
+	if kapuNormalize(cur) == "home" {
+		msg := fmt.Sprintf("🏠 %s hazaért", name)
+		if prevIsZone {
+			msg += fmt.Sprintf(" (%s felől)", prevZone)
+		}
+		return []string{msg}
+	}
+
+	var out []string
+	switch {
+	case kapuNormalize(prev) == "home":
+		out = append(out, fmt.Sprintf("🚗 %s elindult hazulról", name))
+	case prevIsZone:
+		out = append(out, fmt.Sprintf("🚗 %s elindult innen: %s", name, prevZone))
+	}
+	if curIsZone {
+		out = append(out, fmt.Sprintf("📍 %s megérkezett: %s", name, curZone))
+	}
+	return out
+}
+
+// zoneName: ha az állapot egy HA zóna (nem home / not_home / unknown / unavailable),
+// visszaadja a zóna friendly_name-ét.
+func (p *KapuPlugin) zoneName(cfg *KapuConfig, state string) (string, bool) {
+	state = strings.TrimSpace(state)
+	switch kapuNormalize(state) {
+	case "", "home", "not_home", "unknown", "unavailable":
+		return "", false
+	}
+	zones := p.zones(cfg)
+	if len(zones) == 0 {
+		// a zónalista nem elérhető: a HA a zóna nevét adja állapotként, azt használjuk
+		return state, true
+	}
+	name, ok := zones[kapuNormalize(state)]
+	return name, ok
+}
+
+// zones a HA zóna entitásainak friendly_name-jeit adja (10 percig cache-elve).
+func (p *KapuPlugin) zones(cfg *KapuConfig) map[string]string {
+	p.zoneMu.Lock()
+	defer p.zoneMu.Unlock()
+
+	if p.zoneNames != nil && time.Since(p.zoneFetch) < 10*time.Minute {
+		return p.zoneNames
+	}
+	m, err := p.fetchZones(cfg)
+	if err != nil {
+		log.Printf("[Kapu] zónalista lekérdezési hiba: %v", err)
+		p.zoneFetch = time.Now().Add(-9 * time.Minute) // egy perc múlva újrapróbál
+		return p.zoneNames
+	}
+	p.zoneNames, p.zoneFetch = m, time.Now()
+	return m
+}
+
+func (p *KapuPlugin) fetchZones(cfg *KapuConfig) (map[string]string, error) {
+	req, err := http.NewRequest("GET", cfg.HAURL+"/api/states", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.HAToken)
+
+	client := &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %s", resp.Status)
+	}
+
+	var all []struct {
+		EntityID   string `json:"entity_id"`
+		Attributes struct {
+			FriendlyName string `json:"friendly_name"`
+		} `json:"attributes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&all); err != nil {
+		return nil, fmt.Errorf("érvénytelen válasz: %w", err)
+	}
+
+	m := make(map[string]string)
+	for _, s := range all {
+		if !strings.HasPrefix(s.EntityID, "zone.") || s.EntityID == "zone.home" {
+			continue
+		}
+		slug := strings.TrimPrefix(s.EntityID, "zone.")
+		fn := strings.TrimSpace(s.Attributes.FriendlyName)
+		if fn == "" {
+			fn = slug
+		}
+		m[kapuNormalize(fn)] = fn
+		m[kapuNormalize(slug)] = fn
+	}
+	return m, nil
 }
 
 func (p *KapuPlugin) broadcast(cfg *KapuConfig, text string) {

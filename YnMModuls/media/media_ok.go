@@ -146,7 +146,7 @@ func (p *MovieCompletionPlugin) handleMovieCompletion(pin string, msg YnMIrC.Mes
 
 	// Check if already completed
 	if movie.Status == "Igen" {
-		return fmt.Sprintf("A(z) %s PIN már teljesítve lett korábban.", pin)
+		return fmt.Sprintf("A(z) %s PIN már teljesítve lett korábban. 🌍 https://bot.ynm.hu/media", pin)
 	}
 
 	// Mark as completed
@@ -158,7 +158,7 @@ func (p *MovieCompletionPlugin) handleMovieCompletion(pin string, msg YnMIrC.Mes
 
 	//log.Printf("[MovieCompletionPlugin] Successfully marked PIN %s as completed", pin)
 	
-	response := fmt.Sprintf("✅ PIN %s teljesítve! Film: '%s' (%d) - Kérő: @%s - Kérés ideje: %s - Teljesítve: %s", 
+	response := fmt.Sprintf("✅ PIN %s teljesítve! Film: '%s' (%d) - Kérő: @%s - Kérés ideje: %s - Teljesítve: %s  🌍  https://bot.ynm.hu/media", 
 		pin, movie.Title, movie.Year, movie.RequestedBy, movie.UploadDate.Format("2006-01-02 15:04:05"), time.Now().Format("2006-01-02 15:04:05"))
 	
 	return response
