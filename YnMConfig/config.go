@@ -197,6 +197,7 @@ type PluginConfig struct {
 	EnableResourceMonitor	        bool `yaml:"enable_resource_monitor"`
 	EnableDiskMonitor              bool `yaml:"enable_disk_monitor"`
 	EnableKapu                     bool `yaml:"enable_kapu"`
+	EnableNCTasks   bool `yaml:"enable_nctasks"`
 	EnableMailwatch bool `yaml:"enable_mailwatch"`
 	EnableWebhook      bool `yaml:"enable_webhook"`
 	EnableExternalTrigger      bool `yaml:"enable_ExTrigger"`

@@ -158,6 +158,7 @@ func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels 
 		"diskmonitor":	cfg.Plugins.EnableDiskMonitor,
 		"kapu":			cfg.Plugins.EnableKapu,
 		"mailwatch":	 cfg.Plugins.EnableMailwatch,
+		"nctasks":       cfg.Plugins.EnableNCTasks,
 		"webhook":         cfg.Plugins.EnableWebhook,
 		"external":		cfg.Plugins.EnableExternalTrigger,
 		"movie":           cfg.Plugins.EnableMovie,
@@ -774,6 +775,14 @@ if cfg.Plugins.EnableAlexa {
 		 }
 	 }
 	 
+	 // Nextcloud Tasks Plugin (CalDAV VTODO figyelő, szabályok: YnMConfig/nctasks.yaml)
+	if cfg.Plugins.EnableNCTasks {
+		nctasksPlugin := ynm.NewNextcloudTasksPlugin(bot)
+		pm.scheduledPlugins = append(pm.scheduledPlugins, nctasksPlugin)
+		nctasksPlugin.Start()
+		log.Printf("✅ NCTasks plugin regisztrálva")
+	}
+	 
 	 //		WebHook Plugin
 if cfg.Plugins.EnableWebhook {
 	// Keressük meg a Discord plugint a regisztrált pluginok között
@@ -1344,6 +1353,9 @@ if cfg.Plugins.EnableWebhook {
 		p.Stop()
 		log.Printf("🛑 Kapu plugin leállítva")
 		
+	case *ynm.NextcloudTasksPlugin:
+		p.Stop()
+		log.Printf("🛑 NCTasks plugin leállítva")
 	case *ynm.MailwatchPlugin:
 		p.Stop()
 		log.Printf("🛑 Mailwatch plugin leállítva")
