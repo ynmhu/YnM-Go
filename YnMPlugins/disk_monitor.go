@@ -90,7 +90,15 @@ func LoadDiskMonitorConfig() (*DiskMonitorConfig, error) {
 		config.ConfirmChecks = 2
 	}
 	if config.SmartctlPath == "" {
-		config.SmartctlPath = "smartctl"
+		for _, p := range []string{"/sbin/smartctl", "/usr/sbin/smartctl", "/usr/bin/smartctl"} {
+			if _, err := os.Stat(p); err == nil {
+				config.SmartctlPath = p
+				break
+			}
+		}
+		if config.SmartctlPath == "" {
+			config.SmartctlPath = "smartctl"
+		}
 	}
 	if config.LogFile == "" {
 		config.LogFile = "./data/diskmonitor.log"
