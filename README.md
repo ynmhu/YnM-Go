@@ -1,86 +1,72 @@
-# YnM Go Bot
+<div align="center">
 
-A powerful, modular IRC bot written in Go with plugin system.
+# 🤖 YnM-Go
 
-## 💪 Why YnM-Go? Comparison with Traditional IRC Bots
+### A modern, modular IRC bot written in Go
+
+**Web panel · REST API · Jellyfin media integration · Discord & Telegram bridges · Docker-ready**
+
+[![Go](https://img.shields.io/badge/Go-1.25+-00ADD8?logo=go&logoColor=white)](https://go.dev)
+[![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)](#-quick-start-with-docker)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Website](https://img.shields.io/badge/Website-ynm--go.ynm.hu-2ea44f)](https://ynm-go.ynm.hu)
+[![Forum](https://img.shields.io/badge/Forum-forum.ynm.hu-orange)](https://forum.ynm.hu/c/ynm-go/13)
+
+[🌐 Website](https://ynm-go.ynm.hu) ·
+[🎬 Movie requests](https://ynm-go.ynm.hu/keresek) ·
+[📋 Forum](https://forum.ynm.hu/c/ynm-go/13) ·
+[🇭🇺 Magyar leírás](doc/README-HU.md) ·
+[🇷🇴 Română](doc/README-RO.md) ·
+[🇬🇧 English docs](doc/README-EN.md)
+
+</div>
+
+---
+
+**YnM-Go** is a self-hosted IRC bot that goes far beyond classic channel
+management. It runs your community's everyday automation — media library
+announcements, movie requests, news feeds, quizzes, monitoring and alerts —
+and exposes everything through a **web admin panel** and a **REST API**,
+so you manage it from your browser, not from config files and party lines.
+
+It powers the [YnM.hu](https://ynm.hu) community in production, bridges IRC
+with Discord and Telegram, and talks to services like Jellyfin through their
+official APIs.
+
+## ✨ Highlights
+
+| | |
+|---|---|
+| 🖥️ **Web admin panel** | Users, channels, topics, modes, bans, bot control, logs and database — with light/dark theme, mobile-friendly. Live demo: [ynm-go.ynm.hu](https://ynm-go.ynm.hu) |
+| 🎬 **Jellyfin media integration** | New movies & episodes announced automatically via the Jellyfin API, playback activity, search, recommendations and a public [movie request list](https://ynm-go.ynm.hu/keresek) with PIN approval — requests are even auto-completed when the title appears in the library |
+| 🔌 **REST API & webhooks** | Full API for status, users, channels and control; incoming webhooks forwarded to IRC/Discord (monitoring alerts, SMART disk warnings, …) |
+| 💬 **Multi-platform bridges** | IRC ⇄ Discord ⇄ Telegram message relay |
+| 📰 **News & forum feeds** | RSS and Discourse forum announcements posted to your channels |
+| 🛡️ **Roles & audit log** | Built-in global/channel roles (owner, admin, mod, VIP), permission system and full audit tracking — see [PERMISSIONS](doc/PERMISSIONS.md) |
+| 🎲 **Community fun** | Quiz game, XP/levels, jokes, horoscope, name days, seen, weather, IMDb/YouTube info and more |
+| 📈 **Monitoring** | Uptime, disk SMART, host/resource monitoring with channel alerts |
+| 🐳 **Docker native** | One-command deployment, tiny footprint, SQLite storage — no external database needed |
+
+## 💪 How it compares
 
 | Feature | Eggdrop | Sopel | **YnM-Go** |
 |---------|:-------:|:-----:|:----------:|
-| **Modern WebUI** | ❌ | ❌ | ✅ **PROFESSIONAL** |
-| **REST API** | ❌ | ⚠️ Basic | ✅ **COMPLETE** |
-| **Docker Support** | ⚠️ Hacky | ✅ | ✅ **NATIVE** |
-| **Real-time Updates** | ❌ | ⚠️ | ✅ **INSTANT** |
-| **Role-based Access** | ⚠️ TCL Scripts | ⚠️ Python Scripts | ✅ **BUILT-IN** |
-| **Audit Logging** | ❌ | ❌ | ✅ **FULL TRACKING** |
-| **Easy Installation** | ❌ Complex | ⚠️ Medium | ✅ **ONE COMMAND** |
-| **Channel Management** | ⚠️ Commands only | ⚠️ Commands only | ✅ **WebUI + API** |
-| **User Management** | ⚠️ Text files | ⚠️ Config files | ✅ **Database + UI** |
-| **Performance** | ⚠️ Single-threaded | ⚠️ Python | ✅ **Go Concurrency** |
-| **Active Development** | ⚠️ Legacy | ✅ | ✅ **Modern Stack** |
-| **Security** | ⚠️ TCL risks | ⚠️ | ✅ **Enterprise-grade** |
+| Web admin panel | ❌ | ❌ | ✅ Built-in |
+| REST API | ❌ | ⚠️ Basic | ✅ Complete |
+| Docker support | ⚠️ Hacky | ✅ | ✅ Native |
+| Role-based access | ⚠️ TCL scripts | ⚠️ Python plugins | ✅ Built-in |
+| Audit logging | ❌ | ❌ | ✅ Full tracking |
+| Media integration (Jellyfin) | ❌ | ❌ | ✅ API-based |
+| Discord / Telegram bridge | ❌ | ⚠️ Plugins | ✅ Built-in |
+| Performance | Single-threaded | Python | Go concurrency |
 
-### 🎯 Key Advantages
-
-#### 🚀 **Modern Technology Stack**
-- Written in **Go** for blazing-fast performance
-- **SQLite** database for reliable data persistence
-- **RESTful API** for seamless integrations
-- **Responsive WebUI** for easy management
-
-#### 🎨 **Professional Web Interface**
-- Manage channels, users, and permissions from your browser
-- Real-time status updates
-- Intuitive dashboard with statistics
-- Mobile-friendly responsive design
-
-
----
-
-## 📚 Documentation Languages
-## Permission System
-For a detailed description of the bot's permissions, see: [PERMISSIONS](doc/PERMISSIONS.md)
-
-Please select your preferred language:
-
-### 🇬🇧 English
-For English documentation, please refer to:
-**[README-EN.md](doc/README-EN.md)**
-
-### 🇭🇺 Hungarian (Magyar)
-Magyar dokumentáció:
-**[README-HU.md](doc/README-HU.md)**
-
-### 🇷🇴 Romanian (Română)
-Documentația română:
-**[README-RO.md](doc/README-RO.md)**
-
----
-
-## 🚀 Quick Start
-
-### Option 1: Docker Run (Quick Test)
+## 🚀 Quick start with Docker
 
 ```bash
-docker run -d --name YnM-Go \
-  --restart unless-stopped \
-  -p 8585:2525 \
-  -v "$(pwd)/YnMConfig:/app/YnMConfig" \
-  -v "$(pwd)/data:/app/data" \
-  -v "$(pwd)/logs:/app/logs" \
-  -e TZ=Europe/Budapest \
-  ghcr.io/ynmhu/ynm-go:latest
+mkdir ynm-go-bot && cd ynm-go-bot
 ```
 
-### Option 2: Docker Compose (Recommended)
-
-Create a new folder and a `docker-compose.yaml` file:
-
-```bash
-mkdir ynm-go-bot
-cd ynm-go-bot
-```
-
-Then create `docker-compose.yaml`:
+Create `docker-compose.yaml`:
 
 ```yaml
 services:
@@ -89,7 +75,7 @@ services:
     container_name: YnM-Go
     restart: unless-stopped
     ports:
-      - "8585:2525"  # Host:8585 -> Container:2525 (API)
+      - "8585:2525"   # Web API / panel backend
     volumes:
       - ./YnMConfig:/app/YnMConfig
       - ./data:/app/data
@@ -98,119 +84,87 @@ services:
       - TZ=Europe/Budapest
 ```
 
-Start the bot:
+Then copy the example config, edit it, and start:
 
 ```bash
-# First, test the configuration to see any errors
-docker-compose up
-
-# If everything looks good (no errors), stop it with Ctrl+C
-# Then run it in the background
-docker-compose up -d
+# YnMConfig/example-ynm.yaml -> YnMConfig/ynm.yaml, then edit:
+# IRC server, nick, channels, NickServ/SASL, enabled plugins
+docker compose up -d
+docker compose logs -f
 ```
 
-Check logs:
+## ⚙️ Build from source
+
+Requirements: **Go 1.25+**
 
 ```bash
-docker-compose logs -f
-```
-
-## ⚙️ Installation & Build
-
-### Clone and Build
-
-```bash
-# Clone the repository
-git clone https://git.ynm.hu/Markus/YnM-Go.git
+git clone https://git.ynm.hu/markus/YnM-Go.git
 cd YnM-Go
-
-# Download dependencies
 go mod tidy
+go build -buildvcs=false -o YnM-Go .
 
-# Build the bot
-go build -o YnM-Go
-```
-
-### Configuration
-
-```bash
-# Navigate to config directory
-cd YnMConfig
-
-# Copy default configuration
-cp example-ynm.yaml ynm.yaml
-
-# Edit configuration
-nano ynm.yaml
-```
-
-#### Important Configuration Points
-
-| Section | Description |
-|---------|-------------|
-| **IRC Connection** | Server, Port, NickName, UserName, RealName |
-| **NickServ** | NickservBotnick, NickservNick, NickservPass |
-| **SASL/TLS** | SASL, SASLUser, SASLPass, TLS, TLSCert, TLSKey |
-| **Console** | Console (log channel), ConsoleKey (password) |
-| **Plugins** | `true/false*` options to enable/disable features |
-| **Databases** | LogDir, data_dir, seen_db, SmsDBPath |
-| **Scheduling** | Ping, Joke, Nevnap, topic_update_interval |
-
-### Start the Bot
-
-```bash
+cp YnMConfig/example-ynm.yaml YnMConfig/ynm.yaml
+nano YnMConfig/ynm.yaml   # set your server, nick and channels
 ./YnM-Go
 ```
 
----
+### Configuration at a glance
 
-## 🔗 Quick Links
+| Section | What it controls |
+|---------|------------------|
+| IRC connection | Server, port, nick, username, realname, TLS |
+| NickServ / SASL | Authentication with services |
+| Channels | Auto-join list, console/log channel |
+| Plugins | `enable_*` switches for every feature |
+| Media (Jellyfin) | `jellyfin_url` + API token — no database access needed |
+| Web / API | Panel backend port, webhook listener |
+| Databases | SQLite files under `data/` |
+
+> 🔒 Keep your `ynm.yaml` private — it contains passwords and API tokens.
+> The repository only ships `example-ynm.yaml` with placeholders.
+
+## 💬 Selected commands
+
+| Command | Description |
+|---------|-------------|
+| `!help` | List available commands |
+| `!info <title>` | Movie/series info from the media library |
+| `!film` | Random movie recommendation |
+| `!kell <title> <year>` | Request a movie (appears on the [request list](https://ynm-go.ynm.hu/keresek)) |
+| `!ok <PIN>` | Approve a completed movie request |
+| `!hirek` | Latest news |
+| `!seen <nick>` | When a user was last seen |
+| `!xp` | Your XP / level |
+| `!nevnap` | Today's name days |
+| `!ping` | Bot responsiveness check |
+
+## 📚 Documentation
+
+- 🇬🇧 [English](doc/README-EN.md) · 🇭🇺 [Magyar](doc/README-HU.md) · 🇷🇴 [Română](doc/README-RO.md)
+- 🔐 [Permission system](doc/PERMISSIONS.md)
+- 📋 [Community forum](https://forum.ynm.hu/c/ynm-go/13)
+
+## 🔗 Links
 
 | Resource | Link |
 |----------|------|
-| 📋 **Official Forum** | https://forum.ynm.hu/c/ynm-go/13 |
-| 💻 **Development** | https://git.ynm.hu/Markus/YnM-Go |
-| ⚙️ **Admin Web UI** | https://ynm-go.ynm.hu |
-| 📊 **Bot Uptime Monitor** | http://uptime.ynm.hu |
-| 🔌 **Bots & Plugins** | https://bot.ynm.hu |
+| 🌐 Website & web panel | https://ynm-go.ynm.hu |
+| 🎬 Movie request list | https://ynm-go.ynm.hu/keresek |
+| 📋 Forum | https://forum.ynm.hu/c/ynm-go/13 |
+| 💻 Source (YnM Git) | https://git.ynm.hu/markus/YnM-Go |
+| 🐙 Source (GitHub mirror) | https://github.com/ynmhu/YnM-Go |
+| 🏠 YnM platform | https://ynm.hu |
+
+## 📄 License
+
+Licensed under the [Apache License 2.0](LICENSE).
 
 ---
 
-### Quick Navigation
+<div align="center">
 
-- **Getting Started?** → [Official Forum](https://forum.ynm.hu/c/ynm-go/13)
-- **Contributing Code?** → [Development Repository](https://git.ynm.hu/Markus/YnM-Go)
-- **Managing Bots?** → [Admin Dashboard](https://ynm-go.ynm.hu)
-- **Check Status?** → [Uptime Status](http://uptime.ynm.hu)
+**Developed by Markus** · [markus@ynm.hu](mailto:markus@ynm.hu) · [ynm.hu](https://ynm.hu)
 
----
+© 2012–2026 YnM — Made with ❤️ for the IRC community
 
-## ℹ️ About
-
-**IRC BoT Go Lang YnM-Go:** Modular, Go-based IRC bot with plugins, automation, external service integrations, API access, webhooks, and a web-based interface.
-
-### Keywords & Tags
-
-IRC Bot • Go Language • YnM • Golang • Plugin System • YnM Bot • Chat Bot • YnM-Go •Automation • Jellyfin Integration • Media Management • ChatGPT • Discord Alternative • Self-hosted • Open Source • Real-time Monitoring • Network Tools • RSS Reader • Web API
-
-### Features
-
-✅ Plugin Architecture  
-✅ Low Resource Usage  
-✅ Self-hosted Capable  
-✅ Jellyfin Integration  
-✅ Media Management  
-✅ AI Integration (ChatGPT)  
-✅ Webhooks & API Access  
-✅ Network Monitoring  
-✅ User Management  
-✅ Multi-language Support  
-
----
-## 📝 Developer Information
-
-**Developed by:** Markus (YnM.hu)  
-📧 **Email:** [markus@ynm.hu](mailto:markus@ynm.hu)  
-🌐 **Website:** https://ynm.hu  
-📋 **Copyright:** 2012-2026 – All rights reserved.
-
+</div>
