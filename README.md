@@ -25,26 +25,33 @@
 
 **YnM-Go** is a self-hosted IRC bot that goes far beyond classic channel
 management. It runs your community's everyday automation — media library
-announcements, movie requests, news feeds, quizzes, monitoring and alerts —
-and exposes everything through a **web admin panel** and a **REST API**,
-so you manage it from your browser, not from config files and party lines.
+announcements, movie requests, news feeds, XP and community fun, monitoring
+and alerts — and exposes everything through a **web admin panel** and a
+**REST API**, so you manage it from your browser, not from config files and
+party lines.
 
-It powers the [YnM.hu](https://ynm.hu) community in production, bridges IRC
-with Discord and Telegram, and talks to services like Jellyfin through their
-official APIs.
+It powers the [YnM.hu](https://ynm.hu) community in production, connects IRC
+with Discord and Telegram, and talks to services like Jellyfin, Home
+Assistant, Nextcloud and Discourse through their APIs.
+
+> **Everything is modular.** Almost every feature below is a plugin or module
+> that can be switched on or off with an `enable_*` option in the
+> configuration (see [Configuration](#-configuration-files)). Features marked
+> *(optional)* only run when enabled and configured.
 
 ## ✨ Highlights
 
 | | |
 |---|---|
-| 🖥️ **Web admin panel** | Users, channels, topics, modes, bans, bot control, logs and database — with light/dark theme, mobile-friendly. Live demo: [ynm-go.ynm.hu](https://ynm-go.ynm.hu) |
-| 🎬 **Jellyfin media integration** | New movies & episodes announced automatically via the Jellyfin API, playback activity, search, recommendations and a public [movie request list](https://ynm-go.ynm.hu/keresek) with PIN approval — requests are even auto-completed when the title appears in the library |
-| 🔌 **REST API & webhooks** | Full API for status, users, channels and control; incoming webhooks forwarded to IRC/Discord (monitoring alerts, SMART disk warnings, …) |
-| 💬 **Multi-platform bridges** | IRC ⇄ Discord ⇄ Telegram message relay |
-| 📰 **News & forum feeds** | RSS and Discourse forum announcements posted to your channels |
-| 🛡️ **Roles & audit log** | Built-in global/channel roles (owner, admin, mod, VIP), permission system and full audit tracking — see [PERMISSIONS](doc/PERMISSIONS.md) |
-| 🎲 **Community fun** | Quiz game, XP/levels, jokes, horoscope, name days, seen, weather, IMDb/YouTube info and more |
-| 📈 **Monitoring** | Uptime, disk SMART, host/resource monitoring with channel alerts |
+| 🖥️ **Web admin panel** | Users, channels, topics, modes, bans, bot control, audit logs and database — light/dark theme, mobile-friendly. Live: [ynm-go.ynm.hu](https://ynm-go.ynm.hu) |
+| 🎬 **Jellyfin media integration** | New movies & episodes announced automatically, playback activity, search, recommendations and a public [movie request list](https://ynm-go.ynm.hu/keresek) with PIN approval — requests auto-complete when the title appears in the library |
+| 🔌 **REST API & webhooks** | 39 API endpoints for status, users, channels, bans and control; incoming webhooks (incl. WhatsApp/Meta) forwarded to IRC/Discord |
+| 💬 **Multi-platform** | Discord commands & announcements, Telegram notifications, master/slave bot network |
+| 📰 **News, forum & RSS feeds** | YnM news, Székelyhon, Discourse forum, torrent RSS and music announcements posted to your channels |
+| 🛡️ **Roles & audit log** | Built-in global/channel roles (owner, admin, mod, VIP), sessions, permission system and audit tracking — see [PERMISSIONS](doc/PERMISSIONS.md) |
+| 🎲 **Community fun** | XP/levels & ranks, jokes, horoscope, name days, on-this-day, quotes, seen, weather, IMDb/YouTube info |
+| 🤖 **AI assistant** | `!gpt` via OpenRouter with automatic model fallback on rate limits |
+| 📈 **Monitoring & security** | Disk SMART, resources, services, fail2ban & SSH brute-force alerts, mail/Nextcloud watchers |
 | 🐳 **Docker native** | One-command deployment, tiny footprint, SQLite storage — no external database needed |
 
 ## 💪 How it compares
@@ -52,13 +59,365 @@ official APIs.
 | Feature | Eggdrop | Sopel | **YnM-Go** |
 |---------|:-------:|:-----:|:----------:|
 | Web admin panel | ❌ | ❌ | ✅ Built-in |
-| REST API | ❌ | ⚠️ Basic | ✅ Complete |
+| REST API | ❌ | ⚠️ Basic | ✅ 39 endpoints |
 | Docker support | ⚠️ Hacky | ✅ | ✅ Native |
-| Role-based access | ⚠️ TCL scripts | ⚠️ Python plugins | ✅ Built-in |
+| Role-based access | ⚠️ Scripts | ⚠️ Plugins | ✅ Built-in |
 | Audit logging | ❌ | ❌ | ✅ Full tracking |
-| Media integration (Jellyfin) | ❌ | ❌ | ✅ API-based |
-| Discord / Telegram bridge | ❌ | ⚠️ Plugins | ✅ Built-in |
+| Media integration (Jellyfin) | ❌ | ❌ | ✅ Built-in |
+| Discord / Telegram | ❌ | ⚠️ Plugins | ✅ Built-in |
+| Master/slave bot network | ⚠️ Botnet | ❌ | ✅ Built-in |
 | Performance | Single-threaded | Python | Go concurrency |
+
+---
+
+## 🧩 Full feature list
+
+The bot is built from **44 plugins** (`YnMPlugins/`), **7 modules**
+(`YnMModuls/`: media, ynmapi, discord, telegram, botmanager, slaves, quiz),
+core commands (`YnMCmd/`), the admin/owner system (`YnMAdmin/`), a SQLite
+layer (`YnMDb/`), its own IRC client (`YnMIrC/`) and HU/EN/RO language files
+(`YnMLang/`).
+
+### 🎬 Media / Jellyfin *(optional, per-feature switches)*
+
+- **New-media announcements** — watches the Jellyfin library and announces
+  new movies/episodes to IRC and Discord (`enable_media_upload`)
+- **Movie requests with PIN** — `!kell <title> <year>` files a request, shown
+  on the public [request list](https://ynm-go.ynm.hu/keresek); `!keresek`
+  lists pending requests, `!ok <PIN>` approves/completes, `!del <PIN>`
+  deletes; requests **auto-complete** when the title appears in the library
+  (`enable_movie`, `enable_movie_request`, `enable_movie_completion`,
+  `enable_movie_deletion`)
+- **Library search & info** — `!info <title>` tells whether a title is in the
+  library and what it is about (`enable_jellyfin_info`)
+- **Recommendations** — `!film` suggests a random movie (`enable_media_ajanlat`)
+- **Playback activity & user management** — `!jf`, `!jfstatus` report who is
+  watching what; `!jfsuspend` / `!jfunsuspend` / `!jfreset` manage Jellyfin
+  users, with warning stages for inactive/abusing accounts
+  (`enable_media_activity`)
+- **IMDb lookup** — `!imdb <title>` (`enable_imdb`)
+- **MP3 / music library scanner** — `!mp3scan`, `!mp3info`, `!mp3test`,
+  AcoustID fingerprint checks for the Legszebb Nóták collection, scheduled
+  auto-scan (`enable_mp3scanner`)
+
+### 👥 Community & everyday commands
+
+- **Seen** — `!seen <nick>`: when a user was last active and what they said
+  (`enable_seen`)
+- **Offline messages (SMS)** — `!sms <nick> <message>` is delivered when the
+  user next speaks; `!sms list`, `!sms clear`, `!sms help` (`enable_sms`)
+- **Reminders** — `!ora 12h <text>`, `!orak` lists, `!delora` deletes
+  (`enable_ora`)
+- **Name days** — `!nevnap`, plus automatic morning/evening announcements
+  (`enable_nameday`)
+- **Weather** — `!ido <city>` (`enable_weather`)
+- **Horoscope** — `!horoszkop <sign> [napi|heti|havi|hétvégi]`
+  (`enable_horoscope`)
+- **Jokes** — `!vicc` (with refresh/test/debug admin variants) (`enable_vicc`,
+  `enable_joke`)
+- **On this day** — `!ma` / `!onthisday`, also posted on a schedule
+  (`enable_onthisday` via config)
+- **Quotes** — `!quote` / `!idezet`, plus a daily scheduled quote
+  (`enable_quote`)
+- **Learn / factoid database** — `!learn add|del|rep`, recall with
+  `??<keyword>` (`enable_learn`)
+- **Link archiving** — URLs posted in channels are stored per channel/nick
+  (`enable_link`)
+- **YouTube link info** — posted YouTube links are expanded with title/info
+  (`enable_yt`)
+- **Join messages** — configurable welcome message on join, IRC and Discord
+  variants (`enable_joinmessage`, `enable_joinmessage_discord`)
+- **Help** — `!help` lists the commands your role may use (`enable_help`)
+- **Ping** — `!ping`, plus automatic server ping/keepalive (`enable_ping`)
+
+### 🏆 XP, levels & games
+
+- **XP system** — activity-based XP with levels/ranks per channel:
+  `!xp`, `!xp top` / `!xptop`, `!xp stats`, `!xp ranks` / `!ranks`,
+  `!xp <nick>`, admin `!xp save|debug|file|del` (`enable_xp`, `xp.yaml`)
+- **Quiz module** — question/answer game engine in `YnMModuls/quiz`
+  (in development; not yet wired into the plugin manager)
+
+### 🤖 AI
+
+- **`!gpt <question>`** — AI answers via **OpenRouter**
+  (OpenAI-compatible chat API), configurable primary model with automatic
+  fallback to other models on rate limits, retry with backoff
+  (`enable_chatgpt`)
+
+### 📰 News, RSS & external feeds *(optional)*
+
+- **YnM news** — RSS polling of ynm.hu news, announced to IRC/Discord
+  (`enable_hirek`, `hirek.yaml`)
+- **Székelyhon news** — scheduled news announcements (`enable_szekelyhon`)
+- **Discourse forum** — new forum topics/posts announced from
+  [forum.ynm.hu](https://forum.ynm.hu) (`enable_forum`, `forum.yaml`)
+- **Torrent RSS** — `!torrent` / `!rss` / `!huntorrent` / `!ht` / `!ncore` /
+  `!nc` list latest uploads per configured feed; `!torrentconfig` /
+  `!tconfig` manage feeds (`enable_huntorrent`, `rss.yaml`)
+- **HunTorrent chat bridge** — relays the tracker's chat (`enable_huntorrent`)
+- **Legszebb Nóták** — latest-music announcements to IRC, Discord, Telegram
+  and Facebook (`enable_latest_music`)
+- **Git watcher** — repository/commit announcements to IRC/Discord,
+  `!checkgit` (`enable_git`)
+
+### 🛡️ Moderation, roles & administration
+
+- **Role system** — owner > admin > mod > VIP, **global or per-channel**,
+  stored in SQLite; see [PERMISSIONS](doc/PERMISSIONS.md)
+- **Channel modes** — `!o` / `!h` / `!v` (op/halfop/voice), `!t` topic,
+  `!mode`, `!clearmode`; stored modes are re-applied automatically
+  (automode on join)
+- **User/channel management** — `!ynm add|del chan|user|vip|mod|admin`,
+  `!ynm channels`, `!ynm info [nick]`, per-channel plugin switches
+  `!ynm +plugin [#channel]` / `!ynm -plugin [#channel]`, `!ynm plugins`
+- **Accounts & sessions** — private-message `login` / `logout` / `auth`,
+  `setpass`, `chgpass`, `forgetpass` (e-mail reset), `setmail`,
+  `addhost` / `delhost`, session debugging (`sessiondebug`,
+  `!debugsessions`), `!session` / `!whoami` on slave bots
+- **Personal settings** — `!ynm set char|welcome|pass|lang` (HU/EN/RO)
+- **First-owner bootstrap** — the first `!ynm` on a fresh install claims
+  ownership of the console channel
+- **Audit log** — security-relevant actions are logged (`logaudit`)
+- **Topic automation** — `!topic [all|status|db|#channel]`, scheduled topic
+  updates with live info (`enable_autotopic`)
+- **Cycle** — `!cycle` parts/rejoins a channel and restores modes
+- **Bot control** — owner-only `!restart` / `!reboot`, `!die`, `!reload` /
+  `!rebuild` (build + restart), `!rehash` (config reload), `!uptime`,
+  `!version`, `!update`, `!upgrade` (git update check/apply with
+  notifications) (`enable_control`, `enable_update`, `enable_uptime`)
+- **Partyline console** — telnet-style console with `.help`, `.who`,
+  `.status`, `.channels`, `.console`, `.msg`, `.raw`, `.logs`, `.restart`,
+  `.die` (`console.enabled`)
+- **Status reports** — `!status [full|network|disk|system|pid|global|admins|
+  mods|vips|owner|help]`, `!stats [global]`, `!ynmstatus` (`enable_status`)
+
+### 🌐 Bridges & bot network *(optional)*
+
+- **Discord** — commands work from Discord (accounts linked by Discord ID),
+  announcements (news, media, music, git, name days, webhooks) are mirrored
+  to Discord channels; `!who` / `!discordinfo` in Discord (`enable_discord`)
+- **Telegram** — music and admin notifications posted to a Telegram
+  channel/chat (`enable_telegram`)
+- **WhatsApp webhook** — incoming Meta/WhatsApp messages forwarded to IRC
+  (part of the webhook plugin, `enable_webhook`)
+- **Alexa / Node-RED** — voice announcements via Node-RED on highlights and
+  movie requests (`enable_alexa`)
+- **Home Assistant gate control** — `!kapu nyit|zar|allapot` opens/closes/
+  checks a gate via the Home Assistant REST API, with per-action cooldown,
+  channel allow-list and audit log (`enable_kapu`, `kapu.yaml`)
+- **Master/slave bots** — slave bots on other networks/channels forward
+  commands and login sessions to the master; standalone fallback mode;
+  managed with `!bot list|status|start|stop|restart|kill [name|all]`
+  (`enable_botmanager`, `slaves.yaml`)
+
+### 🔌 Web panel, REST API & webhooks *(optional)*
+
+- **Web admin panel** at [ynm-go.ynm.hu](https://ynm-go.ynm.hu) — dashboard,
+  profile/avatar, users, channels (topic/mode/bans/sync), channel users,
+  roles, passwords, database tools, audit logs, bot control, memory stats;
+  `!web` in IRC links your account (`enable_ynmapi`, `ynm-api.yaml`)
+- **REST API** — 39 role-protected endpoints (full table below), CORS
+  allow-list, localhost bypass for local tooling
+- **Incoming webhooks** — `POST /webhook` forwards alerts (monitoring,
+  SMART, WhatsApp, …) to configured IRC/Discord channels
+  (`enable_webhook`, `webhook.yaml`)
+- **External triggers** — configurable keywords in chat fire an outgoing
+  webhook (global or per-channel, rate-limited) (`enable_ExTrigger`)
+
+### 📈 Monitoring, security & automation *(optional)*
+
+- **Disk monitor** — SMART/health checks with channel alerts, `!diskstatus`
+  (`enable_disk_monitor`, `disks.yaml`)
+- **Resource monitor** — CPU/RAM/load watching with thresholds and alerts;
+  `!monitor`, `!stopmonitor`, `!resourcestatus` (`enable_resource_monitor`)
+- **Service monitor** — systemd service state watching with alerts
+  (`enable_monitor`, `monitor.yaml`)
+- **Service manager** — `!service <name> start|stop|restart|status|reload`
+  (admin, rate-limited) (`enable_service_m`)
+- **Fail2ban watcher** — ban/unban events announced (`enable_fail2ban`)
+- **SSH brute-force watcher** — failed/successful SSH logins announced
+  (`enable_bruteforce`)
+- **Mailwatch** — IMAP mailbox polling with regex rules; matching mail is
+  announced to configured channels (`enable_mailwatch`, `mailwatch.yaml`)
+- **Nextcloud Tasks watcher** — CalDAV VTODO changes (new/completed/
+  modified/reopened/deleted) announced (`enable_nctasks`, `nctasks.yaml`)
+- **E-mail sending** — SMTP for password resets and notifications
+  (`enable_mail`)
+
+### 🧰 Network & utility tools *(optional, admin-gated where sensitive)*
+
+- `!dns <host>` / `!nslookup` — DNS lookups (`enable_dns`)
+- `!ip <address>` — IP information (`enable_ip`)
+- `!pinghost <host>` — host reachability (`enable_pinghost`)
+- `!ssh <host> <port>` — SSH service check (`enable_ssh`)
+- `!nmap <host> [ports] [speed=…] [ipv4|ipv6|udp]` — port scan with banner
+  grabbing, `!nmap help|status|stop` (`enable_nmap`)
+- **CTCP** replies (`enable_ctcp`), **debug** tooling (`enable_debug`)
+
+### 🔐 IRC core
+
+- Own IRC client: TLS, SASL, NickServ identification, Undernet-style auth,
+  auto-reconnect, channel mode/topic tracking, flood protection
+- SQLite storage for users, roles, channels, modes, bans, topics, plugin
+  states, audit log, seen/XP/link databases — no external DB server
+- Multi-language replies (Hungarian / English / Romanian), per-user language
+  and command prefix
+
+---
+
+## 💬 Command reference
+
+Most commands use the `!` prefix (per-user prefix is configurable) and
+require VIP level or higher in the channel; admin/owner commands are marked.
+Only enabled plugins answer — see the `enable_*` switches.
+
+<details>
+<summary><b>🎬 Media / Jellyfin</b></summary>
+
+| Command | Description |
+|---------|-------------|
+| `!kell <title> [year]` | Request a movie/series (PIN issued, [request list](https://ynm-go.ynm.hu/keresek)) |
+| `!info <title>` | Is it in the library? What is it about? |
+| `!film` | Random movie recommendation |
+| `!keresek` | List pending requests (mod+) |
+| `!ok <PIN>` | Approve/complete a request (admin) |
+| `!del <PIN>` | Delete a request (admin) |
+| `!jf` / `!jfstatus` | Jellyfin playback activity |
+| `!jfsuspend` / `!jfunsuspend` / `!jfreset` | Manage Jellyfin users (admin) |
+| `!imdb <title>` | IMDb lookup |
+| `!mp3scan` / `!mp3info` / `!mp3test` / `!mp3debug` / `!testacoustid` | MP3 library scan & AcoustID checks (admin) |
+
+</details>
+
+<details>
+<summary><b>👥 Community</b></summary>
+
+| Command | Description |
+|---------|-------------|
+| `!help` | Commands available to your role |
+| `!seen <nick>` | Last seen activity |
+| `!sms <nick> <message>` · `!sms list [detail]` · `!sms clear` · `!sms help` | Offline messages |
+| `!ora <when> <text>` · `!orak` · `!delora` | Reminders |
+| `!nevnap` | Today's name days |
+| `!ido <city>` | Weather |
+| `!horoszkop <sign> [napi\|heti\|havi\|hétvégi]` | Horoscope |
+| `!vicc` | Joke |
+| `!ma` / `!onthisday` | On this day |
+| `!quote` / `!idezet` | Quote |
+| `!learn add\|del\|rep …` · `??<keyword>` | Factoid database |
+| `!ping` | Responsiveness check |
+| `!gpt <question>` | AI assistant (OpenRouter) |
+| `!xp` · `!xp top`/`!xptop` · `!xp stats` · `!xp ranks`/`!ranks` · `!xp <nick>` | XP / levels |
+
+</details>
+
+<details>
+<summary><b>📰 News & feeds</b></summary>
+
+| Command | Description |
+|---------|-------------|
+| `!torrent` / `!rss` / `!huntorrent` / `!ht` / `!ncore` / `!nc` | Latest uploads from the configured torrent RSS feed |
+| `!torrentconfig` / `!tconfig` | Torrent feed configuration (admin) |
+| `!checkgit` | Check watched git repositories |
+
+News, forum, Székelyhon and latest-music announcements are automatic
+(scheduled/RSS polling), no command needed.
+
+</details>
+
+<details>
+<summary><b>🛡️ Moderation & administration</b></summary>
+
+| Command | Description |
+|---------|-------------|
+| `!o [nick]` / `!h [nick]` / `!v [nick]` | Give op / halfop / voice |
+| `!t <topic>` | Set channel topic |
+| `!mode …` / `!clearmode` | Channel modes |
+| `!ynm add chan #channel` · `!ynm del chan #channel` | Manage channels |
+| `!ynm add user #channel nick role` · `!ynm del user …` | Manage channel users |
+| `!ynm add vip\|mod\|admin [#channel] nick…` · `!ynm del vip\|mod\|admin …` | Roles (no channel = global) |
+| `!ynm channels` · `!ynm info [nick]` | Channel list / user info |
+| `!ynm +plugin [#channel]` · `!ynm -plugin [#channel]` · `!ynm plugins` | Per-channel plugin switches |
+| `!ynm set char\|welcome\|pass\|lang <value>` | Personal settings |
+| `login` / `logout` / `auth` (private) | Account session |
+| `setpass` · `chgpass` · `forgetpass` · `setmail` (private) | Password & e-mail |
+| `addhost` / `delhost` (private) | Hostmask management |
+| `!session` / `!whoami` · `sessiondebug` · `!debugsessions` | Session info/debug |
+| `!cycle [#channel]` · `!cycle auto on\|off` | Channel rejoin |
+| `!topic [all\|status\|db\|#channel]` | Topic automation (owner) |
+| `!status […]` · `!stats [global]` · `!ynmstatus` | Status reports |
+| `!uptime` | Bot & host uptime |
+| `!version` · `!update` · `!upgrade` | Version / git update (owner) |
+| `!restart` / `!reboot` · `!die` · `!reload` / `!rebuild` · `!rehash` | Bot control (owner) |
+| `!bot list\|status\|start\|stop\|restart\|kill [name\|all]` | Slave bot management |
+| `!web` | Web panel account link |
+| `.help` `.who` `.status` `.channels` `.console` `.msg` `.raw` `.logs` `.restart` `.die` | Partyline console |
+
+</details>
+
+<details>
+<summary><b>📈 Monitoring, security & tools</b></summary>
+
+| Command | Description |
+|---------|-------------|
+| `!diskstatus` | Disk health status |
+| `!monitor` / `!stopmonitor` / `!resourcestatus` | Resource monitoring |
+| `!service <name> start\|stop\|restart\|status\|reload` | systemd service control (admin) |
+| `!kapu nyit\|zar\|allapot` | Home Assistant gate open/close/status |
+| `!dns <host>` / `!nslookup <host>` | DNS lookup |
+| `!ip <address>` | IP information |
+| `!pinghost <host>` | Host reachability |
+| `!ssh <host> <port>` | SSH check |
+| `!nmap <host> [options]` · `!nmap help\|status\|stop` | Port scan (admin) |
+| `!who` / `!discordinfo` | Discord user info (in Discord) |
+
+Fail2ban, SSH brute-force, mailwatch, Nextcloud tasks, service/disk/resource
+alerts and webhook forwarding are automatic — no command needed.
+
+</details>
+
+---
+
+## 🔌 REST API
+
+Base path is configurable (`bot_prefix` in `ynm-api.yaml`); endpoints below
+are relative to it. Public endpoints need no login; the rest require a
+session with the listed role (or a localhost request).
+
+<details>
+<summary><b>All 39 endpoints</b></summary>
+
+| Endpoint | Access | Purpose |
+|----------|--------|---------|
+| `/auth` | public | Login / authentication |
+| `/status` | public | Bot status |
+| `/bot-stats` | public | Public bot statistics |
+| `/max-uses-options` | role/localhost | Password max-uses options |
+| `/dashboard` | role/localhost | Panel dashboard data |
+| `/profile` · `/profile/avatar` | VIP+ | Own profile & avatar |
+| `/permissions` | role/localhost | Effective permissions |
+| `/stats` | VIP+ | Statistics |
+| `/audit` · `/audit-logs` | VIP+ | Audit log |
+| `/users` · `/users/` (PUT/DELETE) · `/users/effective-role` | VIP+ | User management |
+| `/channels` · `/channels/detail` · `/channels/full-detail` | VIP+ | Channel list & details |
+| `/channels/list-stats` · `/channels/with-users` | VIP+ | Channels with stats/users |
+| `/channels/topic` · `/channels/mode` · `/channels/sync` | VIP+ | Topic, modes, sync |
+| `/channels/bans` · `/channels/ban-remove` | VIP+ | Channel bans |
+| `/channel-users` · `/channel-users/add` · `/channel-users/update` · `/channel-users/delete` | VIP+ | Channel membership & roles |
+| `/control` | VIP+ | Bot control (restart/reload/reconnect/status) |
+| `/memory` | VIP+ | Memory statistics |
+| `/database` · `/database/stats` · `/database/generate` | VIP+ | Database tools |
+| `/database/passwords` | VIP+ | Password records |
+| `/password/change` · `/password/add` · `/password/list` · `/password/delete` | VIP+ | Password management |
+| `/user/password/change` | VIP+ | Change own password |
+
+Plus the separate webhook listener: `POST /webhook` (alerts & WhatsApp/Meta
+messages forwarded to IRC/Discord).
+
+</details>
+
+---
 
 ## 🚀 Quick start with Docker
 
@@ -108,35 +467,31 @@ nano YnMConfig/ynm.yaml   # set your server, nick and channels
 ./YnM-Go
 ```
 
-### Configuration at a glance
+## 🗂️ Configuration files
 
-| Section | What it controls |
-|---------|------------------|
-| IRC connection | Server, port, nick, username, realname, TLS |
-| NickServ / SASL | Authentication with services |
-| Channels | Auto-join list, console/log channel |
-| Plugins | `enable_*` switches for every feature |
-| Media (Jellyfin) | `jellyfin_url` + API token — no database access needed |
-| Web / API | Panel backend port, webhook listener |
-| Databases | SQLite files under `data/` |
+All configuration lives in `YnMConfig/`. Only the `example-*.yaml` files are
+shipped in the repository — copy and edit them; the rest are created/used by
+the corresponding optional feature.
 
-> 🔒 Keep your `ynm.yaml` private — it contains passwords and API tokens.
-> The repository only ships `example-ynm.yaml` with placeholders.
+| File | Controls |
+|------|----------|
+| `ynm.yaml` (from `example-ynm.yaml`) | Main config: IRC server/nick/channels, NickServ/SASL/TLS, console, **`enable_*` plugin switches**, Discord/Telegram/Jellyfin/media, weather, AI, monitoring basics |
+| `ynm-api.yaml` (from `example-web-api.yaml`) | Web panel / REST API: port, routing prefix, website URL, allowed CORS origins |
+| `rss.yaml` (from `example-rss.yaml`) | Torrent RSS feeds |
+| `forum.yaml` | Discourse forum announcements |
+| `hirek.yaml` | YnM news RSS announcements |
+| `webhook.yaml` | Incoming webhook routing to channels |
+| `xp.yaml` | XP/levels: rates, ranks, per-channel settings |
+| `monitor.yaml` | Service monitoring |
+| `disks.yaml` | Disk SMART monitoring |
+| `kapu.yaml` | Home Assistant gate control |
+| `mailwatch.yaml` | IMAP mail watching rules |
+| `nctasks.yaml` | Nextcloud Tasks (CalDAV) watching |
+| `slaves.yaml` | Master/slave bot definitions |
 
-## 💬 Selected commands
-
-| Command | Description |
-|---------|-------------|
-| `!help` | List available commands |
-| `!info <title>` | Movie/series info from the media library |
-| `!film` | Random movie recommendation |
-| `!kell <title> <year>` | Request a movie (appears on the [request list](https://ynm-go.ynm.hu/keresek)) |
-| `!ok <PIN>` | Approve a completed movie request |
-| `!hirek` | Latest news |
-| `!seen <nick>` | When a user was last seen |
-| `!xp` | Your XP / level |
-| `!nevnap` | Today's name days |
-| `!ping` | Bot responsiveness check |
+> 🔒 Keep your real `*.yaml` files private — they contain passwords and API
+> tokens. Never commit them; the repository only ships examples with
+> placeholders.
 
 ## 📚 Documentation
 
