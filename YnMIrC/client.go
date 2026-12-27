@@ -257,11 +257,18 @@ func (c *Client) Connect() error {
 }
 
 func (c *Client) Disconnect(manual bool) {
+    c.DisconnectWithReason(manual, "Client disconnecting")
+}
+
+func (c *Client) DisconnectWithReason(manual bool, reason string) {
+    if reason == "" {
+        reason = "Client disconnecting"
+    }
     c.mu.Lock()
     c.manualDisconnect = manual
 
     if c.conn != nil {
-        c.conn.Write([]byte("QUIT :Client disconnecting\r\n"))
+        c.conn.Write([]byte("QUIT :" + reason + "\r\n"))
         c.conn.Close()
         c.conn = nil
     }

@@ -1,26 +1,23 @@
 package media
 
 import (
-	"database/sql"
 	"fmt"
 	"log"
-	"math/rand"
 	"strings"
 	"sync"
 	"time"
 
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 type MediaAjanlatPlugin struct {
 	bot             *YnMIrC.Client
 	discord         *discord.DiscordAdapter
 	adminPlugin     *owner.YnmAdminPlugin
-	dbPath          string
+	jellyfin        *JellyfinClient
 	channels        []string
 	discordChannels []string
 	dailyTime       string
@@ -29,12 +26,12 @@ type MediaAjanlatPlugin struct {
 }
 
 // Új konstruktor Discord támogatással
-func NewMediaAjanlatPluginWithDiscord(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin, dbPath string, channels []string, dailyTime string, discordAdapter *discord.DiscordAdapter) *MediaAjanlatPlugin {
+func NewMediaAjanlatPluginWithDiscord(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin, jellyfin *JellyfinClient, channels []string, dailyTime string, discordAdapter *discord.DiscordAdapter) *MediaAjanlatPlugin {
 	var ircChannels []string
 	var discordChannels []string
-	
+
 	//log.Printf("🔍 Media Ajánlat csatornák feldolgozása...")
-	
+
 	// Csatornák szétválogatása
 	for _, channel := range channels {
 		if isDiscordChannelMedia(channel) {
@@ -45,14 +42,14 @@ func NewMediaAjanlatPluginWithDiscord(bot *YnMIrC.Client, adminPlugin *owner.Ynm
 			//log.Printf("  📡 Media IRC csatorna: %s", channel)
 		}
 	}
-	
+
 	//log.Printf("📊 Media Ajánlat összesítő: %d IRC, %d Discord csatorna", len(ircChannels), len(discordChannels))
-	
+
 	p := &MediaAjanlatPlugin{
 		bot:             bot,
 		discord:         discordAdapter,
-		adminPlugin:     adminPlugin,  // ← HOZZÁADNI
-		dbPath:          dbPath,
+		adminPlugin:     adminPlugin, // ← HOZZÁADNI
+		jellyfin:        jellyfin,
 		channels:        ircChannels,
 		discordChannels: discordChannels,
 		dailyTime:       dailyTime,
@@ -63,10 +60,10 @@ func NewMediaAjanlatPluginWithDiscord(bot *YnMIrC.Client, adminPlugin *owner.Ynm
 }
 
 // Eredeti konstruktor (backward compatibility)
-func NewMediaAjanlatPlugin(bot *YnMIrC.Client, dbPath string, channels []string, dailyTime string) *MediaAjanlatPlugin {
+func NewMediaAjanlatPlugin(bot *YnMIrC.Client, jellyfin *JellyfinClient, channels []string, dailyTime string) *MediaAjanlatPlugin {
 	p := &MediaAjanlatPlugin{
 		bot:       bot,
-		dbPath:    dbPath,
+		jellyfin:  jellyfin,
 		channels:  channels,
 		dailyTime: dailyTime,
 	}
@@ -97,14 +94,14 @@ func (p *MediaAjanlatPlugin) Commands() []string {
 }
 
 func (p *MediaAjanlatPlugin) Help() string {
-	return "!film - Véletlenszerű film ajánlása YnM Media adatbázisból"
+	return "!film - Véletlenszerű film ajánlása YnM Media kínálatából"
 }
 
 func (p *MediaAjanlatPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if strings.TrimSpace(msg.Text) == "!film" {
 		// Session támogatással
 		var nick, hostmask string
-		 if YnMModule.IsServerMessage(msg.Sender) {
+		if YnMModule.IsServerMessage(msg.Sender) {
 			return ""
 		}
 
@@ -122,7 +119,7 @@ func (p *MediaAjanlatPlugin) HandleMessage(msg YnMIrC.Message) string {
 			}
 			nick = userInfo.Nick
 			hostmask = userInfo.Hostmask
-			
+
 			// Discord esetén is session ellenőrzés
 			effectiveUser, effectiveHost := p.adminPlugin.GetEffectiveUser(userInfo.Hostmask)
 			if effectiveUser != userInfo.Nick {
@@ -132,12 +129,12 @@ func (p *MediaAjanlatPlugin) HandleMessage(msg YnMIrC.Message) string {
 		} else {
 			return ""
 		}
-		
+
 		// VIP jogosultság ellenőrzése (minLevel 3 = VIP)
 		if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, 1) {
 			return "" //return "❌ Csak VIP vagy magasabb szintű felhasználók használhatják a !film parancsot."
 		}
-		
+
 		// Megállapítjuk, hogy ez Discord vagy IRC üzenet
 		isDiscord := p.isDiscordMessage(msg.Channel)
 		return p.sendRecommendation(msg.Channel, isDiscord)
@@ -151,19 +148,19 @@ func (p *MediaAjanlatPlugin) isDiscordMessage(channel string) bool {
 	if p.discord == nil {
 		return false
 	}
-	
+
 	// Ha a csatorna számjegyekből áll (Discord ID), akkor Discord
 	if isDiscordChannelMedia(channel) {
 		return true
 	}
-	
+
 	// Ellenőrizzük, hogy a csatorna szerepel-e a Discord csatornák listájában
 	for _, discordChannel := range p.discordChannels {
 		if channel == discordChannel {
 			return true
 		}
 	}
-	
+
 	return false
 }
 
@@ -192,7 +189,7 @@ func (p *MediaAjanlatPlugin) scheduleDailyRecommendation() {
 			p.sendRecommendation(ch, false)
 			time.Sleep(2 * time.Second)
 		}
-		
+
 		// Discord csatornákra küldés
 		if p.discord != nil {
 			for _, ch := range p.discordChannels {
@@ -207,37 +204,39 @@ func (p *MediaAjanlatPlugin) sendRecommendation(channel string, isDiscord bool) 
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
 
-	// Log az adatbázis útvonaláról
-	//log.Printf("🔍 [MediaAjanlatPlugin] DB útvonal: %s", p.dbPath)
-
-	db, err := sql.Open("sqlite3", "file:"+p.dbPath+"?mode=ro")
-	if err != nil {
-		//log.Printf("❌ [MediaAjanlatPlugin] DB megnyitási hiba: %v", err)
-		return "Adatbázis hiba!"
-	}
-	defer db.Close()
-
-	rows, err := db.Query(`
-SELECT Name, CleanName, OriginalTitle, RunTimeTicks, Overview, Path
-FROM BaseItems
-WHERE Type = 'MediaBrowser.Controller.Entities.Movies.Movie'
-AND (lower(Path) NOT LIKE '%/x/%' AND lower(Path) NOT LIKE '%/xxx/%')
-    `)
-	if err != nil {
-		log.Printf("❌ [MediaAjanlatPlugin] SQL hiba: %v", err)
-		return "Lekérdezési hiba!"
-	}
-	defer rows.Close()
-
-	var movies []Movie
-	for rows.Next() {
-		var m Movie
-		if err := rows.Scan(&m.Name, &m.CleanName, &m.OriginalTitle, &m.RunTimeTicks, &m.Overview, &m.Path); err == nil {
-			movies = append(movies, m)
+	// Véletlen film a Jellyfin API-ról.
+	// Régi SQL: SELECT Name, CleanName, OriginalTitle, RunTimeTicks, Overview, Path
+	// FROM BaseItems WHERE Type = Movie AND Path NOT LIKE '%/x/%' ...,
+	// majd rand.Intn választás az összes film közül.
+	// Az API SortBy=Random rendezése egy véletlen filmet ad; a /x/ útvonal
+	// szűrést itt végezzük, szükség esetén újrapróbálva.
+	var movie *Movie
+	for attempt := 0; attempt < 10; attempt++ {
+		item, err := p.jellyfin.RandomItem("Movie")
+		if err != nil {
+			log.Printf("❌ [MediaAjanlatPlugin] Jellyfin API hiba: %v", err)
+			return "Lekérdezési hiba!"
 		}
+		if item == nil {
+			break
+		}
+		lowerPath := strings.ToLower(item.Path)
+		if strings.Contains(lowerPath, "/x/") || strings.Contains(lowerPath, "/xxx/") {
+			continue
+		}
+		// CleanName az API-ban nincs, a SortName a legközelebbi megfelelő.
+		movie = &Movie{
+			Name:          item.Name,
+			CleanName:     item.SortName,
+			OriginalTitle: item.OriginalTitle,
+			RunTimeTicks:  item.RunTimeTicks,
+			Overview:      item.Overview,
+			Path:          item.Path,
+		}
+		break
 	}
 
-	if len(movies) == 0 {
+	if movie == nil {
 		msg := "Nincs elérhető film az adatbázisban!"
 		if isDiscord {
 			if p.discord != nil {
@@ -249,13 +248,12 @@ AND (lower(Path) NOT LIKE '%/x/%' AND lower(Path) NOT LIKE '%/xxx/%')
 		return ""
 	}
 
-	movie := movies[rand.Intn(len(movies))]
 	runtimeStr := convertTicksToTime(movie.RunTimeTicks)
 	overview := truncateToSentence(movie.Overview, 500)
 
 	// Üzenetek küldése
 	messages := []string{
-		fmt.Sprintf("🎬 Napi film ajánlat: %s", movie.OriginalTitle),
+		fmt.Sprintf("🎬 Napi film ajánlat: %s", movieTitle(movie)),
 		fmt.Sprintf("*Lejátszási idő*: %s", runtimeStr),
 		fmt.Sprintf("*Áttekintés*: %s", overview),
 	}
@@ -318,6 +316,15 @@ type Movie struct {
 	RunTimeTicks  int64
 	Overview      string
 	Path          string
+}
+
+// movieTitle az eredeti címet adja, ha van, különben a nevet
+// (az API-ban az OriginalTitle gyakran üres).
+func movieTitle(m *Movie) string {
+	if m.OriginalTitle != "" {
+		return m.OriginalTitle
+	}
+	return m.Name
 }
 
 // ─── Tick konvertálás ───────────────────────────────────────────────

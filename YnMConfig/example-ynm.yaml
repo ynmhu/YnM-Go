@@ -176,8 +176,11 @@ joinmessage_channels:
 joinmessage_discord_channels: 
     - "142*************399"  
 #    - "142*************399"
-joinmessage_text: "ﮩ٨ـﮩﮩ٨ـ🤖ﮩ٨ـﮩﮩ٨ـ"
+# joinmessage_text már nem használt: belépéskor "∿∿🤖∿∿ Online <idő>" megy ki,
+# javítás után data/join_reason.txt tartalma jelenik meg "Javítás volt: ..." formában.
+joinmessage_text: ""
 joinmessage_delay: 10s
+shutdownmessage_text: "∿∿🤖∿∿ Újraindulok, mindjárt jövök vissza"
 #
 
 
@@ -235,7 +238,13 @@ SmsDBPath: "./data/sms.db"
 LogDir: "./logs"
 data_dir: "./data"
 data_directory: "./data"
-jellyfin_db_path: "/var/lib/jellyfin/data/jellyfin.db"
+# Jellyfin API a media modulokhoz (film ajánló, !info, !kell, új feltöltések,
+# aktivitás). A tokent a Jellyfin felületén hozd létre:
+# Irányítópult -> API kulcsok. Ha itt üresen hagyod, a media_activity
+# szekció jellyfin_url/jellyfin_token értékei érvényesek.
+jellyfin_url: "http://192.168.0.152:8096"
+jellyfin_token: ""
+# jellyfin_db_path: "/var/lib/jellyfin/data/jellyfin.db"  # elavult, már nem kell
 movie_db_path: "./data/movies.db"
 ora_db_file: "./data/ora.db"
 ReconOnDiscon: "60s"            # automatikus újracsatlakozás 60 mp után
@@ -302,12 +311,14 @@ media_upload:
     - "#Magyar"
     - "142*************399"
   interval_minutes: 1
-  jellyfin_db: "/var/lib/jellyfin/data/jellyfin.db"
+  # jellyfin_db: "/var/lib/jellyfin/data/jellyfin.db"  # elavult, API-t használunk
   sent_dates_file: "./data/sent_dates.json"
 
 media_activity:
   enabled: false
-  jellyfin_db_path: "/var/lib/jellyfin/data/jellyfin.db"
+  # jellyfin_db_path: "/var/lib/jellyfin/data/jellyfin.db"  # elavult, API-t használunk
+  jellyfin_url: "http://192.168.0.152:8096"
+  jellyfin_token: ""
   check_interval: 300
   irc_channel: "#YnM"
   secondary_channel: "#YnM"

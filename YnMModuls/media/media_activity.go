@@ -1,13 +1,15 @@
 // ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
+//	Szerzői jog © 2025 Markus (markus@ynm.hu)
+//	https://ynm.hu   – főoldal
+//	https://forum.ynm.hu   – hivatalos fórum
+//	https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//	módosítani a szerző írásos engedélye nélkül.
+//
+//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//
 // ==================================================
 package media
 
@@ -15,37 +17,38 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	_ "github.com/mattn/go-sqlite3"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
-	"git.ynm.hu/markus/YnM-Go/YnMModule"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
-	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
-	"git.ynm.hu/markus/YnM-Go/YnMDb"
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 type MediaActivityPlugin struct {
 	bot             *YnMIrC.Client
 	cfg             *YnMConfig.MediaActivityConfig
+	jellyfin        *JellyfinClient
 	lastActivityID  int
 	lastOnlineTimes map[string]time.Time
 	mutex           sync.Mutex
 	stopChan        chan struct{}
 	// ADD:
-	adminPlugin     *owner.YnmAdminPlugin
-	Db              *YnMDb.AdminDB
+	adminPlugin *owner.YnmAdminPlugin
+	Db          *YnMDb.AdminDB
 }
 
-
-func NewMediaActivityPlugin(bot *YnMIrC.Client, cfg *YnMConfig.MediaActivityConfig, adminPlugin *owner.YnmAdminPlugin, db *YnMDb.AdminDB) *MediaActivityPlugin {
+func NewMediaActivityPlugin(bot *YnMIrC.Client, cfg *YnMConfig.MediaActivityConfig, jellyfin *JellyfinClient, adminPlugin *owner.YnmAdminPlugin, db *YnMDb.AdminDB) *MediaActivityPlugin {
 	return &MediaActivityPlugin{
 		bot:             bot,
 		cfg:             cfg,
+		jellyfin:        jellyfin,
 		lastOnlineTimes: make(map[string]time.Time),
 		adminPlugin:     adminPlugin,
 		Db:              db,
@@ -53,30 +56,30 @@ func NewMediaActivityPlugin(bot *YnMIrC.Client, cfg *YnMConfig.MediaActivityConf
 }
 
 func (p *MediaActivityPlugin) Start() {
-    p.stopChan = make(chan struct{})
-    go p.run()
+	p.stopChan = make(chan struct{})
+	go p.run()
 }
 
 func (p *MediaActivityPlugin) run() {
-    ticker := time.NewTicker(time.Duration(p.cfg.CheckInterval) * time.Second)
-    defer ticker.Stop()
-    
-    for {
-        select {
-        case <-ticker.C:
-            if msgs := p.OnTick(); len(msgs) > 0 {
-                for _, msg := range msgs {
-                    p.bot.SendMessage(msg.Channel, msg.Text)
-                }
-            }
-        case <-p.stopChan:
-            return
-        }
-    }
+	ticker := time.NewTicker(time.Duration(p.cfg.CheckInterval) * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ticker.C:
+			if msgs := p.OnTick(); len(msgs) > 0 {
+				for _, msg := range msgs {
+					p.bot.SendMessage(msg.Channel, msg.Text)
+				}
+			}
+		case <-p.stopChan:
+			return
+		}
+	}
 }
 
 func (p *MediaActivityPlugin) Stop() {
-    close(p.stopChan)
+	close(p.stopChan)
 }
 
 func (p *MediaActivityPlugin) Name() string {
@@ -128,69 +131,63 @@ func (p *MediaActivityPlugin) OnTick() []YnMIrC.Message {
 	if !p.cfg.Enabled {
 		return nil
 	}
-	
+
 	p.mutex.Lock()
 	defer p.mutex.Unlock()
-	
+
 	p.initStatsDB()
 	p.loadLastOnlineTimes()
-	
+
 	activity, err := p.getLastActivity()
 	if err != nil {
 		log.Printf("❌ [MediaActivity] Hiba az aktivitás lekérésekor: %v", err)
 		return nil
 	}
-	
+
 	if activity == nil {
 		return nil
 	}
-	
+
 	savedLastActivityID := p.readLastSentActivity()
 	if savedLastActivityID != 0 && activity.ID <= savedLastActivityID {
 		return nil
 	}
-	
+
 	p.lastActivityID = activity.ID
-	
-	// ShortOverview kezelése
-	var shortOverview string
-	if activity.ShortOverview.Valid {
-		shortOverview = activity.ShortOverview.String
-	} else {
-		// Ha nincs rövid leírás, ne írjunk ki semmit
-		shortOverview = ""
-	}
-	
+
+	// ShortOverview kezelése (üres, ha nincs rövid leírás)
+	shortOverview := activity.ShortOverview
+
 	dateCreatedStr, dtObj, err := p.parseDateTime(activity.DateCreated)
 	if err != nil {
 		log.Printf("⚠️ [MediaActivity] Dátum feldolgozás hiba: %v", err)
 		dtObj = time.Now()
 		dateCreatedStr = dtObj.Format("2006-01-02 15:04:05")
 	}
-	
+
 	userName := p.extractUsername(activity.Name)
 	isLogin := !strings.Contains(activity.Name, "kijelentkezett")
 	status := p.getStatusEmoji(isLogin)
-	
+
 	p.updateUserStats(userName, dateCreatedStr, activity.Name, isLogin)
-	
+
 	// IRC üzenet formázása
 	var ircMsg string
 	if shortOverview != "" {
-		ircMsg = fmt.Sprintf("👤 %s, %s, 🕒: %s, Status: %s", 
+		ircMsg = fmt.Sprintf("👤 %s, %s, 🕒: %s, Status: %s",
 			activity.Name, shortOverview, dateCreatedStr, status)
 	} else {
-		ircMsg = fmt.Sprintf("👤 %s, 🕒: %s, Status: %s", 
+		ircMsg = fmt.Sprintf("👤 %s, 🕒: %s, Status: %s",
 			activity.Name, dateCreatedStr, status)
 	}
-	
+
 	msgs := []YnMIrC.Message{
 		{
 			Channel: p.cfg.IRCChannel,
 			Text:    ircMsg,
 		},
 	}
-	
+
 	// Online értesítés (ha szükséges)
 	if isLogin && p.shouldNotifyOnline(userName, dtObj) {
 		msgs = append(msgs, YnMIrC.Message{
@@ -200,10 +197,11 @@ func (p *MediaActivityPlugin) OnTick() []YnMIrC.Message {
 		p.lastOnlineTimes[userName] = dtObj
 		p.saveLastOnlineTimes()
 	}
-	
+
 	p.writeLastSentActivity(activity.ID)
 	return msgs
 }
+
 // Helper methods
 func (p *MediaActivityPlugin) getTrackerDBPath() string {
 	return filepath.Join(p.cfg.BaseDataDir, "user_stats.db")
@@ -241,31 +239,31 @@ func (p *MediaActivityPlugin) shouldNotifyOnline(userName string, dt time.Time) 
 // Database methods
 // Database methods
 func (p *MediaActivityPlugin) initStatsDB() {
-    dbPath := p.getTrackerDBPath()
-    
-    // CSAK READ ONLY módban nyissuk meg a STATS adatbázist is
-    db, err := sql.Open("sqlite3", "file:"+dbPath+"?mode=ro")
-    if err != nil {
-        log.Printf("Database open error: %v", err)
-        return
-    }
-    defer db.Close()
+	dbPath := p.getTrackerDBPath()
 
-    // Ellenőrizzük, hogy létezik-e a tábla
-    var tableExists bool
-    err = db.QueryRow(`
+	// CSAK READ ONLY módban nyissuk meg a STATS adatbázist is
+	db, err := sql.Open("sqlite3", "file:"+dbPath+"?mode=ro")
+	if err != nil {
+		log.Printf("Database open error: %v", err)
+		return
+	}
+	defer db.Close()
+
+	// Ellenőrizzük, hogy létezik-e a tábla
+	var tableExists bool
+	err = db.QueryRow(`
         SELECT COUNT(*) FROM sqlite_master 
         WHERE type='table' AND name='user_activity'
     `).Scan(&tableExists)
-    
-    if err != nil {
-        log.Printf("Table check error: %v", err)
-        return
-    }
-    
-    if !tableExists {
-        log.Printf("⚠️ [MediaActivity] user_activity tábla nem létezik")
-    }
+
+	if err != nil {
+		log.Printf("Table check error: %v", err)
+		return
+	}
+
+	if !tableExists {
+		log.Printf("⚠️ [MediaActivity] user_activity tábla nem létezik")
+	}
 }
 
 func (p *MediaActivityPlugin) loadLastOnlineTimes() {
@@ -294,43 +292,30 @@ func (p *MediaActivityPlugin) loadLastOnlineTimes() {
 }
 
 type Activity struct {
-	ID           int
-	Name         string
-	ShortOverview sql.NullString    // <-- Ez a változás
-	DateCreated  string
+	ID            int
+	Name          string
+	ShortOverview string
+	DateCreated   string
 }
 
+// getLastActivity a legutóbbi Jellyfin aktivitást adja vissza API-ról.
+// Régi SQL: SELECT Id, Name, ShortOverview, DateCreated FROM ActivityLogs
+// ORDER BY Id DESC LIMIT 1 (közvetlenül a Jellyfin adatbázisából).
 func (p *MediaActivityPlugin) getLastActivity() (*Activity, error) {
-    // URI formátum használata readonly módhoz
-    dbURI := fmt.Sprintf("file:%s?mode=ro&immutable=1", p.cfg.JellyfinDBPath)
-    
-    db, err := sql.Open("sqlite3", dbURI)
-    if err != nil {
-        return nil, fmt.Errorf("database open error: %v", err)
-    }
-    defer db.Close()
-
-    // Kapcsolat ellenőrzése
-    if err := db.Ping(); err != nil {
-        return nil, fmt.Errorf("database ping error: %v", err)
-    }
-
-    var activity Activity
-    err = db.QueryRow(`
-        SELECT Id, Name, ShortOverview, DateCreated 
-        FROM ActivityLogs 
-        ORDER BY Id DESC 
-        LIMIT 1`).Scan(&activity.ID, &activity.Name, &activity.ShortOverview, &activity.DateCreated)
-
-    if err != nil {
-        if err == sql.ErrNoRows {
-            log.Printf("⚠️ [MediaActivity] Nincs aktivitás az adatbázisban")
-            return nil, nil
-        }
-        return nil, fmt.Errorf("query error: %v", err)
-    }
-
-    return &activity, nil
+	entry, err := p.jellyfin.LatestActivity()
+	if err != nil {
+		return nil, fmt.Errorf("jellyfin API hiba: %v", err)
+	}
+	if entry == nil {
+		log.Printf("⚠️ [MediaActivity] Nincs aktivitás a Jellyfin naplóban")
+		return nil, nil
+	}
+	return &Activity{
+		ID:            entry.ID,
+		Name:          entry.Name,
+		ShortOverview: entry.ShortOverview,
+		DateCreated:   entry.Date,
+	}, nil
 }
 func (p *MediaActivityPlugin) readLastSentActivity() int {
 	data, err := os.ReadFile(p.getFlagFilePath())
@@ -365,95 +350,109 @@ func (p *MediaActivityPlugin) readLastSentActivity() int {
 	return savedID
 }
 func (p *MediaActivityPlugin) parseDateTime(dtStr string) (string, time.Time, error) {
-    // First check if the string contains a decimal point
-    if idx := strings.Index(dtStr, "."); idx != -1 {
-        // Ensure we have enough characters after the decimal point
-        // We want to keep 6 digits (microseconds) plus the dot
-        requiredLength := idx + 7
-        if len(dtStr) < requiredLength {
-            // If not enough characters, just take what we have
-            dtStr = dtStr[:len(dtStr)]
-        } else {
-            dtStr = dtStr[:idx+7] // Keep microseconds
-        }
-    }
+	// First check if the string contains a decimal point
+	if idx := strings.Index(dtStr, "."); idx != -1 {
+		// Ensure we have enough characters after the decimal point
+		// We want to keep 6 digits (microseconds) plus the dot
+		requiredLength := idx + 7
+		if len(dtStr) < requiredLength {
+			// If not enough characters, just take what we have
+			dtStr = dtStr[:len(dtStr)]
+		} else {
+			dtStr = dtStr[:idx+7] // Keep microseconds
+		}
+	}
 
-    dt, err := time.Parse("2006-01-02 15:04:05.999999", dtStr)
-    if err != nil {
-        return "", time.Time{}, fmt.Errorf("failed to parse datetime '%s': %v", dtStr, err)
-    }
+	// Az API dátumformátuma: "2026-12-27T11:32:26.412231" (T elválasztó,
+	// időzóna nélkül), esetenként RFC3339. A régi adatbázis
+	// "2006-01-02 15:04:05.999999" formátumot használt.
+	var dt time.Time
+	var err error
+	for _, layout := range []string{
+		"2006-01-02T15:04:05.999999",
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999",
+	} {
+		if dt, err = time.Parse(layout, dtStr); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to parse datetime '%s': %v", dtStr, err)
+	}
 
-    return dt.Format("2006-01-02 15:04:05"), dt, nil
+	return dt.Format("2006-01-02 15:04:05"), dt, nil
 }
 
 func (p *MediaActivityPlugin) updateUserStats(username, dateStr, fullActivity string, isLogin bool) {
-    // CSAK akkor próbáljunk írni, ha a stats DB írható
-    dbPath := p.getTrackerDBPath()
-    
-    // Ellenőrizzük, hogy írható-e a fájl
-    if _, err := os.Stat(dbPath); os.IsNotExist(err) {
-        log.Printf("⚠️ [MediaActivity] Stats DB nem létezik: %s", dbPath)
-        return
-    }
-    
-    // Írási jog ellenőrzése
-    if err := os.WriteFile(dbPath+".test", []byte("test"), 0644); err != nil {
-        log.Printf("⚠️ [MediaActivity] Stats DB nem írható: %s", dbPath)
-        os.Remove(dbPath + ".test")
-        return
-    }
-    os.Remove(dbPath + ".test")
-    
-    var activityDate, loginTime string
-    dt, err := time.Parse("2006-01-02 15:04:05", dateStr)
-    if err != nil {
-        dt = time.Now()
-        activityDate = dt.Format("2006-01-02")
-        loginTime = dt.Format("15:04:05")
-    } else {
-        activityDate = dt.Format("2006-01-02")
-        loginTime = dt.Format("15:04:05")
-    }
+	// CSAK akkor próbáljunk írni, ha a stats DB írható
+	dbPath := p.getTrackerDBPath()
 
-    status := "online"
-    if !isLogin {
-        status = "offline"
-    }
+	// Ellenőrizzük, hogy írható-e a fájl
+	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
+		log.Printf("⚠️ [MediaActivity] Stats DB nem létezik: %s", dbPath)
+		return
+	}
 
-    // READ-WRITE módban nyissuk meg a stats DB-t
-    db, err := sql.Open("sqlite3", dbPath)
-    if err != nil {
-        log.Printf("Database open error: %v", err)
-        return
-    }
-    defer db.Close()
+	// Írási jog ellenőrzése
+	if err := os.WriteFile(dbPath+".test", []byte("test"), 0644); err != nil {
+		log.Printf("⚠️ [MediaActivity] Stats DB nem írható: %s", dbPath)
+		os.Remove(dbPath + ".test")
+		return
+	}
+	os.Remove(dbPath + ".test")
 
-    var counter int
-    err = db.QueryRow(`
+	var activityDate, loginTime string
+	dt, err := time.Parse("2006-01-02 15:04:05", dateStr)
+	if err != nil {
+		dt = time.Now()
+		activityDate = dt.Format("2006-01-02")
+		loginTime = dt.Format("15:04:05")
+	} else {
+		activityDate = dt.Format("2006-01-02")
+		loginTime = dt.Format("15:04:05")
+	}
+
+	status := "online"
+	if !isLogin {
+		status = "offline"
+	}
+
+	// READ-WRITE módban nyissuk meg a stats DB-t
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		log.Printf("Database open error: %v", err)
+		return
+	}
+	defer db.Close()
+
+	var counter int
+	err = db.QueryRow(`
         SELECT counter FROM user_activity 
-        WHERE username = ? AND activity_date = ?`, 
-        username, activityDate).Scan(&counter)
+        WHERE username = ? AND activity_date = ?`,
+		username, activityDate).Scan(&counter)
 
-    if err == nil {
-        _, err = db.Exec(`
+	if err == nil {
+		_, err = db.Exec(`
             UPDATE user_activity 
             SET counter = counter + 1, 
                 login_time = ?, 
                 status = ?,
                 activity_description = ? 
             WHERE username = ? AND activity_date = ?`,
-            loginTime, status, fullActivity, username, activityDate)
-    } else if err == sql.ErrNoRows {
-        _, err = db.Exec(`
+			loginTime, status, fullActivity, username, activityDate)
+	} else if err == sql.ErrNoRows {
+		_, err = db.Exec(`
             INSERT INTO user_activity 
             (username, activity_date, login_time, status, activity_description, counter)
             VALUES (?, ?, ?, ?, ?, 1)`,
-            username, activityDate, loginTime, status, fullActivity)
-    }
+			username, activityDate, loginTime, status, fullActivity)
+	}
 
-    if err != nil {
-        log.Printf("User stats update error: %v", err)
-    }
+	if err != nil {
+		log.Printf("User stats update error: %v", err)
+	}
 }
 
 func (p *MediaActivityPlugin) saveLastOnlineTimes() {

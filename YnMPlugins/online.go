@@ -14,7 +14,9 @@ package ynm
 
 import (
 	"log"
+	"os"
 	"strings"
+	"sync"
 	"time"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
@@ -26,8 +28,10 @@ type JoinMessagePlugin struct {
 	discordAdapter       *discord.DiscordAdapter
 	ircChannels          []string    // Több IRC csatorna
 	discordChannels      []string    // Több Discord csatorna
-	message              string
 	delay                time.Duration
+	mu                   sync.Mutex
+	resolvedMessage      string // egyszer összeállított belépő üzenet, minden csatornára ugyanaz
+	joinReasonPending    bool   // van törlendő data/join_reason.txt a küldések után
 	enableDiscord        bool
 	hasSent              map[string]bool // Nyomon követjük mely csatornákba küldtünk már
 }
@@ -50,10 +54,50 @@ func NewJoinMessagePluginWithDiscord(bot *YnMIrC.Client, cfg *YnMConfig.Config, 
 		discordAdapter:  discordAdapter,
 		ircChannels:     ircChannels,
 		discordChannels: cfg.JoinMessageDiscordChannels,
-		message:         cfg.JoinMessageText,
 		delay:           cfg.JoinMessageDelay,
 		enableDiscord:   cfg.Plugins.EnableJoinMessageDiscord,
 		hasSent:         sentTracker,
+	}
+}
+
+
+const joinDecoration = "∿∿🤖∿∿"
+const joinReasonFile = "data/join_reason.txt"
+
+// resolveJoinMessage összeállítja a belépő üzenetet, egyszer, minden csatornára ugyanazt.
+// Ha van data/join_reason.txt nem üres tartalommal, javítás bejelentése megy ki,
+// különben sima "Online <idő>" üzenet. A reason fájl törlése a küldések után
+// történik, a finishJoinAnnouncement hívással.
+func (p *JoinMessagePlugin) resolveJoinMessage() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.resolvedMessage != "" {
+		return p.resolvedMessage
+	}
+	if data, err := os.ReadFile(joinReasonFile); err == nil {
+		reason := strings.Join(strings.Fields(string(data)), " ")
+		if reason != "" {
+			p.joinReasonPending = true
+			if strings.HasPrefix(reason, joinDecoration) {
+				p.resolvedMessage = reason
+			} else {
+				p.resolvedMessage = joinDecoration + " Javítás volt: " + reason
+			}
+			return p.resolvedMessage
+		}
+		_ = os.Remove(joinReasonFile)
+	}
+	p.resolvedMessage = joinDecoration + " Online " + time.Now().Format("15:04:05")
+	return p.resolvedMessage
+}
+
+// finishJoinAnnouncement törli a join_reason fájlt, miután minden csatornára kiment az üzenet.
+func (p *JoinMessagePlugin) finishJoinAnnouncement() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.joinReasonPending {
+		_ = os.Remove(joinReasonFile)
+		p.joinReasonPending = false
 	}
 }
 
@@ -82,11 +126,12 @@ func (p *JoinMessagePlugin) Start() {
 		// Join message küldése MINDEN IRC csatornába
 		go func() {
 			time.Sleep(p.delay)
+			message := p.resolveJoinMessage()
 			
 			for _, ircChannel := range p.ircChannels {
 				if !p.hasSent[ircChannel] {
-					p.bot.SendMessage(ircChannel, p.message)
-				//	log.Printf("✅ IRC csatlakozási üzenet elküldve a %s csatornába: %s", ircChannel, p.message)
+					p.bot.SendMessage(ircChannel, message)
+				log.Printf("✅ IRC csatlakozási üzenet elküldve a %s csatornába: %s", ircChannel, message)
 					p.hasSent[ircChannel] = true
 				}
 			}
@@ -94,14 +139,16 @@ func (p *JoinMessagePlugin) Start() {
 			// Discord üzenet küldése MINDEN Discord csatornába
 			if p.enableDiscord && p.discordAdapter != nil && len(p.discordChannels) > 0 {
 				for _, discordChannel := range p.discordChannels {
-					err := p.discordAdapter.SendMessage(discordChannel, p.message)
+					err := p.discordAdapter.SendMessage(discordChannel, message)
 					if err != nil {
-				//		log.Printf("❌ Discord csatlakozási üzenet küldési hiba a %s csatornába: %v", discordChannel, err)
+				log.Printf("❌ Discord csatlakozási üzenet küldési hiba a %s csatornába: %v", discordChannel, err)
 					} else {
-				//		log.Printf("✅ Discord csatlakozási üzenet elküldve a %s csatornába", discordChannel)
+				log.Printf("✅ Discord csatlakozási üzenet elküldve a %s csatornába: %s", discordChannel, message)
 					}
 				}
 			}
+			// A join_reason fájl csak az összes küldés után törlődik.
+			p.finishJoinAnnouncement()
 		}()
 	}
 }
@@ -144,20 +191,32 @@ func (p *JoinMessagePlugin) handleBotJoin(channel, nick, hostmask string) {
 func (p *JoinMessagePlugin) sendJoinMessages(ircChannel string) {
 	time.Sleep(p.delay)
 	
+	message := p.resolveJoinMessage()
+
 	// Üzenet küldése IRC-re a megadott csatornába
-	p.bot.SendMessage(ircChannel, p.message)
-	log.Printf("✅ IRC csatlakozási üzenet elküldve a %s csatornába: %s", ircChannel, p.message)
+	p.bot.SendMessage(ircChannel, message)
+	log.Printf("✅ IRC csatlakozási üzenet elküldve a %s csatornába: %s", ircChannel, message)
 	
 	// Discord üzenet küldése MINDEN megadott Discord csatornába, ha engedélyezve van
 	if p.enableDiscord && p.discordAdapter != nil && len(p.discordChannels) > 0 {
 		for _, discordChannel := range p.discordChannels {
-			err := p.discordAdapter.SendMessage(discordChannel, p.message)
+			err := p.discordAdapter.SendMessage(discordChannel, message)
 			if err != nil {
 				log.Printf("❌ Discord csatlakozási üzenet küldési hiba a %s csatornába: %v", discordChannel, err)
 			} else {
 				log.Printf("✅ Discord csatlakozási üzenet elküldve a %s csatornába", discordChannel)
 			}
 		}
+	}
+
+	allSent := true
+	for _, ch := range p.ircChannels {
+		if !p.hasSent[ch] {
+			allSent = false
+		}
+	}
+	if allSent {
+		p.finishJoinAnnouncement()
 	}
 }
 

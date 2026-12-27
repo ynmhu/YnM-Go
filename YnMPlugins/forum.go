@@ -18,6 +18,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 	
 	"github.com/mmcdole/gofeed"
@@ -35,7 +36,8 @@ type MessageSender interface {
 type ForumPluginConfig struct {
 	DbPath          string   `yaml:"DB_PATH"`           // pl: ./data/forum.db
 	RssUrl          string   `yaml:"RSS_URL"`           // pl: https://forum.ynm.hu/latest.rss
-	IrcChannels     []string `yaml:"IRC_CHANNELS"`      // pl: ["#Magyar", "YnM"]
+	IrcChannels     []string `yaml:"IRC_CHANNELS"`      // pl: ["#Magyar", "#YnM"]
+	ChannelsAlias   []string `yaml:"CHANNELS"`          // régi kulcsnév a forum.yaml-ban
 	DiscordChannels []string `yaml:"DISCORD_CHANNELS"`  // Discord channel ID-k
 	IntervalS       int      `yaml:"INTERVAL_S"`        // ellenőrzési idő másodpercben
 }
@@ -69,7 +71,18 @@ func LoadForumPluginConfig() (*ForumPluginConfig, error) {
 		cfg.RssUrl = "https://forum.ynm.hu/latest.rss"
 	}
 	if len(cfg.IrcChannels) == 0 {
-		cfg.IrcChannels = []string{"#Magyar", "YnM"}
+		cfg.IrcChannels = cfg.ChannelsAlias
+	}
+	if len(cfg.IrcChannels) == 0 {
+		cfg.IrcChannels = []string{"#Magyar", "#YnM"}
+	}
+	// Csatornanevek normalizálása: hiányzó # jel pótlása
+	for i, ch := range cfg.IrcChannels {
+		ch = strings.TrimSpace(ch)
+		if ch != "" && !strings.HasPrefix(ch, "#") && !strings.HasPrefix(ch, "&") {
+			ch = "#" + ch
+		}
+		cfg.IrcChannels[i] = ch
 	}
 	if cfg.IntervalS <= 0 {
 		cfg.IntervalS = 300
@@ -119,7 +132,13 @@ func (p *ForumPlugin) StartPolling() {
 	//log.Printf("[Forum Plugin] Discord csatornák: %v", p.config.DiscordChannels)
 	
 	go func() {
-		// Első ellenőrzés azonnal
+		// Első ellenőrzés csak akkor, amikor a bot csatlakozva van és
+		// bent van a célcsatornákban, különben a hír elveszne újraindításkor.
+		// Ha ez nem jön össze időben, a CheckRSS seen-logikája miatt a
+		// következő poll újrapróbálja, semmi nem vész el.
+		for i := 0; i < 60 && !p.ircReady(); i++ {
+			time.Sleep(time.Second)
+		}
 		p.CheckRSS()
 		
 		ticker := time.NewTicker(time.Duration(p.config.IntervalS) * time.Second)
@@ -139,6 +158,39 @@ func (p *ForumPlugin) HandleMessage(msg YnMIrC.Message) string {
 	return ""
 }
 
+
+// ircReady igaz, ha a bot csatlakozva van és bent van minden célcsatornában.
+func (p *ForumPlugin) ircReady() bool {
+	if p.ircBot == nil {
+		return len(p.config.IrcChannels) == 0
+	}
+	if !p.ircBot.IsConnected() {
+		return false
+	}
+	joined := p.ircBot.GetJoinedChannels()
+	for _, ch := range p.config.IrcChannels {
+		if _, ok := joined[strings.ToLower(ch)]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// sendIRC ellenőrizve küld: csak csatlakozott állapotban, bent lévő
+// csatornába, és a socket írás hibáját is visszaadja.
+func (p *ForumPlugin) sendIRC(channel, msg string) error {
+	if p.ircBot == nil {
+		return fmt.Errorf("nincs IRC bot")
+	}
+	if !p.ircBot.IsConnected() {
+		return fmt.Errorf("bot nincs csatlakozva")
+	}
+	if _, ok := p.ircBot.GetJoinedChannels()[strings.ToLower(channel)]; !ok {
+		return fmt.Errorf("bot nincs bent a %s csatornában", channel)
+	}
+	return p.ircBot.SendRaw(fmt.Sprintf("PRIVMSG %s :%s", channel, msg))
+}
+
 // CheckRSS lekéri az RSS feedet, és az új bejegyzéseket IRC-re ÉS Discord-ra küldi
 func (p *ForumPlugin) CheckRSS() {
 	fp := gofeed.NewParser()
@@ -154,8 +206,6 @@ func (p *ForumPlugin) CheckRSS() {
 		log.Printf("[Forum Plugin] DB lekérdezési hiba: %v", err)
 		return
 	}
-	defer rows.Close()
-
 	seenLinks := make(map[string]struct{})
 	for rows.Next() {
 		var link string
@@ -163,16 +213,11 @@ func (p *ForumPlugin) CheckRSS() {
 			seenLinks[link] = struct{}{}
 		}
 	}
+	rows.Close()
 
 	newPosts := 0
 	for _, item := range feed.Items {
 		if _, exists := seenLinks[item.Link]; exists {
-			continue
-		}
-
-		_, err := p.db.Exec("INSERT INTO seen_posts (link) VALUES (?)", item.Link)
-		if err != nil {
-			log.Printf("[Forum Plugin] DB írási hiba: %v", err)
 			continue
 		}
 
@@ -189,23 +234,42 @@ func (p *ForumPlugin) CheckRSS() {
 		discordMsg := fmt.Sprintf("📰 **Új fórum bejegyzés**\n**%s**\n🔗 %s\n📅 %s", 
 			item.Title, item.Link, published)
 
-		// Küldés IRC csatornákra
+		// Küldés IRC csatornákra, ellenőrzötten. Seen csak akkor lesz,
+		// ha minden célra ténylegesen kiment az üzenet, különben a
+		// bejegyzés unseen marad és a következő poll újrapróbálja.
+		sentOK := true
 		if p.ircBot != nil {
 			for _, ch := range p.config.IrcChannels {
-				p.ircBot.SendMessage(ch, ircMsg)
-				log.Printf("[Forum→IRC] %s: %s", ch, item.Title)
+				if err := p.sendIRC(ch, ircMsg); err != nil {
+					log.Printf("[Forum→IRC] Hiba (%s): %v, bejegyzés unseen marad: %s", ch, err, item.Title)
+					sentOK = false
+				} else {
+					log.Printf("[Forum→IRC] %s: %s", ch, item.Title)
+				}
 			}
+		} else if len(p.config.IrcChannels) > 0 {
+			sentOK = false
 		}
 
 		// Küldés Discord csatornákra
 		if p.discordAdapter != nil {
 			for _, channelID := range p.config.DiscordChannels {
 				if err := p.discordAdapter.SendMessage(channelID, discordMsg); err != nil {
-					log.Printf("[Forum→Discord] Hiba (%s): %v", channelID, err)
+					log.Printf("[Forum→Discord] Hiba (%s): %v, bejegyzés unseen marad: %s", channelID, err, item.Title)
+					sentOK = false
 				} else {
 					log.Printf("[Forum→Discord] %s: %s", channelID, item.Title)
 				}
 			}
+		}
+
+		if !sentOK {
+			continue
+		}
+
+		if _, err := p.db.Exec("INSERT OR IGNORE INTO seen_posts (link) VALUES (?)", item.Link); err != nil {
+			log.Printf("[Forum Plugin] DB írási hiba: %v", err)
+			continue
 		}
 
 		newPosts++

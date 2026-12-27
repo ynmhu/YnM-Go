@@ -1,18 +1,19 @@
 // ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
+//	Szerzői jog © 2025 Markus (markus@ynm.hu)
+//	https://ynm.hu   – főoldal
+//	https://forum.ynm.hu   – hivatalos fórum
+//	https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//	módosítani a szerző írásos engedélye nélkül.
+//
+//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//
 // ==================================================
 package media
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -22,15 +23,15 @@ import (
 	"sync"
 	"time"
 
-
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
-	_ "github.com/mattn/go-sqlite3"
 )
 
-// MediaItem represents a media item from Jellyfin database
+// MediaItem represents a media item from the Jellyfin API
+// (korábban közvetlenül a Jellyfin adatbázisából jött)
 type MediaItem struct {
+	ID             string      `json:"id"`
 	Title          string      `json:"title"`
 	Genres         string      `json:"genres"`
 	Overview       string      `json:"overview"`
@@ -129,30 +130,12 @@ func isAdultContent(title, overview, genres, path string) bool {
 	return false
 }
 
-// Shared SQL query base
-const mediaQueryBase = `
-    SELECT i.Name,
-           COALESCE(i.Genres, '') as Genres,
-           COALESCE(i.Overview, '') as Overview,
-           COALESCE(i.RunTimeTicks, 0) as RunTimeTicks,
-           COALESCE(i.ProductionYear, 0) as ProductionYear,
-           i.DateCreated,
-           COALESCE(i.Path, '') as Path,
-           CASE
-               WHEN i.Type = 'MediaBrowser.Controller.Entities.Movies.Movie' THEN 'Movie'
-               WHEN i.Type = 'MediaBrowser.Controller.Entities.TV.Series'    THEN 'Series'
-               WHEN i.Type = 'MediaBrowser.Controller.Entities.TV.Episode'   THEN 'Episode'
-               ELSE 'Other'
-           END as MediaType,
-           COALESCE(series.Name, '') as SeriesName
-    FROM BaseItems i
-    LEFT JOIN BaseItems series ON series.Id = i.SeriesId`
-
-// MediaUploadPlugin watches the Jellyfin DB and announces new media to IRC/Discord.
+// MediaUploadPlugin watches Jellyfin (API-n keresztül) and announces new media to IRC/Discord.
 type MediaUploadPlugin struct {
 	bot             *YnMIrC.Client
 	discord         *discord.DiscordAdapter
 	cfg             *YnMConfig.Config
+	jellyfin        *JellyfinClient
 	ticker          *time.Ticker
 	stopChan        chan struct{}
 	pending         map[string]*pendingMedia
@@ -176,10 +159,12 @@ func NewMediaUploadPluginWithDiscord(bot *YnMIrC.Client, config *YnMConfig.Confi
 			ircChannels = append(ircChannels, channel)
 		}
 	}
+	jellyfinURL, jellyfinToken := config.JellyfinAPI()
 	return &MediaUploadPlugin{
 		bot:             bot,
 		discord:         discordAdapter,
 		cfg:             config,
+		jellyfin:        NewJellyfinClient(jellyfinURL, jellyfinToken),
 		ircChannels:     ircChannels,
 		discordChannels: discordChannels,
 		stopChan:        make(chan struct{}),
@@ -197,9 +182,11 @@ func NewMediaUploadPlugin(bot *YnMIrC.Client, cfg *YnMConfig.Config) *MediaUploa
 			ircChannels = append(ircChannels, channel)
 		}
 	}
+	jellyfinURL, jellyfinToken := cfg.JellyfinAPI()
 	return &MediaUploadPlugin{
 		bot:           bot,
 		cfg:           cfg,
+		jellyfin:      NewJellyfinClient(jellyfinURL, jellyfinToken),
 		ircChannels:   ircChannels,
 		stopChan:      make(chan struct{}),
 		pending:       make(map[string]*pendingMedia),
@@ -332,6 +319,10 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 		return
 	}
 
+	// Automatikus filmkérés teljesítés címegyezés alapján a legutóbbi
+	// elemekre (akkor is, ha a bejelentés már korábban kiment).
+	p.autoCompleteRecent()
+
 	// Fast exit: already sent.
 	if p.isSent(m.Path) {
 		return
@@ -373,7 +364,7 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 			continue
 		}
 
-		// Re-query DB to see if description has appeared.
+		// Re-query the API to see if description has appeared.
 		latest, err := p.getLatestMediaByPath(s.pm.item.Path)
 		if err != nil || latest == nil {
 			continue
@@ -412,6 +403,28 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 	}
 }
 
+// autoCompleteRecent a legutóbbi 20 Jellyfin elemet veti össze a függő
+// filmkérésekkel, és egyezésnél automatikusan teljesít.
+func (p *MediaUploadPlugin) autoCompleteRecent() {
+	items, err := p.jellyfin.LatestItems(20, "Movie", "Series")
+	if err != nil {
+		return
+	}
+	seen := make(map[string]bool)
+	for i := range items {
+		m := toMediaItem(&items[i])
+		key := m.MediaType + "|" + normalizeTitle(m.Title)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if isAdultContent(m.Title, m.Overview, m.Genres, m.Path) || p.isPathBlacklisted(m.Path) {
+			continue
+		}
+		p.autoCompleteRequests(m)
+	}
+}
+
 // sendMedia delivers the item to all configured channels.
 // Internally calls markSent — duplicate calls are safe and are silently ignored.
 func (p *MediaUploadPlugin) sendMedia(m *MediaItem) {
@@ -442,83 +455,75 @@ func (p *MediaUploadPlugin) sendMedia(m *MediaItem) {
 	}
 }
 
-// ─── Database ───────────────────────────────────────────────────────────────
+// ─── Jellyfin API ───────────────────────────────────────────────────────────
+// Korábban ezek a függvények közvetlenül a Jellyfin SQLite adatbázisának
+// BaseItems tábláját olvasták. Most a Jellyfin HTTP API-t használják
+// (lásd jellyfin_api.go), így a bot külön konténerben is futhat.
 
-func (p *MediaUploadPlugin) openDB() (*sql.DB, error) {
-	db, err := sql.Open("sqlite3", fmt.Sprintf("file:%s?mode=ro", p.cfg.MediaUpload.JellyfinDB))
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
+// toMediaItem egy API elemet alakít a plugin belső formátumára.
+// A Genres az adatbázisban szöveg volt, az API listát ad, ezért
+// vesszővel összefűzzük. A DateCreated API formátuma RFC3339
+// (2026-12-27T10:00:00Z), a megjelenítéshez a régi "dátum idő" alakra
+// hozzuk. A Type az API-ban rövid ("Movie"), a plugin "Movie"/"Series"/
+// "Episode" értékeket vár, ez egy az egyben megfelel.
+func toMediaItem(item *JellyfinItem) *MediaItem {
+	return &MediaItem{
+		ID:             item.ID,
+		Title:          item.Name,
+		Genres:         strings.Join(item.Genres, ", "),
+		Overview:       item.Overview,
+		RuntimeTicks:   item.RunTimeTicks,
+		ProductionYear: item.ProductionYear,
+		DateCreated:    strings.Replace(strings.Split(item.DateCreated, ".")[0], "T", " ", 1),
+		Path:           item.Path,
+		MediaType:      item.Type,
+		SeriesName:     item.SeriesName,
 	}
-	if err := db.Ping(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("failed to ping database: %w", err)
-	}
-	return db, nil
 }
 
-func scanMediaRow(row *sql.Row) (*MediaItem, error) {
-	var m MediaItem
-	err := row.Scan(&m.Title, &m.Genres, &m.Overview, &m.RuntimeTicks,
-		&m.ProductionYear, &m.DateCreated, &m.Path, &m.MediaType, &m.SeriesName)
-	if err == sql.ErrNoRows {
+// getLatestMedia a legújabb film/sorozat/epizód.
+// Régi SQL: ... WHERE Type IN (Movie, Series, Episode) ORDER BY DateCreated DESC LIMIT 1
+func (p *MediaUploadPlugin) getLatestMedia() (*MediaItem, error) {
+	items, err := p.jellyfin.LatestItems(1, "Movie", "Series", "Episode")
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to scan row: %w", err)
-	}
-	return &m, nil
+	return toMediaItem(&items[0]), nil
 }
 
-func (p *MediaUploadPlugin) getLatestMedia() (*MediaItem, error) {
-	db, err := p.openDB()
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-
-	q := mediaQueryBase + `
-		WHERE i.Type IN (
-		    'MediaBrowser.Controller.Entities.Movies.Movie',
-		    'MediaBrowser.Controller.Entities.TV.Series',
-		    'MediaBrowser.Controller.Entities.TV.Episode')
-		  AND i.DateCreated IS NOT NULL
-		ORDER BY i.DateCreated DESC
-		LIMIT 1`
-
-	return scanMediaRow(db.QueryRow(q))
-}
-
+// getLatestMediaByPath egy elem friss adatai útvonal alapján.
+// Az API-ban nincs Path szerinti lekérdezés, ezért a legújabb elemek
+// közül keressük meg az egyező útvonalút (a pending elem mindig friss).
+// Régi SQL: ... WHERE Path = ? LIMIT 1
 func (p *MediaUploadPlugin) getLatestMediaByPath(path string) (*MediaItem, error) {
-	db, err := p.openDB()
+	items, err := p.jellyfin.LatestItems(50, "Movie", "Series", "Episode")
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
-
-	q := mediaQueryBase + " WHERE i.Path = ? LIMIT 1"
-	return scanMediaRow(db.QueryRow(q, path))
+	for i := range items {
+		if items[i].Path == path {
+			return toMediaItem(&items[i]), nil
+		}
+	}
+	return nil, nil
 }
 
 // getSeriesOverview lekéri a sorozat leírását a neve alapján.
+// Régi SQL: SELECT Overview FROM BaseItems WHERE Type = Series AND Name = ?
 func (p *MediaUploadPlugin) getSeriesOverview(seriesName string) string {
-	db, err := p.openDB()
+	items, err := p.jellyfin.SearchItems(seriesName, 10, "Series")
 	if err != nil {
 		return ""
 	}
-	defer db.Close()
-
-	var overview string
-	err = db.QueryRow(`
-		SELECT COALESCE(Overview, '')
-		FROM BaseItems
-		WHERE Type = 'MediaBrowser.Controller.Entities.TV.Series'
-		  AND Name = ?
-		  AND Overview != ''
-		LIMIT 1`, seriesName).Scan(&overview)
-	if err != nil {
-		return ""
+	for _, item := range items {
+		if strings.EqualFold(item.Name, seriesName) && item.Overview != "" {
+			return item.Overview
+		}
 	}
-	return overview
+	return ""
 }
 
 // ─── Path / category helpers ────────────────────────────────────────────────

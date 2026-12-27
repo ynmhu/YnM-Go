@@ -13,41 +13,40 @@
 package YnM
 
 import (
-	"log"
-	"time"
 	"fmt"
-	"os"
-    "gopkg.in/yaml.v3"
-	"strings"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMCmd"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMDb"
-	"git.ynm.hu/markus/YnM-Go/YnMCmd"
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	ynm "git.ynm.hu/markus/YnM-Go/YnMPlugins"
-	"git.ynm.hu/markus/YnM-Go/YnMModuls/media"
-	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
-	"git.ynm.hu/markus/YnM-Go/YnMModuls/telegram"
-	"git.ynm.hu/markus/YnM-Go/YnMModuls/botmanager"
-	"git.ynm.hu/markus/YnM-Go/YnMModuls/ynmapi"
 	"git.ynm.hu/markus/YnM-Go/YnMDebug"
-	
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/botmanager"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/media"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/telegram"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/ynmapi"
+	ynm "git.ynm.hu/markus/YnM-Go/YnMPlugins"
+	"gopkg.in/yaml.v3"
+	"log"
+	"os"
+	"strings"
+	"time"
 )
 
 // Plugin interfészek
 type Plugin interface {
-    HandleMessage(msg YnMIrC.Message) string
-    OnTick() []YnMIrC.Message
+	HandleMessage(msg YnMIrC.Message) string
+	OnTick() []YnMIrC.Message
 }
 
 type StartStopper interface {
-    Start()
-    Stop()
+	Start()
+	Stop()
 }
 
 type Loader interface {
-    Load() error
-    Unload() error
+	Load() error
+	Unload() error
 }
 
 type ScheduledPlugin interface {
@@ -60,27 +59,26 @@ type ScheduledMessage = YnMIrC.Message
 
 // Manager struktúra - alapvető plugin kezeléshez
 type Manager struct {
-    plugins []Plugin
-    startStoppers []StartStopper
+	plugins       []Plugin
+	startStoppers []StartStopper
 }
 
-
 func (m *Manager) Register(plugin Plugin) {
-    m.plugins = append(m.plugins, plugin)
-    
-    // Auto-load if plugin supports loading
-    if loader, ok := plugin.(Loader); ok {
-        err := loader.Load()
-        if err != nil {
-            log.Printf("❌ Plugin load failed: %v", err)
-        } else {
-            log.Printf("✅ Plugins loading ...")
-        }
-    }
-    
-    if ss, ok := plugin.(StartStopper); ok {
-        m.startStoppers = append(m.startStoppers, ss)
-    }
+	m.plugins = append(m.plugins, plugin)
+
+	// Auto-load if plugin supports loading
+	if loader, ok := plugin.(Loader); ok {
+		err := loader.Load()
+		if err != nil {
+			log.Printf("❌ Plugin load failed: %v", err)
+		} else {
+			log.Printf("✅ Plugins loading ...")
+		}
+	}
+
+	if ss, ok := plugin.(StartStopper); ok {
+		m.startStoppers = append(m.startStoppers, ss)
+	}
 }
 
 func NewManager() *Manager {
@@ -104,8 +102,8 @@ func (m *Manager) GetPlugins() []Plugin {
 
 // PluginManager - magasabb szintű plugin kezelés az app-ban
 type PluginManager struct {
-	client   *YnMIrC.Client
-	plugins  []Plugin
+	client           *YnMIrC.Client
+	plugins          []Plugin
 	manager          *Manager
 	scheduledPlugins []ScheduledPlugin
 	adminDB          *YnMDb.AdminDB // Add reference to AdminDB
@@ -120,82 +118,83 @@ func NewPluginManager(adminDB *YnMDb.AdminDB) *PluginManager {
 }
 
 func isDiscordChannelLatestMusic(channel string) bool {
-		if len(channel) == 0 {
+	if len(channel) == 0 {
+		return false
+	}
+	for _, char := range channel {
+		if char < '0' || char > '9' {
 			return false
 		}
-		for _, char := range channel {
-			if char < '0' || char > '9' {
-				return false
-			}
-		}
-		return true
 	}
+	return true
+}
+
 // UpdatePluginStatesInDB updates the plugin states in database based on configuration
 func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels []string) error {
 	// Define all available plugins with their config mapping
 	pluginStates := map[string]bool{
-		"ping":            cfg.Plugins.EnablePing,
-		"nameday":         cfg.Plugins.EnableNameDay,
-		"onthisday": 	 cfg.Plugins.EnableOnthisDay,
-		"ora":             cfg.Plugins.EnableOra,
-		"huntorrent":      cfg.Plugins.EnableHuntorrent,
-		"horoscope":       cfg.Plugins.EnableHoroscope,
-		"quote":           cfg.Plugins.EnableQuote,
-		"weather":         cfg.Plugins.EnableWeather,
-		"seen":           	cfg.Plugins.EnableSeen,
-		"sms":             	cfg.Plugins.EnableSms,
-		"alexa":			cfg.Plugins.EnableAlexa,
-		"status":          cfg.Plugins.EnableStatus,
-		"vicc":            cfg.Plugins.EnableVicc,
-		"xp":              cfg.Plugins.EnableXP,
-		"mp3":			cfg.Plugins.EnableMp3Scanner,
-		"monitor":         cfg.Plugins.EnableMonitor,
-		"link":            cfg.Plugins.EnableLink,
-		"forum":           cfg.Plugins.EnableForum,
-		"hirek":           cfg.Plugins.EnableHirek,
-		"bruteforce":            cfg.Plugins.EnableBruteforceAttack,
-		"resourcemonitor":	cfg.Plugins.EnableResourceMonitor,
-		"diskmonitor":	cfg.Plugins.EnableDiskMonitor,
-		"kapu":			cfg.Plugins.EnableKapu,
-		"mailwatch":	 cfg.Plugins.EnableMailwatch,
-		"nctasks":       cfg.Plugins.EnableNCTasks,
-		"webhook":         cfg.Plugins.EnableWebhook,
-		"external":		cfg.Plugins.EnableExternalTrigger,
-		"movie":           cfg.Plugins.EnableMovie,
-		"movie_request":   cfg.Plugins.EnableMovieRequest,
+		"ping":             cfg.Plugins.EnablePing,
+		"nameday":          cfg.Plugins.EnableNameDay,
+		"onthisday":        cfg.Plugins.EnableOnthisDay,
+		"ora":              cfg.Plugins.EnableOra,
+		"huntorrent":       cfg.Plugins.EnableHuntorrent,
+		"horoscope":        cfg.Plugins.EnableHoroscope,
+		"quote":            cfg.Plugins.EnableQuote,
+		"weather":          cfg.Plugins.EnableWeather,
+		"seen":             cfg.Plugins.EnableSeen,
+		"sms":              cfg.Plugins.EnableSms,
+		"alexa":            cfg.Plugins.EnableAlexa,
+		"status":           cfg.Plugins.EnableStatus,
+		"vicc":             cfg.Plugins.EnableVicc,
+		"xp":               cfg.Plugins.EnableXP,
+		"mp3":              cfg.Plugins.EnableMp3Scanner,
+		"monitor":          cfg.Plugins.EnableMonitor,
+		"link":             cfg.Plugins.EnableLink,
+		"forum":            cfg.Plugins.EnableForum,
+		"hirek":            cfg.Plugins.EnableHirek,
+		"bruteforce":       cfg.Plugins.EnableBruteforceAttack,
+		"resourcemonitor":  cfg.Plugins.EnableResourceMonitor,
+		"diskmonitor":      cfg.Plugins.EnableDiskMonitor,
+		"kapu":             cfg.Plugins.EnableKapu,
+		"mailwatch":        cfg.Plugins.EnableMailwatch,
+		"nctasks":          cfg.Plugins.EnableNCTasks,
+		"webhook":          cfg.Plugins.EnableWebhook,
+		"external":         cfg.Plugins.EnableExternalTrigger,
+		"movie":            cfg.Plugins.EnableMovie,
+		"movie_request":    cfg.Plugins.EnableMovieRequest,
 		"movie_completion": cfg.Plugins.EnableMovieCompletion,
-		"movie_deletion":  cfg.Plugins.EnableMovieDeletion,
-		"media_upload":    cfg.Plugins.EnableMediaUpload,
-		"media_ajanlat":   cfg.Plugins.EnableMediaAjanlat,
-		"joke":            cfg.Plugins.EnableJoke,
-		"jellyfin_info":   cfg.Plugins.EnableJellyfinInfo,
-		"media_activity":  cfg.Plugins.EnableMediaActivity,
-		"szekelyhon":      cfg.Plugins.EnableSzekelyhon,
-		"LegszebbNotak":	cfg.Plugins.EnableLatestMusic,
-		"Telegram":		cfg.Plugins.EnableTelegram,
-		"git":             cfg.Plugins.EnableGit,
-		"imdb":            cfg.Plugins.EnableImdb,
-		"xes0":            cfg.Plugins.EnableXes0,
-		"ssh":             cfg.Plugins.EnableSsh,
-		"nmap":            cfg.Plugins.EnableNmap,
-		"dns":             cfg.Plugins.EnableDns,
-		"chatgpt":         cfg.Plugins.EnableChatGPT,
-		"ip":              cfg.Plugins.EnableIp,
-		"pinghost":        cfg.Plugins.EnablePingHost,
-		"uptime": 		cfg.Plugins.EnableUptime,
-		"learn":           cfg.Plugins.EnableLearn,
-		"youtube":         cfg.Plugins.EnableYouTube,
-		"debug":           cfg.Plugins.EnableDebug,
-		"control":			cfg.Plugins.EnableControl,
-		"update":			cfg.Plugins.EnableUnifiedUpdate,
-		"ctcp":				cfg.Plugins.EnableCTCP,
-		"botok":		cfg.Plugins.EnableBotManager,
-		"help":			cfg.Plugins.EnableHelp,
-		"shelltopic":     cfg.Plugins.EnableTopicUpdater,
-		"ynmapi":		cfg.Plugins.EnableYnMApi,
-		"services":	cfg.Plugins.EnableServiceManager,
-		"fail2ban": 	 cfg.Plugins.EnableFail2Ban,
-		"discord":		cfg.Plugins.EnableDiscord,
+		"movie_deletion":   cfg.Plugins.EnableMovieDeletion,
+		"media_upload":     cfg.Plugins.EnableMediaUpload,
+		"media_ajanlat":    cfg.Plugins.EnableMediaAjanlat,
+		"joke":             cfg.Plugins.EnableJoke,
+		"jellyfin_info":    cfg.Plugins.EnableJellyfinInfo,
+		"media_activity":   cfg.Plugins.EnableMediaActivity,
+		"szekelyhon":       cfg.Plugins.EnableSzekelyhon,
+		"LegszebbNotak":    cfg.Plugins.EnableLatestMusic,
+		"Telegram":         cfg.Plugins.EnableTelegram,
+		"git":              cfg.Plugins.EnableGit,
+		"imdb":             cfg.Plugins.EnableImdb,
+		"xes0":             cfg.Plugins.EnableXes0,
+		"ssh":              cfg.Plugins.EnableSsh,
+		"nmap":             cfg.Plugins.EnableNmap,
+		"dns":              cfg.Plugins.EnableDns,
+		"chatgpt":          cfg.Plugins.EnableChatGPT,
+		"ip":               cfg.Plugins.EnableIp,
+		"pinghost":         cfg.Plugins.EnablePingHost,
+		"uptime":           cfg.Plugins.EnableUptime,
+		"learn":            cfg.Plugins.EnableLearn,
+		"youtube":          cfg.Plugins.EnableYouTube,
+		"debug":            cfg.Plugins.EnableDebug,
+		"control":          cfg.Plugins.EnableControl,
+		"update":           cfg.Plugins.EnableUnifiedUpdate,
+		"ctcp":             cfg.Plugins.EnableCTCP,
+		"botok":            cfg.Plugins.EnableBotManager,
+		"help":             cfg.Plugins.EnableHelp,
+		"shelltopic":       cfg.Plugins.EnableTopicUpdater,
+		"ynmapi":           cfg.Plugins.EnableYnMApi,
+		"services":         cfg.Plugins.EnableServiceManager,
+		"fail2ban":         cfg.Plugins.EnableFail2Ban,
+		"discord":          cfg.Plugins.EnableDiscord,
 	}
 
 	// First, ensure all plugins exist in plugins table
@@ -240,19 +239,19 @@ func isDiscordChannelSzekelyhon(channel string) bool {
 }
 
 func isDiscordChannelNameDay(channel string) bool {
-    if len(channel) == 0 {
-        return false
-    }
-    for _, char := range channel {
-        if char < '0' || char > '9' {
-            return false
-        }
-    }
-    return true
+	if len(channel) == 0 {
+		return false
+	}
+	for _, char := range channel {
+		if char < '0' || char > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) error {
-	stopChan := make(chan struct{}) 
+	stopChan := make(chan struct{})
 	var channels []string
 	if cfg.ConsoleChannel != "" {
 		channels = append(channels, cfg.ConsoleChannel)
@@ -279,7 +278,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 
 	// ============== YnM Admin Plugin ===============
 	ynmAdminPlugin, err := owner.NewYnmAdminPlugin(cfg)
-	
+
 	if err != nil {
 		log.Fatalf("Nem sikerült létrehozni az YnM admin plugint: %v", err)
 	}
@@ -293,8 +292,6 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	pm.manager.Register(ynmAdminPlugin)
 	//log.Printf("✅ YnM Admin regisztrálva")
 
-
-
 	// Discord plugin betöltése
 	var discordAdapter *discord.DiscordAdapter
 
@@ -302,16 +299,16 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		// Discord plugin létrehozása
 		discordPlugin := discord.NewDiscordPlugin(cfg.Discord.Token, pm)
 		discordInfoPlugin := discord.NewDiscordInfoPlugin(bot, discordPlugin.Adapter.Session)
-		
+
 		// Mentés az adapterre referenciának
 		discordAdapter = discordPlugin.Adapter
-		
+
 		pm.Register(discordPlugin)
 		pm.manager.Register(discordInfoPlugin)
-		
+
 		//log.Printf("✅ Discord plugin regisztrálva")
 		//log.Printf("✅ Discord Info plugin regisztrálva")
-		
+
 		// Discord kapcsolat indítása
 		if err := discordPlugin.Start(); err != nil {
 			log.Printf("❌ Discord plugin indítási hiba: %v", err)
@@ -323,10 +320,10 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	// Székelyhon Plugin
 	if cfg.Plugins.EnableSzekelyhon && cfg.SzekelyhonInterval != "" && len(cfg.SzekelyhonChannels) > 0 {
 		//log.Printf("🔍 Székelyhon plugin inicializálása...")
-		
+
 		var ircChannels []string
 		var discordChannels []string
-		
+
 		for _, channel := range cfg.SzekelyhonChannels {
 			if isDiscordChannelSzekelyhon(channel) {
 				discordChannels = append(discordChannels, channel)
@@ -334,9 +331,9 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 				ircChannels = append(ircChannels, channel)
 			}
 		}
-		
+
 		var szekelyhonPlugin *ynm.SzekelyhonPlugin
-		
+
 		if len(discordChannels) > 0 && discordAdapter != nil {
 			szekelyhonPlugin = ynm.NewSzekelyhonPluginWithDiscord(bot, cfg, discordAdapter)
 			//log.Printf("✅ Székelyhon (IRC: %d, Discord: %d)", len(ircChannels), len(discordChannels))
@@ -348,63 +345,61 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			)
 			//log.Printf("✅ Székelyhon (IRC: %d)", len(ircChannels))
 		}
-		
+
 		pm.scheduledPlugins = append(pm.scheduledPlugins, szekelyhonPlugin)
 		szekelyhonPlugin.Start()
 	}
-	
-	
+
 	// LatestMusic Plugin betöltése
 	if cfg.Plugins.EnableLatestMusic && cfg.LatestMusicInterval != "" && len(cfg.LatestMusicChannels) > 0 {
-	//log.Printf("🔍 LatestMusic plugin inicializálása...")
-	
-	var ircChannels []string
-	var discordChannels []string
-	
-	// Csatornák szétválogatása
-	for _, channel := range cfg.LatestMusicChannels {
-		if isDiscordChannelLatestMusic(channel) {
-			discordChannels = append(discordChannels, channel)
-		} else {
-			ircChannels = append(ircChannels, channel)
-		}
-	}
-	
-	// Telegram adapter inicializálása
-	var telegramAdapter *telegram.TelegramAdapter
-	if cfg.Plugins.EnableTelegram && cfg.Telegram.Enabled {
-		telegramAdapter = telegram.NewTelegramAdapter(
-			cfg.Telegram.Enabled,
-			cfg.Telegram.MinInterval,
-			cfg.Telegram.BotToken,
-			cfg.Telegram.ChatID,
-			cfg.Telegram.ChannelID,
-		)
-	}
+		//log.Printf("🔍 LatestMusic plugin inicializálása...")
 
-	
-	var latestMusicPlugin *ynm.LatestMusicPlugin
-	
-	// Ha van Discord vagy Telegram, használj teljes konstruktort
-	if (len(discordChannels) > 0 && discordAdapter != nil) || telegramAdapter != nil {
-		latestMusicPlugin = ynm.NewLatestMusicPluginWithDiscord(bot, cfg, discordAdapter, telegramAdapter)
-		//log.Printf("✅ LatestMusic (IRC: %d, Discord: %d, Telegram: %v)", 
-	//		len(ircChannels), 
-//			len(discordChannels), 
-//			telegramAdapter != nil && telegramAdapter.IsEnabled())
-	} else {
-		// Csak IRC - régi konstruktor
-		interval, _ := time.ParseDuration(cfg.LatestMusicInterval)
-		latestMusicPlugin = ynm.NewLatestMusicPlugin(bot, ircChannels, interval)
-		//log.Printf("✅ LatestMusic (IRC: %d)", len(ircChannels))
-	}
-		
+		var ircChannels []string
+		var discordChannels []string
+
+		// Csatornák szétválogatása
+		for _, channel := range cfg.LatestMusicChannels {
+			if isDiscordChannelLatestMusic(channel) {
+				discordChannels = append(discordChannels, channel)
+			} else {
+				ircChannels = append(ircChannels, channel)
+			}
+		}
+
+		// Telegram adapter inicializálása
+		var telegramAdapter *telegram.TelegramAdapter
+		if cfg.Plugins.EnableTelegram && cfg.Telegram.Enabled {
+			telegramAdapter = telegram.NewTelegramAdapter(
+				cfg.Telegram.Enabled,
+				cfg.Telegram.MinInterval,
+				cfg.Telegram.BotToken,
+				cfg.Telegram.ChatID,
+				cfg.Telegram.ChannelID,
+			)
+		}
+
+		var latestMusicPlugin *ynm.LatestMusicPlugin
+
+		// Ha van Discord vagy Telegram, használj teljes konstruktort
+		if (len(discordChannels) > 0 && discordAdapter != nil) || telegramAdapter != nil {
+			latestMusicPlugin = ynm.NewLatestMusicPluginWithDiscord(bot, cfg, discordAdapter, telegramAdapter)
+			//log.Printf("✅ LatestMusic (IRC: %d, Discord: %d, Telegram: %v)",
+			//		len(ircChannels),
+			//			len(discordChannels),
+			//			telegramAdapter != nil && telegramAdapter.IsEnabled())
+		} else {
+			// Csak IRC - régi konstruktor
+			interval, _ := time.ParseDuration(cfg.LatestMusicInterval)
+			latestMusicPlugin = ynm.NewLatestMusicPlugin(bot, ircChannels, interval)
+			//log.Printf("✅ LatestMusic (IRC: %d)", len(ircChannels))
+		}
+
 		pm.scheduledPlugins = append(pm.scheduledPlugins, latestMusicPlugin)
 		latestMusicPlugin.Start()
 	}
-   // Mp3 Scannner
-   
-   	if cfg.Plugins.EnableMp3Scanner {
+	// Mp3 Scannner
+
+	if cfg.Plugins.EnableMp3Scanner {
 		mp3Plugin := ynm.NewMp3ScannerPlugin(bot, cfg, discordAdapter)
 		pm.manager.Register(mp3Plugin)
 		//log.Printf("✅ Mp3Scanner plugin regisztrálva")
@@ -414,7 +409,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	if cfg.Plugins.EnableNameDay {
 		var ircChannels []string
 		var discordChannels []string
-		
+
 		for _, channel := range cfg.NevnapChannels {
 			if isDiscordChannelNameDay(channel) {
 				discordChannels = append(discordChannels, channel)
@@ -424,7 +419,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 				//log.Printf("  📡 Névnap IRC csatorna: %s", channel)
 			}
 		}
-		
+
 		// Ha vannak Discord csatornák ÉS elérhető a discordAdapter, akkor használd a Discord-os konstruktort
 		if len(discordChannels) > 0 && discordAdapter != nil {
 			nameDayPlugin, err := ynm.NewNameDayPluginWithDiscord(ircChannels, discordChannels, cfg.NevnapReggel, cfg.NevnapEste, discordAdapter)
@@ -446,18 +441,17 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			}
 		}
 	}
-	// On Join 	
-		
+	// On Join
+
 	if cfg.Plugins.EnableJoinMessage && len(cfg.JoinMessageChannels) > 0 {
 		joinMessagePlugin := ynm.NewJoinMessagePluginWithDiscord(
 			bot, cfg, discordAdapter,
 		)
 		pm.scheduledPlugins = append(pm.scheduledPlugins, joinMessagePlugin)
 		joinMessagePlugin.Start()
-		//log.Printf("✅ JoinMessage plugin regisztrálva - %d IRC csatornára, %d Discord csatornára", 
+		//log.Printf("✅ JoinMessage plugin regisztrálva - %d IRC csatornára, %d Discord csatornára",
 		//	len(cfg.JoinMessageChannels), len(cfg.JoinMessageDiscordChannels))
 	}
-
 
 	//	Óra plugin
 	if cfg.Plugins.EnableOra {
@@ -473,8 +467,6 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		//log.Printf("✅ Fail2Ban plugin regisztrálva és betöltve, csatornák: %v", cfg.Fail2Ban.Channel)
 	}
 
-
-	
 	//		XP plugin
 	if cfg.Plugins.EnableXP {
 		xpManager, err := ynm.NewXPManagerFromConfig("YnMConfig/xp.yaml")
@@ -486,7 +478,6 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			//log.Printf("✅ XP plugin regisztrálva")
 		}
 	}
-	
 
 	// YouTube plugin
 	if cfg.Plugins.EnableYouTube {
@@ -505,26 +496,24 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		pm.manager.Register(viccPlugin)
 		//log.Printf("✅ Vicc plugin regisztrálva")
 	}
-	
-	//		Seen Plugin 
+
+	//		Seen Plugin
 	if cfg.Plugins.EnableSeen {
 		seenPlugin, err := ynm.NewSeenPlugin(bot, ynmAdminPlugin, cfg.SeenDBPath, cfg.SearchNotificationDelay)
-		 if err != nil {
-			 log.Printf("❌ Seen plugin inicializálás hiba: %v", err)
-		 } else {
-			 pm.manager.Register(seenPlugin)
-			 //log.Printf("✅ Seen plugin regisztrálva")
-		 }
-	 }
-	
-	
-	
+		if err != nil {
+			log.Printf("❌ Seen plugin inicializálás hiba: %v", err)
+		} else {
+			pm.manager.Register(seenPlugin)
+			//log.Printf("✅ Seen plugin regisztrálva")
+		}
+	}
+
 	//		Monitor Plugin
 	if cfg.Plugins.EnableMonitor {
 		monitorCfg, err := ynm.LoadServiceMonitorConfig()
-		 if err != nil {
-			 log.Fatalf("Nem sikerült betölteni a konfigurációt: %v", err)
-		 }
+		if err != nil {
+			log.Fatalf("Nem sikerült betölteni a konfigurációt: %v", err)
+		}
 
 		serviceMonitorPlugin, err := ynm.NewServiceMonitorPlugin(bot, monitorCfg.MChan)
 		if err != nil {
@@ -535,8 +524,8 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		serviceMonitorPlugin.Start()
 		//log.Printf("✅ Service Monitor plugin regisztrálva")
 	}
-	
-		//		ChatGPT Plugin
+
+	//		ChatGPT Plugin
 	if cfg.Plugins.EnableChatGPT {
 		chatGPTPlugin := ynm.NewChatGPTPlugin(
 			bot,
@@ -550,18 +539,18 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		pm.manager.Register(chatGPTPlugin)
 		//log.Printf("✅ ChatGPT plugin regisztrálva")
 	}
-	
-		//		LinkLoger  Plugin
+
+	//		LinkLoger  Plugin
 	if cfg.Plugins.EnableLink {
 		linkPlugin, err := ynm.NewLinkPlugin(bot)
 		if err != nil {
-			 log.Fatalf("Nem sikerült betölteni a Link plugin-t: %v", err)
-		 }
-		 pm.manager.Register(linkPlugin)
+			log.Fatalf("Nem sikerült betölteni a Link plugin-t: %v", err)
+		}
+		pm.manager.Register(linkPlugin)
 		//log.Printf("✅ Link plugin regisztrálva")
-	 }
-	 
-		//		GIT Plugin	 
+	}
+
+	//		GIT Plugin
 	if cfg.Plugins.EnableGit {
 		gitPlugin, err := ynm.NewGitPluginWithDiscord(bot, cfg.GitPlugin, discordAdapter)
 		if err != nil {
@@ -572,8 +561,8 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			//log.Printf("✅ Git plugin regisztrálva (Discord támogatással: %v)", discordAdapter != nil)
 		}
 	}
-		
-				//		OnthisDay	 
+
+	//		OnthisDay
 	if cfg.Plugins.EnableOnthisDay {
 		onThisDayPlugin, err := ynm.NewOnThisDayPlugin(bot, cfg.OnThisDayPlugin, discordAdapter)
 		if err != nil {
@@ -586,9 +575,9 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	}
 	//		Horoszkóp plugin
 	if cfg.Plugins.EnableHoroscope {
-		 horoszkopPlugin := ynm.NewHoroszkopPlugin(bot)
-		 pm.manager.Register(horoszkopPlugin)
-		 //log.Printf("✅ Horoszkóp plugin regisztrálva")
+		horoszkopPlugin := ynm.NewHoroszkopPlugin(bot)
+		pm.manager.Register(horoszkopPlugin)
+		//log.Printf("✅ Horoszkóp plugin regisztrálva")
 	}
 
 	//		Quote (napi idézet) plugin
@@ -601,8 +590,8 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			//log.Printf("✅ Quote plugin regisztrálva")
 		}
 	}
-	
-	//		Forum Plugin 
+
+	//		Forum Plugin
 
 	if cfg.Plugins.EnableForum {
 		forumPlugin, err := ynm.NewForumPlugin(bot, nil)
@@ -610,10 +599,10 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			log.Fatalf("Forum plugin hiba: %v", err)
 		}
 		pm.manager.Register(forumPlugin)
-		forumPlugin.StartPolling() 
+		forumPlugin.StartPolling()
 		//log.Printf("✅ Forum plugin regisztrálva")
 	}
-	
+
 	// Hírek Plugin
 
 	if cfg.Plugins.EnableHirek {
@@ -627,38 +616,38 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 
 		log.Printf("Hirek plugin betöltve (IRC + Discord RSS)")
 	}
-			
+
 	//			Learn Plugin
 	if cfg.Plugins.EnableLearn {
-		 learnPlugin, err := ynm.NewLearnPlugin(bot, ynmAdminPlugin, "./data/learn.db")
-		 if err != nil {
-			 log.Fatalf("❌ Learn plugin init hiba: %v", err)
-		 }
-		 pm.manager.Register(learnPlugin)
-		 //log.Printf("✅ Learn plugin regisztrálva")
+		learnPlugin, err := ynm.NewLearnPlugin(bot, ynmAdminPlugin, "./data/learn.db")
+		if err != nil {
+			log.Fatalf("❌ Learn plugin init hiba: %v", err)
+		}
+		pm.manager.Register(learnPlugin)
+		//log.Printf("✅ Learn plugin regisztrálva")
 	}
-	
-	//		SMS Plugin 
+
+	//		SMS Plugin
 	if cfg.Plugins.EnableSms {
 		smsPlugin, err := ynm.NewSmsPlugin(bot, cfg.SmsDBPath)
 		if err != nil {
-			 log.Printf("❌ SMS plugin inicializálási hiba: %v", err)
+			log.Printf("❌ SMS plugin inicializálási hiba: %v", err)
 		} else {
 			pm.manager.Register(smsPlugin)
-		//	 log.Printf("✅ SMS plugin regisztrálva")
+			//	 log.Printf("✅ SMS plugin regisztrálva")
 		}
 	}
-	
+
 	//Alexa plugin
-if cfg.Plugins.EnableAlexa {
-    alexaPlugin, err := ynm.NewAlexaPlugin(bot, cfg.AlexaNodeRed)  // ← Nincs bot.Nick
-    if err != nil {
-        log.Printf("❌ Alexa plugin inicializálási hiba: %v", err)
-    } else {
-        pm.manager.Register(alexaPlugin)
-        log.Printf("✅ Alexa plugin regisztrálva")
-    }
-}
+	if cfg.Plugins.EnableAlexa {
+		alexaPlugin, err := ynm.NewAlexaPlugin(bot, cfg.AlexaNodeRed) // ← Nincs bot.Nick
+		if err != nil {
+			log.Printf("❌ Alexa plugin inicializálási hiba: %v", err)
+		} else {
+			pm.manager.Register(alexaPlugin)
+			log.Printf("✅ Alexa plugin regisztrálva")
+		}
+	}
 
 	// Torrent RSS Plugin-ok
 	if cfg.Plugins.EnableHuntorrent {
@@ -666,14 +655,14 @@ if cfg.Plugins.EnableAlexa {
 		if err != nil {
 			log.Fatalf("❌ Nem található YnMConfig/rss.yaml fájl: %v", err)
 		}
-		
+
 		var rssCfg struct {
 			Feeds []YnMConfig.TorrentConfig `yaml:"feeds"`
 		}
 		if err := yaml.Unmarshal(data, &rssCfg); err != nil {
 			log.Fatalf("❌ Hiba rss.yaml feldolgozásakor: %v", err)
 		}
-		
+
 		for _, feed := range rssCfg.Feeds {
 			if feed.Enabled && strings.TrimSpace(feed.RSSUrl) != "" {
 				rssPlugin := ynm.NewTorrentRSS(bot, feed)
@@ -696,16 +685,16 @@ if cfg.Plugins.EnableAlexa {
 		NewHunTorrentChatPlugin.Start()
 		//log.Printf("✅ HunTorrent Chat plugin regisztrálva")
 	}
-		
+
 	//Server Stufs
-	// BruteforceAttack 
+	// BruteforceAttack
 	if cfg.Plugins.EnableBruteforceAttack {
-		 NewBruteforceAttackPlugin := ynm.NewBruteforceAttackPlugin(bot, cfg, discordAdapter)
-		 if NewBruteforceAttackPlugin == nil {
-			 log.Fatalf("Nem sikerült betölteni a BruteforceAttack plugin-t")
-		 }
-		 NewBruteforceAttackPlugin.Start()
-		 //log.Printf("✅ BruteforceAttack plugin regisztrálva")
+		NewBruteforceAttackPlugin := ynm.NewBruteforceAttackPlugin(bot, cfg, discordAdapter)
+		if NewBruteforceAttackPlugin == nil {
+			log.Fatalf("Nem sikerült betölteni a BruteforceAttack plugin-t")
+		}
+		NewBruteforceAttackPlugin.Start()
+		//log.Printf("✅ BruteforceAttack plugin regisztrálva")
 	}
 
 	if cfg.Plugins.EnableResourceMonitor {
@@ -722,7 +711,7 @@ if cfg.Plugins.EnableAlexa {
 		// Regisztráljuk a manager-ben
 		pm.manager.Register(resourcePlugin)
 		// log.Printf("✅ ResourceMonitor plugin regisztrálva")
-	}	
+	}
 
 	//		Disk Monitor Plugin (mountpoint + SMART, óránként)
 	if cfg.Plugins.EnableDiskMonitor {
@@ -751,7 +740,7 @@ if cfg.Plugins.EnableAlexa {
 			log.Printf("✅ Kapu plugin regisztrálva")
 		}
 	}
-	
+
 	// Mailwatch Plugin (IMAP levélfigyelő, szabályok: YnMConfig/mailwatch.yaml)
 	if cfg.Plugins.EnableMailwatch {
 		mailwatchPlugin, err := ynm.NewMailwatchPlugin(bot)
@@ -765,86 +754,85 @@ if cfg.Plugins.EnableAlexa {
 	}
 	//		IMDB Plugin
 	if cfg.Plugins.EnableImdb {
-		 imdbCfg, err := ynm.LoadIMDBConfig("YnMConfig/ynm.yaml")
-		 if err != nil {
-			 log.Printf("⚠️ IMDB config hiba: %v (kikapcsolva)", err)
-		 } else {
-			 imdbPlugin := ynm.NewIMDBPluginFromConfig(bot, imdbCfg, ynmAdminPlugin)
-			 pm.manager.Register(imdbPlugin)
-			 //log.Printf("✅ IMDB plugin regisztrálva")
-		 }
-	 }
-	 
-	 // Nextcloud Tasks Plugin (CalDAV VTODO figyelő, szabályok: YnMConfig/nctasks.yaml)
+		imdbCfg, err := ynm.LoadIMDBConfig("YnMConfig/ynm.yaml")
+		if err != nil {
+			log.Printf("⚠️ IMDB config hiba: %v (kikapcsolva)", err)
+		} else {
+			imdbPlugin := ynm.NewIMDBPluginFromConfig(bot, imdbCfg, ynmAdminPlugin)
+			pm.manager.Register(imdbPlugin)
+			//log.Printf("✅ IMDB plugin regisztrálva")
+		}
+	}
+
+	// Nextcloud Tasks Plugin (CalDAV VTODO figyelő, szabályok: YnMConfig/nctasks.yaml)
 	if cfg.Plugins.EnableNCTasks {
 		nctasksPlugin := ynm.NewNextcloudTasksPlugin(bot)
 		pm.scheduledPlugins = append(pm.scheduledPlugins, nctasksPlugin)
 		nctasksPlugin.Start()
 		log.Printf("✅ NCTasks plugin regisztrálva")
 	}
-	 
-	 //		WebHook Plugin
-if cfg.Plugins.EnableWebhook {
-	// Keressük meg a Discord plugint a regisztrált pluginok között
-	var discordPlugin *discord.DiscordPlugin
-	for _, p := range pm.manager.plugins {
-		if dp, ok := p.(*discord.DiscordPlugin); ok {
-			discordPlugin = dp
-			break
+
+	//		WebHook Plugin
+	if cfg.Plugins.EnableWebhook {
+		// Keressük meg a Discord plugint a regisztrált pluginok között
+		var discordPlugin *discord.DiscordPlugin
+		for _, p := range pm.manager.plugins {
+			if dp, ok := p.(*discord.DiscordPlugin); ok {
+				discordPlugin = dp
+				break
+			}
+		}
+
+		// Webhook plugin inicializálása Discord pluginnal
+		webhookPlugin := ynm.NewWebhookPlugin(bot, discordPlugin)
+		webhookPlugin.StartHTTP("2020")
+		pm.manager.Register(webhookPlugin)
+
+		if discordPlugin == nil {
+			log.Printf("⚠️ Webhook plugin elindult, de Discord plugin nincs betöltve!")
 		}
 	}
-	
-	// Webhook plugin inicializálása Discord pluginnal
-	webhookPlugin := ynm.NewWebhookPlugin(bot, discordPlugin)
-	webhookPlugin.StartHTTP("2020")
-	pm.manager.Register(webhookPlugin)
-	
-	if discordPlugin == nil {
-		log.Printf("⚠️ Webhook plugin elindult, de Discord plugin nincs betöltve!")
-	}
-}
-	
+
 	// External Trigger Plugin
 	if cfg.Plugins.EnableExternalTrigger {
 		externalTriggerPlugin := ynm.NewExternalTriggerPlugin(bot)
 		pm.manager.Register(externalTriggerPlugin)
 		//log.Printf("✅ External Trigger plugin regisztrálva")
 	}
-	
-	
-		// ===== YnMApI Plugin =====
-		if cfg.Plugins.EnableYnMApi {
-			// Give admin plugin time to fully initialize its database
-			time.Sleep(5 * time.Second)
-			
-			// Import már megtörtént, használjuk:
-			ynmapIPlugin := ynmapi.NewYnMApiPlugin(bot, cfg, ynmAdminPlugin, )  
-			
-			// Config reload callback beállítása
-			ynmapIPlugin.SetConfigReloadCallback(func() error {
-				return ynmapIPlugin.ReloadConfig()
-			})
-			
-			pm.manager.Register(ynmapIPlugin)
-			log.Printf("✅ YnMApi plugin registered with ynm-api.yaml config")
-		}
-	
+
+	// ===== YnMApI Plugin =====
+	if cfg.Plugins.EnableYnMApi {
+		// Give admin plugin time to fully initialize its database
+		time.Sleep(5 * time.Second)
+
+		// Import már megtörtént, használjuk:
+		ynmapIPlugin := ynmapi.NewYnMApiPlugin(bot, cfg, ynmAdminPlugin)
+
+		// Config reload callback beállítása
+		ynmapIPlugin.SetConfigReloadCallback(func() error {
+			return ynmapIPlugin.ReloadConfig()
+		})
+
+		pm.manager.Register(ynmapIPlugin)
+		log.Printf("✅ YnMApi plugin registered with ynm-api.yaml config")
+	}
+
 	//		Státusz plugin
 	if cfg.Plugins.EnableStatus {
 		statusPlugin := ynm.NewStatusPlugin(bot, ynmAdminPlugin, ynmAdminPlugin.Db)
 		pm.manager.Register(statusPlugin)
 		//log.Printf("✅ Status plugin regisztrálva")
 	}
-	
+
 	//		Weather plugin
 	if cfg.Plugins.EnableWeather {
 		weatherPlugin := ynm.NewWeatherPlugin(bot, cfg.Weather)
 		pm.manager.Register(weatherPlugin)
 		//log.Printf("✅ Weather plugin regisztrálva")
 	}
-	
+
 	//==========IRC Stuf =================//
-	
+
 	//Ping plugin
 	if cfg.Plugins.EnablePing {
 		duration, err := time.ParseDuration(cfg.PingCommandCooldown)
@@ -856,56 +844,54 @@ if cfg.Plugins.EnableWebhook {
 		pm.manager.Register(pingPlugin)
 		//log.Printf("✅ Ping plugin regisztrálva")
 	}
-	
+
 	//========= YnM Network Stuf===========//
-	
+
 	//   SSH Plugin
 	if cfg.Plugins.EnableSsh {
 		sshPlugin := ynm.NewSSHPlugin(bot, ynmAdminPlugin, 10*time.Second)
 		pm.manager.Register(sshPlugin)
 		//log.Printf("✅ SSH plugin regisztrálva")
 	}
-	
-	
-	// Nmap Plugin	
+
+	// Nmap Plugin
 	if cfg.Plugins.EnableNmap {
 		nmapPlugin := ynm.NewNmapPlugin(bot, ynmAdminPlugin)
 		pm.manager.Register(nmapPlugin)
 		//log.Printf("✅ Nmap plugin regisztrálva")
 	}
-	
-	// Ip Plugin		
+
+	// Ip Plugin
 	if cfg.Plugins.EnableIp {
 		ipPlugin := ynm.NewIPPlugin(bot, ynmAdminPlugin, 10*time.Second)
 		pm.manager.Register(ipPlugin)
 		//log.Printf("✅ IP plugin regisztrálva")
 	}
-	
+
 	// DNS Plugin
 	if cfg.Plugins.EnableDns {
 		config := ynm.DNSConfig{
-			Timeout:     10 * time.Second,
-			MaxRecords:  8,
-			CacheTTL:    3 * time.Minute,
-			RateLimit:   1 * time.Second,
+			Timeout:    10 * time.Second,
+			MaxRecords: 8,
+			CacheTTL:   3 * time.Minute,
+			RateLimit:  1 * time.Second,
 		}
 		dnsPlugin := ynm.NewDNSPlugin(bot, ynmAdminPlugin, config)
 		pm.manager.Register(dnsPlugin)
 		//log.Printf("✅ DNS plugin regisztrálva")
 	}
-	
+
 	if cfg.Plugins.EnablePingHost {
 		pinghostPlugin := ynm.NewPingHostPlugin(bot, ynmAdminPlugin, 10*time.Second)
 		pm.manager.Register(pinghostPlugin)
 		//log.Printf("✅ PingHost plugin regisztrálva")
 	}
-	
+
 	if cfg.Plugins.EnableUptime {
 		uptimePlugin := YnMCmd.NewUptimePlugin(bot, ynmAdminPlugin, ynmAdminPlugin.Db)
 		pm.manager.Register(uptimePlugin) // ✅ HELYES: manager-en keresztül regisztráljuk
 		//log.Println("✅ Uptime plugin regisztrálva")
 	}
-
 
 	if cfg.Plugins.EnableServiceManager {
 		serviceManagerPlugin := ynm.NewServiceManager(bot, ynmAdminPlugin, ynmAdminPlugin.Db)
@@ -916,25 +902,25 @@ if cfg.Plugins.EnableWebhook {
 	}
 
 	// YnM owner Plugins
-	
+
 	if cfg.Console.Enabled {
 		consolePlugin := ynm.NewPartylineConsole(bot, ynmAdminPlugin, ynmAdminPlugin.Db, cfg.Console)
 		pm.manager.Register(consolePlugin)
 		//log.Printf("✅ Partyline Console plugin regisztrálva (port: %d)", cfg.Console.Port)
 	}
-	
+
 	if cfg.Plugins.EnableUnifiedUpdate {
 		unifiedupdatePlugin := YnMCmd.NewUnifiedUpdatePlugin(bot, ynmAdminPlugin, cfg)
 		pm.manager.Register(unifiedupdatePlugin)
 		//log.Printf("✅ UnifiedUpdate plugin regisztrálva")
 	}
-	
+
 	if cfg.Plugins.EnableHelp {
 		helpPlugin := YnMCmd.NewHelpPlugin(bot, ynmAdminPlugin)
 		pm.manager.Register(helpPlugin)
 		//log.Printf("✅ Help plugin regisztrálva")
 	}
-	
+
 	if cfg.Plugins.EnableCTCP {
 		ctcpPlugin := NewCTCPPlugin(bot)
 		pm.manager.Register(ctcpPlugin)
@@ -949,59 +935,59 @@ if cfg.Plugins.EnableWebhook {
 		} else {
 			pm.manager.Register(bmPlugin)
 			log.Printf("✅ BotManager plugin regisztrálva")
-			
+
 			bmPlugin.Start()
 			log.Printf("✅ BotManager Start() meghívva")
 		}
 	}
 
-	if true {  
+	if true {
 		cyclePlugin := YnMCmd.NewCyclePlugin(bot, ynmAdminPlugin, stopChan)
-		pm.manager.Register(cyclePlugin)		
+		pm.manager.Register(cyclePlugin)
 		bot.OnJoin = func(channel, nick, hostmask string) {
-			cyclePlugin.HandleJoin(nick, channel)			
+			cyclePlugin.HandleJoin(nick, channel)
 			if nick != bot.GetNick() && ynmAdminPlugin != nil {
 				go func() {
 					time.Sleep(300 * time.Millisecond)
 					ynmAdminPlugin.AutoApplyUserModes(nick, hostmask, channel)
 				}()
 			}
-			
+
 			if nick == bot.GetNick() {
 				go func() {
 					time.Sleep(5 * time.Second)
 					bot.SendRaw(fmt.Sprintf("WHO %s", channel))
 				}()
 			}
-		} 
+		}
 
-		bot.OnWho = func(channel, nick, hostmask string) {		
+		bot.OnWho = func(channel, nick, hostmask string) {
 			if ynmAdminPlugin != nil && nick != bot.GetNick() {
 				ynmAdminPlugin.AutoApplyUserModes(nick, hostmask, channel)
 			}
 		}
-		
+
 		bot.OnPart = func(channel, nick, reason string) {
 			cyclePlugin.HandlePart(nick, channel)
 		}
 		bot.OnQuit = func(nick, reason string) {
-			cyclePlugin.HandleQuit(nick) 
+			cyclePlugin.HandleQuit(nick)
 		}
 		bot.OnMode = func(channel, modes, args, prefix string) {
 			if strings.Contains(modes, "+o") || strings.Contains(modes, "-o") {
 				argList := strings.Fields(args)
 				modeIndex := 0
-				
+
 				for i := 0; i < len(modes); i++ {
 					mode := modes[i]
 					if mode == '+' || mode == '-' {
 						continue
 					}
-					
+
 					if (mode == 'o') && modeIndex < len(argList) {
 						nick := argList[modeIndex]
 						modeIndex++
-						
+
 						if i > 0 {
 							prefix := string(modes[i-1])
 							modeStr := prefix + string(mode)
@@ -1010,16 +996,16 @@ if cfg.Plugins.EnableWebhook {
 					}
 				}
 			}
-		}		   
+		}
 		bot.OnNames = func(channel string, names []string) {
 			cyclePlugin.HandleNamesList(channel, names)
 		}
 	}
-	if cfg.Plugins.EnableTopicUpdater {  
+	if cfg.Plugins.EnableTopicUpdater {
 		topicPlugin := YnMCmd.NewTopicUpdaterPlugin(bot, cfg, ynmAdminPlugin)
 		pm.manager.Register(topicPlugin)
 		//log.Printf("✅ Topic Updater plugin regisztrálva")
-		
+
 		// Késleltetett inicializálás (opcionális)
 		go func() {
 			//log.Printf("🔄 Topic Updater inicializálás indul 60 másodperc múlva...")
@@ -1040,36 +1026,36 @@ if cfg.Plugins.EnableWebhook {
 			changes := []string{}
 			if cfg.Plugins.EnablePing != newCfg.Plugins.EnablePing {
 				status := "❌ KIKAPCSOLVA"
-				if newCfg.Plugins.EnablePing { 
-					status = "✅ BEKAPCSOLVA" 
+				if newCfg.Plugins.EnablePing {
+					status = "✅ BEKAPCSOLVA"
 				}
 				changes = append(changes, fmt.Sprintf("Ping plugin: %s", status))
-			}			
+			}
 			if cfg.Plugins.EnableNameDay != newCfg.Plugins.EnableNameDay {
 				status := "❌ KIKAPCSOLVA"
-				if newCfg.Plugins.EnableNameDay { 
-					status = "✅ BEKAPCSOLVA" 
+				if newCfg.Plugins.EnableNameDay {
+					status = "✅ BEKAPCSOLVA"
 				}
 				changes = append(changes, fmt.Sprintf("NameDay plugin: %s", status))
-			}			
+			}
 			if cfg.Plugins.EnableXP != newCfg.Plugins.EnableXP {
 				status := "❌ KIKAPCSOLVA"
-				if newCfg.Plugins.EnableXP { 
-					status = "✅ BEKAPCSOLVA" 
+				if newCfg.Plugins.EnableXP {
+					status = "✅ BEKAPCSOLVA"
 				}
 				changes = append(changes, fmt.Sprintf("XP plugin: %s", status))
-			}			
+			}
 			if cfg.Plugins.EnableChatGPT != newCfg.Plugins.EnableChatGPT {
 				status := "❌ KIKAPCSOLVA"
-				if newCfg.Plugins.EnableChatGPT { 
-					status = "✅ BEKAPCSOLVA" 
+				if newCfg.Plugins.EnableChatGPT {
+					status = "✅ BEKAPCSOLVA"
 				}
 				changes = append(changes, fmt.Sprintf("ChatGPT plugin: %s", status))
 			}
 			if cfg.ConsoleChannel != newCfg.ConsoleChannel {
 				changes = append(changes, fmt.Sprintf("ConsoleChannel: %s → %s", cfg.ConsoleChannel, newCfg.ConsoleChannel))
 			}
-			log.Printf("✅ Konfiguráció újratöltve: YnMConfig/ynm.yaml")			
+			log.Printf("✅ Konfiguráció újratöltve: YnMConfig/ynm.yaml")
 			if len(changes) == 0 {
 				log.Printf("🔧 Nincs változás az előző config-hoz képest")
 				return fmt.Errorf("📋 Config validálva - nincs változás")
@@ -1077,7 +1063,7 @@ if cfg.Plugins.EnableWebhook {
 				log.Printf("🔧 Észlelt változások:")
 				for _, change := range changes {
 					log.Printf("   - %s", change)
-				}				
+				}
 				changeMsg := fmt.Sprintf("📋 %d változás észlelve: ", len(changes))
 				for i, change := range changes {
 					if i < 3 { // Max 3 változást mutatunk IRC-en
@@ -1091,18 +1077,25 @@ if cfg.Plugins.EnableWebhook {
 					changeMsg += fmt.Sprintf(" (+%d további)", len(changes)-3)
 				}
 				changeMsg += " ⚠️ Alkalmazáshoz: !reload szükséges"
-				
+
 				return fmt.Errorf(changeMsg)
 			}
-		}) 		
+		})
 		pm.manager.Register(controlPlugin)
 		//log.Printf("✅ Control plugin regisztrálva")
 	}
 
-//================YnM Moduls =============
+	//================YnM Moduls =============
 
+	// Közös Jellyfin API kliens a media moduloknak. Korábban a modulok
+	// közvetlenül a Jellyfin SQLite adatbázisát olvasták (jellyfin_db_path),
+	// de a bot és a Jellyfin külön konténerben fut, így az a fájl nem
+	// elérhető. A cím és token a configból jön (jellyfin_url/jellyfin_token,
+	// vagy a media_activity szekció értékei).
+	jellyfinURL, jellyfinToken := cfg.JellyfinAPI()
+	jellyfinClient := media.NewJellyfinClient(jellyfinURL, jellyfinToken)
 
-// ========== MEDIA Upload PLUGIN ==========
+	// ========== MEDIA Upload PLUGIN ==========
 	if cfg.Plugins.EnableMediaUpload {
 		var mediaUploadPlugin *media.MediaUploadPlugin
 		if cfg.Plugins.EnableDiscord {
@@ -1110,7 +1103,7 @@ if cfg.Plugins.EnableWebhook {
 		} else {
 			mediaUploadPlugin = media.NewMediaUploadPlugin(bot, cfg)
 		}
-		
+
 		pm.manager.Register(mediaUploadPlugin)
 		if err := mediaUploadPlugin.Start(); err != nil {
 			log.Printf("❌ Media upload plugin indítási hiba: %v", err)
@@ -1118,20 +1111,20 @@ if cfg.Plugins.EnableWebhook {
 			//log.Printf("✅ Media upload plugin regisztrálva")
 		}
 	}
-// ========== MEDIA AJÁNLAT PLUGIN ==========
+	// ========== MEDIA AJÁNLAT PLUGIN ==========
 
 	if cfg.Plugins.EnableMediaAjanlat {
 		//log.Printf("🔍 Media Ajánlat plugin inicializálása...")
-		
+
 		var mediaPlugin *media.MediaAjanlatPlugin
-		
+
 		// Ha van Discord adapter, használjuk a Discord-támogató konstruktort
 		if discordAdapter != nil {
 			mediaPlugin = media.NewMediaAjanlatPluginWithDiscord(
-				bot, 
+				bot,
 				ynmAdminPlugin,
-				cfg.JellyfinDBPath, 
-				cfg.MediaAjanlat.Channel, 
+				jellyfinClient,
+				cfg.MediaAjanlat.Channel,
 				cfg.MediaAjanlat.Time,
 				discordAdapter,
 			)
@@ -1139,28 +1132,28 @@ if cfg.Plugins.EnableWebhook {
 		} else {
 			// Eredeti IRC-only verzió
 			mediaPlugin = media.NewMediaAjanlatPlugin(
-				bot, 
-				cfg.JellyfinDBPath, 
-				cfg.MediaAjanlat.Channel, 
+				bot,
+				jellyfinClient,
+				cfg.MediaAjanlat.Channel,
 				cfg.MediaAjanlat.Time,
 			)
 			//log.Printf("✅ Media ajánlat plugin regisztrálva (csak IRC)")
 		}
-		
+
 		pm.manager.Register(mediaPlugin)
 	}
 
-	if cfg.Plugins.EnableJellyfinInfo && cfg.JellyfinDBPath != "" {
-		jellyfinInfoPlugin := media.NewJellyfinInfoPlugin(bot, cfg.JellyfinDBPath)
+	if cfg.Plugins.EnableJellyfinInfo && jellyfinClient.Configured() {
+		jellyfinInfoPlugin := media.NewJellyfinInfoPlugin(bot, jellyfinClient)
 		pm.manager.Register(jellyfinInfoPlugin)
 		//og.Printf("✅ Jellyfin info plugin regisztrálva")
 	} else if cfg.Plugins.EnableJellyfinInfo {
-		log.Printf("❌ Jellyfin adatbázis elérési út nincs megadva, info plugin kihagyva")
+		log.Printf("❌ Jellyfin API cím/token nincs megadva (jellyfin_url/jellyfin_token), info plugin kihagyva")
 	}
 
 	if cfg.Plugins.EnableMediaActivity && cfg.MediaActivity != nil && cfg.MediaActivity.Enabled {
 		// Pass the admin plugin and adminDB so the media plugin can perform DB-based admin checks
-		mediaActivityPlugin := media.NewMediaActivityPlugin(bot, cfg.MediaActivity, ynmAdminPlugin, pm.adminDB)
+		mediaActivityPlugin := media.NewMediaActivityPlugin(bot, cfg.MediaActivity, jellyfinClient, ynmAdminPlugin, pm.adminDB)
 		pm.manager.Register(mediaActivityPlugin)
 		mediaActivityPlugin.Start()
 
@@ -1171,7 +1164,7 @@ if cfg.Plugins.EnableWebhook {
 
 	if cfg.Plugins.EnableMovie {
 		moviePlugin := media.NewMoviePlugin(
-			bot, ynmAdminPlugin, cfg.JellyfinDBPath, cfg.MovieDBPath, 
+			bot, ynmAdminPlugin, jellyfinClient, cfg.MovieDBPath,
 			cfg.MovieRequestsChannel, cfg.MoviePlugin.PostTime,
 			cfg.MoviePlugin.PostChan, cfg.MoviePlugin.PostNick,
 		)
@@ -1202,107 +1195,81 @@ if cfg.Plugins.EnableWebhook {
 			//log.Printf("✅ Movie deletion plugin regisztrálva")
 		}
 	}
-	
-
-
-	
-
-	
-
-	
-
-
-	
-
-	
-	
 
 	// ============== DEBUG PLUGIN ===============
 	if cfg.Plugins.EnableDebug {
-		YnMDebug.Channel = cfg.DebugChannel  // a configból vesszük a csatornát
-		YnMDebug.SendRawFunc = bot.SendRaw          // a bot tényleges SendRaw függvénye
+		YnMDebug.Channel = cfg.DebugChannel // a configból vesszük a csatornát
+		YnMDebug.SendRawFunc = bot.SendRaw  // a bot tényleges SendRaw függvénye
 		//log.Printf("✅ Debug plugin aktív, csatorna: %s", YnMDebug.Channel)
 	} else {
 		YnMDebug.SendRawFunc = nil
 	}
 
-		
 	log.Printf("✅ All plugin register successfully")
 	return nil
+}
+
+func (pm *PluginManager) HandleMessage(msg YnMIrC.Message) string {
+	return pm.manager.HandleMessage(msg)
+}
+
+func (pm *PluginManager) HandleDiscordMessage(msg discord.MessageInterface) string {
+	ynmMsg := YnMIrC.Message{
+		Nick:    msg.GetNick(),
+		Channel: msg.GetChannel(),
+		Text:    msg.GetText(),
 	}
 
+	return pm.manager.HandleMessage(ynmMsg)
+}
 
-	func (pm *PluginManager) HandleMessage(msg YnMIrC.Message) string {
-		return pm.manager.HandleMessage(msg)
-	}
+func (pm *PluginManager) Register(plugin Plugin) {
+	pm.manager.Register(plugin)
+}
 
-	func (pm *PluginManager) HandleDiscordMessage(msg discord.MessageInterface) string {
-		ynmMsg := YnMIrC.Message{
-			Nick:    msg.GetNick(),
-			Channel: msg.GetChannel(),
-			Text:    msg.GetText(),
-		}
-		
-		return pm.manager.HandleMessage(ynmMsg)
-	}
+func (pm *PluginManager) GetManager() *Manager {
+	return pm.manager
+}
 
-	func (pm *PluginManager) Register(plugin Plugin) {
-		pm.manager.Register(plugin)
-	}
-
-	func (pm *PluginManager) GetManager() *Manager {
-		return pm.manager
-	}
-
-	func (pm *PluginManager) HandleTick(bot *YnMIrC.Client) {
-		// Név nap és egyéb tick pluginok
-		for _, plugin := range pm.manager.GetPlugins() {
-			if tickablePlugin, ok := plugin.(interface{ OnTick() []ScheduledMessage }); ok {
-				for _, msg := range tickablePlugin.OnTick() {
-					bot.SendMessage(msg.Channel, msg.Text)
-				}
+func (pm *PluginManager) HandleTick(bot *YnMIrC.Client) {
+	// Név nap és egyéb tick pluginok
+	for _, plugin := range pm.manager.GetPlugins() {
+		if tickablePlugin, ok := plugin.(interface{ OnTick() []ScheduledMessage }); ok {
+			for _, msg := range tickablePlugin.OnTick() {
+				bot.SendMessage(msg.Channel, msg.Text)
 			}
 		}
 	}
+}
 
-	func (pm *PluginManager) Shutdown() {
-		// Időzített pluginok leállítása
-		for _, plugin := range pm.scheduledPlugins {
-			plugin.Stop()
-			log.Printf("🛑 %s leállítva", plugin.Name())
-		}
-		// Stop all start-stopper plugins
-		for _, plugin := range pm.manager.startStoppers {
-			plugin.Stop()
-		}
-
-		// Normál pluginok cleanup
-		for _, plugin := range pm.manager.GetPlugins() {
-			pm.shutdownPlugin(plugin)
-		}
+func (pm *PluginManager) Shutdown() {
+	// Időzített pluginok leállítása
+	for _, plugin := range pm.scheduledPlugins {
+		plugin.Stop()
+		log.Printf("🛑 %s leállítva", plugin.Name())
+	}
+	// Stop all start-stopper plugins
+	for _, plugin := range pm.manager.startStoppers {
+		plugin.Stop()
 	}
 
+	// Normál pluginok cleanup
+	for _, plugin := range pm.manager.GetPlugins() {
+		pm.shutdownPlugin(plugin)
+	}
+}
 
-
-
-
-
-
-
-
-
-
-	func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
-		switch p := plugin.(type) {
-		// ============== YnM Admin Plugin ==============
-		case *owner.YnmAdminPlugin:
-			if p.GetDB() != nil {
-				p.GetDB().Close()
-			}
+func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
+	switch p := plugin.(type) {
+	// ============== YnM Admin Plugin ==============
+	case *owner.YnmAdminPlugin:
+		if p.GetDB() != nil {
+			p.GetDB().Close()
+		}
 		log.Printf("🛑 YnM Admin plugin leállítva")
 
 	// ============== YnM Plugins ==============
-		
+
 	case *ynm.ServiceManager:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 Service plugin leállítva")
@@ -1318,10 +1285,10 @@ if cfg.Plugins.EnableWebhook {
 	case *ynm.OraPlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 Óra plugin leállítva")
-		
+
 	case *ynm.Fail2BanPlugin:
 		// Nincs specifikus cleanup, csak logolás
-		log.Printf("🛑 Fail2BanPlugin  leállítva")		
+		log.Printf("🛑 Fail2BanPlugin  leállítva")
 
 	case *ynm.XPPlugin:
 		if p.Manager != nil {
@@ -1352,14 +1319,14 @@ if cfg.Plugins.EnableWebhook {
 	case *ynm.KapuPlugin:
 		p.Stop()
 		log.Printf("🛑 Kapu plugin leállítva")
-		
+
 	case *ynm.NextcloudTasksPlugin:
 		p.Stop()
 		log.Printf("🛑 NCTasks plugin leállítva")
 	case *ynm.MailwatchPlugin:
 		p.Stop()
 		log.Printf("🛑 Mailwatch plugin leállítva")
-		
+
 	case *ynm.ChatGPTPlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 ChatGPT plugin leállítva")
@@ -1386,7 +1353,7 @@ if cfg.Plugins.EnableWebhook {
 
 	case *ynm.HirekPlugin:
 		// Nincs specifikus cleanup, csak logolás
-		log.Printf("🛑 Hirek plugin leállítva")		
+		log.Printf("🛑 Hirek plugin leállítva")
 
 	case *ynm.LearnPlugin:
 		// Nincs specifikus cleanup, csak logolás
@@ -1415,7 +1382,7 @@ if cfg.Plugins.EnableWebhook {
 	case *ynm.WebhookPlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 Webhook plugin leállítva")
-		
+
 	case *ynm.ExternalTriggerPlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 Webhook plugin leállítva")
@@ -1455,7 +1422,6 @@ if cfg.Plugins.EnableWebhook {
 	case *ynm.PingHostPlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 PingHost plugin leállítva")
-		
 
 	case *ynm.SzekelyhonPlugin:
 		p.Stop()
@@ -1465,11 +1431,10 @@ if cfg.Plugins.EnableWebhook {
 	case *YnMCmd.UnifiedUpdatePlugin:
 		// Nincs specifikus cleanup, csak logolás
 		log.Printf("🛑 UnifiedUpdate plugin leállítva")
-		
+
 	case *YnMCmd.UptimePlugin:
 		// Nincs specifikus cleanup, csak logolás
-		log.Printf("🛑 Uptime plugin leállítva")	
-
+		log.Printf("🛑 Uptime plugin leállítva")
 
 	case *YnMCmd.TopicUpdaterPlugin:
 		// Nincs specifikus cleanup, csak logolás
@@ -1513,12 +1478,12 @@ if cfg.Plugins.EnableWebhook {
 	case *media.MovieDeletionPlugin:
 		p.Close()
 		log.Printf("🛑 Movie deletion plugin leállítva")
-	// ==============Discord =================
-	
-		case *discord.DiscordPlugin:
+		// ==============Discord =================
+
+	case *discord.DiscordPlugin:
 		p.Close()
 		log.Printf("🛑 Discord plugin leállítva")
-		
+
 	// ============== CTCP Plugin ==============
 	case *CTCPPlugin:
 		// Nincs specifikus cleanup, csak logolás

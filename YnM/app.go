@@ -16,6 +16,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 	 "strings"
@@ -36,6 +37,8 @@ type App struct {
 	logger        *Logger
 	adminDB       *YnMDb.AdminDB  
 	adminPlugin *owner.YnmAdminPlugin
+	shutdownOnce sync.Once
+	shutdownDone chan struct{}
 }
 
 
@@ -239,43 +242,76 @@ func (a *App) startScheduledTasks() {
 	}()
 }
 
+const shutdownDecoration = "∿∿🤖∿∿"
+const shutdownReasonFile = "data/shutdown_reason.txt"
+
+// shutdownMessage összeállítja a leállás előtti bejelentést.
+// Ha van data/shutdown_reason.txt nem üres tartalommal, az az ok,
+// különben a config shutdownmessage_text értéke, végső esetben az alapértelmezett szöveg.
+// A díszítés csak az üzenet elején szerepel.
+func (a *App) shutdownMessage() string {
+	if data, err := os.ReadFile(shutdownReasonFile); err == nil {
+		if reason := strings.TrimSpace(string(data)); reason != "" {
+			_ = os.Remove(shutdownReasonFile)
+			if strings.HasPrefix(reason, shutdownDecoration) {
+				return reason
+			}
+			return shutdownDecoration + " " + reason
+		}
+		_ = os.Remove(shutdownReasonFile)
+	}
+	if a.config != nil && strings.TrimSpace(a.config.ShutdownMessageText) != "" {
+		return strings.TrimSpace(a.config.ShutdownMessageText)
+	}
+	return shutdownDecoration + " Újraindulok, mindjárt jövök vissza"
+}
+
+// announceShutdown bejelenti a leállás okát a join csatornákra, és visszaadja az üzenetet (QUIT okként is ez megy).
+func (a *App) announceShutdown() string {
+	msg := a.shutdownMessage()
+	if a.bot != nil && a.config != nil {
+		for _, channel := range a.config.JoinMessageChannels {
+			a.bot.SendMessage(channel, msg)
+			log.Printf("📢 Leállítási üzenet elküldve a %s csatornára: %s", channel, msg)
+		}
+		if len(a.config.JoinMessageChannels) > 0 {
+			time.Sleep(1500 * time.Millisecond)
+		}
+	}
+	return msg
+}
+
 func (a *App) setupGracefulShutdown() {
+	if a.shutdownDone == nil {
+		a.shutdownDone = make(chan struct{})
+	}
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
 		<-sigChan
-		// log.Println("🛑 Leállítási jel érkezett...")
-		
-		// Pluginok leállítása
-		a.pluginManager.Shutdown()
-		
-		// Bot leállítása
-		a.bot.Disconnect(false)
-		os.Exit(0)
+		a.shutdownOnce.Do(func() {
+			quitMsg := a.announceShutdown()
+			if a.pluginManager != nil {
+				a.pluginManager.Shutdown()
+			}
+			if a.bot != nil {
+				a.bot.DisconnectWithReason(true, quitMsg)
+			}
+			close(a.shutdownDone)
+		})
 	}()
 }
 
 func (a *App) Run() error {
-    // Előkészítés
     if err := a.initialize(); err != nil {
         return err
     }
-
-    // Bot indítása
     if err := a.bot.Connect(); err != nil {
         return err
     }
-    defer a.bot.Disconnect(false)
-    
-    // Graceful shutdown beállítása
     a.setupGracefulShutdown()
-
-    // Várakozás a leállítási jelre
-    sigChan := make(chan os.Signal, 1)
-    signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-    <-sigChan
-
+    <-a.shutdownDone
     return nil
 }
 

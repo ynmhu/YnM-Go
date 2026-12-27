@@ -1,13 +1,15 @@
 // ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
+//	Szerzői jog © 2025 Markus (markus@ynm.hu)
+//	https://ynm.hu   – főoldal
+//	https://forum.ynm.hu   – hivatalos fórum
+//	https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//	módosítani a szerző írásos engedélye nélkül.
+//
+//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//
 // ==================================================
 package media
 
@@ -16,30 +18,28 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	_ "github.com/mattn/go-sqlite3"
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 type MoviePlugin struct {
 	bot             *YnMIrC.Client
 	adminPlugin     *owner.YnmAdminPlugin
 	db              *sql.DB
-	jellyfinDB      *sql.DB
+	jellyfin        *JellyfinClient
 	lastHeckTime    map[string]time.Time
 	movieRequests   []string
 	usedPins        map[string]bool
 	mutex           sync.RWMutex
 	requestsChannel string
-	jellyfinDBPath  string
 	movieDBPath     string
 	postTime        string
 	postChan        []string
@@ -59,7 +59,7 @@ type JellyfinMovie struct {
 func NewMoviePlugin(
 	bot *YnMIrC.Client,
 	adminPlugin *owner.YnmAdminPlugin,
-	jellyfinDBPath string,
+	jellyfin *JellyfinClient,
 	movieDBPath string,
 	requestsChannel string,
 	postTime string,
@@ -74,7 +74,7 @@ func NewMoviePlugin(
 		movieRequests:   make([]string, 0),
 		usedPins:        make(map[string]bool),
 		requestsChannel: requestsChannel,
-		jellyfinDBPath:  jellyfinDBPath,
+		jellyfin:        jellyfin,
 		movieDBPath:     movieDBPath,
 		postTime:        postTime,
 		postChan:        postChan,
@@ -100,7 +100,7 @@ func (p *MoviePlugin) Help() string {
 
 func (p *MoviePlugin) HandleMessage(msg YnMIrC.Message) string {
 	var nick, hostmask string
-	
+
 	if msg.Sender != "" {
 		fullHostmask := msg.Sender
 		effectiveUser, effectiveHost := p.adminPlugin.GetEffectiveUser(fullHostmask)
@@ -113,7 +113,7 @@ func (p *MoviePlugin) HandleMessage(msg YnMIrC.Message) string {
 		}
 		nick = userInfo.Nick
 		hostmask = userInfo.Hostmask
-		
+
 		effectiveUser, effectiveHost := p.adminPlugin.GetEffectiveUser(userInfo.Hostmask)
 		if effectiveUser != userInfo.Nick {
 			nick = effectiveUser
@@ -149,7 +149,7 @@ func (p *MoviePlugin) handleMovieRequestForDiscord(msg YnMIrC.Message) string {
 
 	text := strings.TrimSpace(msg.Text)
 	parts := strings.Fields(text)
-	
+
 	if len(parts) < 2 {
 		return "❌ **Használat:** `.kell <Film címe> [évjárat]`\n\n**Példák:**\n• `.kell Harry Potter 2001`\n• `.kell Avatar 2009`\n• `.kell Anna Bella` (évjárat elhagyható bizonyos feltételek mellett)"
 	}
@@ -160,41 +160,41 @@ func (p *MoviePlugin) handleMovieRequestForDiscord(msg YnMIrC.Message) string {
 
 	var year int
 	var title string
-	
+
 	lastPart := parts[len(parts)-1]
 	yearNum, err := strconv.Atoi(lastPart)
-	
+
 	if err == nil && len(lastPart) == 4 {
 		year = yearNum
 		title = strings.Join(parts[:len(parts)-1], " ")
-		
+
 		if title == "" {
 			return "❌ **Használat:** `.kell <Film címe> [évjárat]`\n\n**Példák:**\n• `.kell Harry Potter 2001`\n• `.kell Avatar 2009`"
 		}
 	} else {
 		year = 0
 		title = strings.Join(parts, " ")
-		
+
 		wordCount := len(parts)
 		titleLength := len(strings.ReplaceAll(title, " ", ""))
-		
+
 		if wordCount < 2 {
 			return "❌ **Évjárat megadása kötelező!**\n\nA film címének legalább **2 szóból** kell állnia, ha nincs évjárat megadva.\n\n**Használat:** `.kell <Film címe> <évjárat>`\n**Példa:** `.kell Avatar 2009`"
 		}
-		
+
 		for _, word := range parts {
 			if len(word) < 2 {
 				return "❌ **Évjárat megadása kötelező!**\n\nMinden szónak legalább **2 karakterből** kell állnia, ha nincs évjárat megadva.\n\n**Használat:** `.kell <Film címe> <évjárat>`\n**Példa:** `.kell Avatar 2009`"
 			}
 		}
-		
+
 		if titleLength < 4 {
 			return "❌ **Évjárat megadása kötelező!**\n\nA film címének összesen legalább **4 karakterből** kell állnia, ha nincs évjárat megadva.\n\n**Használat:** `.kell <Film címe> <évjárat>`\n**Példa:** `.kell Avatar 2009`"
 		}
 	}
 
 	if exists, info := p.checkJellyfinMovie(title); exists {
-		return fmt.Sprintf("❌ '*%s*' már fent van az *YnM Media*-n.\n*Cím*: %s\n*Feltöltés dátuma*: %s\n*Lejátszási idő*: %s\n*Áttekintés*: %s", 
+		return fmt.Sprintf("❌ '*%s*' már fent van az *YnM Media*-n.\n*Cím*: %s\n*Feltöltés dátuma*: %s\n*Lejátszási idő*: %s\n*Áttekintés*: %s",
 			title, info.Name, p.parseDate(info.DateCreated), p.formatRuntime(info.RunTimeTicks), info.Overview)
 	}
 
@@ -203,7 +203,7 @@ func (p *MoviePlugin) handleMovieRequestForDiscord(msg YnMIrC.Message) string {
 	}
 
 	pin := p.generatePIN()
-	
+
 	if err := p.addMovieToDatabase(title, pin, requester, year); err != nil {
 		return fmt.Sprintf("❌ Adatbázis hiba: %v", err)
 	}
@@ -215,15 +215,15 @@ func (p *MoviePlugin) handleMovieRequestForDiscord(msg YnMIrC.Message) string {
 		request = fmt.Sprintf("🎬 <@%s> új filmet kért: *%s* (📅 %d) – PIN: 🔑 %s", requester, title, year, pin)
 	}
 	p.movieRequests = append(p.movieRequests, request)
-	
+
 	var yearDisplay string
 	if year == 0 {
 		yearDisplay = "nincs megadva (0000)"
 	} else {
 		yearDisplay = fmt.Sprintf("%d", year)
 	}
-	
-	return fmt.Sprintf("✅ **Film kérés sikeresen rögzítve!**\n\n**📝 Részletek:**\n• **Cím:** %s\n• **Évjárat:** %s\n• **PIN kód:** %s\n• **Felkérte:** <@%s>\n\nKérések listája: https://bot.ynm.hu/media", 
+
+	return fmt.Sprintf("✅ **Film kérés sikeresen rögzítve!**\n\n**📝 Részletek:**\n• **Cím:** %s\n• **Évjárat:** %s\n• **PIN kód:** %s\n• **Felkérte:** <@%s>\n\nKérések listája: https://ynm-go.ynm.hu/keresek",
 		title, yearDisplay, pin, requester)
 }
 
@@ -234,19 +234,19 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 	hostmask := YnMModule.SimplifyHostmask(msg.Sender)
 	prefix := p.adminPlugin.GetPrefixForHost(hostmask)
 	text := strings.TrimSpace(msg.Text)
-	
+
 	//log.Printf("🔍 DEBUG IRC - Text: '%s' | Prefix: '%s'", text, prefix)
-	
+
 	if strings.ToLower(text) == strings.ToLower(prefix+"kell") {
 		p.bot.SendMessage(msg.Channel, fmt.Sprintf("Használat: %skell <Film címe> [évjárat] | Példa: %skell Harry Potter 2001 vagy %skell Anna Bella", prefix, prefix, prefix))
 		return ""
 	}
-	
+
 	movieRequestRegex := regexp.MustCompile(`(?i)^` + regexp.QuoteMeta(prefix) + `kell\s+(.+)$`)
 	matches := movieRequestRegex.FindStringSubmatch(text)
-	
+
 	//log.Printf("🔍 REGEX - matches: %v", matches)
-	
+
 	if len(matches) < 2 {
 		p.bot.SendMessage(msg.Channel, fmt.Sprintf("Használat: %skell <Film címe> [évjárat] | Példa: %skell Harry Potter 2001", prefix, prefix))
 		return ""
@@ -255,9 +255,9 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 	requester := strings.Split(msg.Sender, "!")[0]
 	details := strings.TrimSpace(matches[1])
 	parts := strings.Fields(details)
-	
+
 	//log.Printf("🔍 PARTS - details: '%s' | parts: %v | len: %d", details, parts, len(parts))
-	
+
 	if len(parts) == 0 {
 		p.bot.SendMessage(msg.Channel, fmt.Sprintf("Használat: %skell <Film címe> [évjárat]", prefix))
 		return ""
@@ -267,11 +267,11 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 	var title string
 	lastPart := parts[len(parts)-1]
 	yearNum, err := strconv.Atoi(lastPart)
-	
+
 	if err == nil && len(lastPart) == 4 {
 		year = yearNum
 		title = strings.Join(parts[:len(parts)-1], " ")
-		
+
 		if title == "" {
 			p.bot.SendMessage(msg.Channel, fmt.Sprintf("Használat: %skell <Film címe> [évjárat]", prefix))
 			return ""
@@ -281,21 +281,21 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 		title = strings.Join(parts, " ")
 		wordCount := len(parts)
 		titleLength := len(strings.ReplaceAll(title, " ", ""))
-		
+
 		//log.Printf("🔍 VALIDATION - wordCount: %d | titleLength: %d | title: '%s'", wordCount, titleLength, title)
-		
+
 		if wordCount < 2 {
 			p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! A film címének legalább 2 szóból kell állnia. Használat: %skell <Film címe> <évjárat>", prefix))
 			return ""
 		}
-		
+
 		for _, word := range parts {
 			if len(word) < 2 {
 				p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! Minden szónak legalább 2 karakterből kell állnia. Használat: %skell <Film címe> <évjárat>", prefix, prefix))
 				return ""
 			}
 		}
-		
+
 		if titleLength < 4 {
 			p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! A film címének összesen legalább 4 karakterből kell állnia. Használat: %skell <Film címe> <évjárat>", prefix, prefix))
 			return ""
@@ -332,10 +332,10 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 		request = fmt.Sprintf("🎬 @%s új filmet kért: *%s* (📅 %d) – PIN: 🔑 %s", requester, title, year, pin)
 		p.bot.SendMessage(msg.Channel, fmt.Sprintf("@%s Cím: '%s' (Évjárat: %d) hozzáadva, PIN: %s.", requester, title, year, pin))
 	}
-	
+
 	p.movieRequests = append(p.movieRequests, request)
 	time.Sleep(time.Second)
-	p.bot.SendMessage(msg.Channel, "Kérések listája: https://bot.ynm.hu/media")
+	p.bot.SendMessage(msg.Channel, "Kérések listája: https://ynm-go.ynm.hu/keresek")
 	return ""
 }
 
@@ -357,12 +357,9 @@ func (p *MoviePlugin) initializeDatabases() error {
 	if _, err := p.db.Exec(createTable); err != nil {
 		return fmt.Errorf("failed to create movies table: %v", err)
 	}
-	if _, err := os.Stat(p.jellyfinDBPath); err == nil {
-		p.jellyfinDB, err = sql.Open("sqlite3", p.jellyfinDBPath+"?mode=ro")
-		if err != nil {
-			log.Printf("Warning: Jellyfin DB megnyitási hiba: %v", err)
-		}
-	}
+	// A Jellyfin elérhetőségét már nem adatbázis-fájl, hanem az API
+	// kliens adja (lásd checkJellyfinMovie); itt csak a saját movies
+	// adatbázist inicializáljuk.
 	return nil
 }
 
@@ -391,24 +388,42 @@ func (p *MoviePlugin) generatePIN() string {
 	}
 }
 
+// checkJellyfinMovie ellenőrzi, hogy a film/sorozat fent van-e már a
+// Jellyfinben. Korábban SQL-lel kérdezte a BaseItems táblát pontos
+// név-egyezéssel (Name/CleanName/OriginalTitle, COLLATE NOCASE);
+// most a Jellyfin API keresését használja, és a találatokon végez
+// kis/nagybetű-független pontos egyeztetést. CleanName az API-ban
+// nincs, a SortName a legközelebbi megfelelő.
 func (p *MoviePlugin) checkJellyfinMovie(title string) (bool, JellyfinMovie) {
-	if p.jellyfinDB == nil {
+	if p.jellyfin == nil {
 		return false, JellyfinMovie{}
 	}
-	query := `SELECT Name, CleanName, OriginalTitle, RunTimeTicks, DateCreated, Overview, Type
-			  FROM BaseItems
-			  WHERE (type = 'MediaBrowser.Controller.Entities.Movies.Movie' 
-			      OR type = 'MediaBrowser.Controller.Entities.TV.Series')
-			  AND (Name = ? COLLATE NOCASE OR CleanName = ? COLLATE NOCASE OR OriginalTitle = ? COLLATE NOCASE)`
-	var movie JellyfinMovie
-	err := p.jellyfinDB.QueryRow(query, title, title, title).Scan(&movie.Name, &movie.CleanName, &movie.OriginalTitle, &movie.RunTimeTicks, &movie.DateCreated, &movie.Overview, &movie.Type)
-	if err == sql.ErrNoRows {
-		return false, JellyfinMovie{}
-	} else if err != nil {
-		//log.Printf("Error querying Jellyfin DB: %v", err)
+	items, err := p.jellyfin.SearchItems(title, 20, "Movie", "Series")
+	if err != nil {
+		log.Printf("Warning: Jellyfin API keresési hiba: %v", err)
 		return false, JellyfinMovie{}
 	}
-	return true, movie
+	for _, item := range items {
+		if strings.EqualFold(item.Name, title) ||
+			strings.EqualFold(item.SortName, title) ||
+			strings.EqualFold(item.OriginalTitle, title) {
+			var ticks *int64
+			if item.RunTimeTicks != 0 {
+				t := item.RunTimeTicks
+				ticks = &t
+			}
+			return true, JellyfinMovie{
+				Name:          item.Name,
+				CleanName:     item.SortName,
+				OriginalTitle: item.OriginalTitle,
+				RunTimeTicks:  ticks,
+				DateCreated:   item.DateCreated,
+				Overview:      item.Overview,
+				Type:          legacyTypeName(item.Type),
+			}
+		}
+	}
+	return false, JellyfinMovie{}
 }
 
 func (p *MoviePlugin) isMovieRequestedWithDetails(title string) (bool, string, string) {
@@ -487,9 +502,6 @@ func (p *MoviePlugin) postMovieRequests() {
 func (p *MoviePlugin) Close() error {
 	if p.db != nil {
 		p.db.Close()
-	}
-	if p.jellyfinDB != nil {
-		p.jellyfinDB.Close()
 	}
 	return nil
 }
