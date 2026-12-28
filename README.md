@@ -2,7 +2,7 @@
 
 # 🤖 YnM-Go
 
-### A modern, modular IRC bot written in Go
+### Modern modular IRC bot in Go — multi-network slave bots, web panel, REST API, Jellyfin, Discord, Telegram, Docker
 
 **Web panel · REST API · Jellyfin media integration · Discord & Telegram bridges · Docker-ready**
 
@@ -645,6 +645,14 @@ the corresponding optional feature.
 | 💻 Source (YnM Git) | https://git.ynm.hu/markus/YnM-Go |
 | 🐙 Source (GitHub mirror) | https://github.com/ynmhu/YnM-Go |
 | 🏠 YnM platform | https://ynm.hu |
+
+## 🔎 Search keywords
+
+**English:** IRC bot, Go IRC bot, Golang chatbot, multi-network IRC bot, slave bot, Eggdrop alternative, Sopel alternative, IRC channel management, IRC moderation bot, web admin panel, REST API bot, Jellyfin bot, Discord bridge, Telegram bridge, WhatsApp bridge, Docker IRC bot, self-hosted automation, home server bot, Uptime Kuma alerts, Home Assistant IRC, Discourse notifications, movie request bot, Radarr Sonarr automation.
+
+**Magyar:** IRC bot, magyar IRC bot, Go bot, többhálózatos IRC bot, slave bot, Eggdrop alternatíva, csatornakezelő bot, moderátor bot, webes admin panel, REST API, Jellyfin filmkérés, Discord híd, Telegram híd, WhatsApp híd, Docker bot, otthoni szerver automatizálás, napi idézet bot, névnap és horoszkóp bot.
+
+**Română:** bot IRC, bot IRC în Go, bot multi-rețea, bot slave, alternativă Eggdrop, administrare canal IRC, bot de moderare, panou web de administrare, API REST, integrare Jellyfin, punte Discord, punte Telegram, punte WhatsApp, bot Docker, automatizare server acasă.
 
 ## 📄 License
 
