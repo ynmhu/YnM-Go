@@ -144,6 +144,7 @@ func (a *AdminDB) UpdateUserFieldByHost(hostmask, field, value string) error {
 		"welcome":      true,
 		"pass":         true,
 		"lang":         true,
+		"reply_mode":   true,
 		"nick":         true,
 		"email":        true,
 		"discord_id":   true,
@@ -155,6 +156,13 @@ func (a *AdminDB) UpdateUserFieldByHost(hostmask, field, value string) error {
 	
 	if !validFields[field] {
 		return fmt.Errorf("invalid field: %s", field)
+	}
+	if field == "reply_mode" {
+		normalized := NormalizeReplyMode(value)
+		if normalized == "" {
+			return fmt.Errorf("invalid reply_mode: %s", value)
+		}
+		value = normalized
 	}
 	
 	// UPDATE query - updated_at is frissül
@@ -202,7 +210,8 @@ func (a *AdminDB) GetUserInfoByHost(hostmask string) (*UserInfo, error) {
 	query := `
 		SELECT nick, hostmask, role, added_by, lang, mychar, welcome, pass, email, 
 		       discord_id, telegram_id, facebook, invites, 
-		       avatar_url, avatar_type, last_login, updated_at, created_at
+		       avatar_url, avatar_type, last_login, updated_at, created_at,
+		       COALESCE(reply_mode, 'private')
 		FROM users
 		WHERE hostmask = ? 
 		   OR hostmask LIKE ? 
@@ -226,6 +235,7 @@ func (a *AdminDB) GetUserInfoByHost(hostmask string) (*UserInfo, error) {
 		&myChar, &welcome, &pass, &email, &discordID, &telegramID, &facebook,
 		&info.Invites, 
 		&avatarURL, &info.AvatarType, &lastLogin, &updatedAt, &info.CreatedAt,  // ÚJ
+		&info.ReplyMode,
 	)
 	if err != nil {
 		return nil, err
@@ -278,7 +288,7 @@ func (a *AdminDB) GetUserByDiscordID(discordID string) (*UserInfo, error) {
 			mychar, welcome, pass, email,
 			discord_id, telegram_id, facebook, invites,
 			avatar_url, avatar_type, last_login, updated_at,
-			created_at
+			created_at, COALESCE(reply_mode, 'private')
 		FROM users 
 		WHERE discord_id = ? COLLATE NOCASE
 	`, discordID).Scan(
@@ -286,7 +296,7 @@ func (a *AdminDB) GetUserByDiscordID(discordID string) (*UserInfo, error) {
 		&mychar, &welcome, &pass, &email,
 		&discID, &telegramID, &facebook, &ui.Invites,
 		&avatarURL, &ui.AvatarType, &lastLogin, &updatedAt,
-		&ui.CreatedAt,
+		&ui.CreatedAt, &ui.ReplyMode,
 	)
 	
 	if err != nil {
@@ -320,7 +330,7 @@ func (a *AdminDB) GetUserByTelegramID(telegramID string) (*UserInfo, error) {
 			mychar, welcome, pass, email,
 			discord_id, telegram_id, facebook, invites,
 			avatar_url, avatar_type, last_login, updated_at,
-			created_at
+			created_at, COALESCE(reply_mode, 'private')
 		FROM users 
 		WHERE telegram_id = ? COLLATE NOCASE
 	`, telegramID).Scan(
@@ -328,7 +338,7 @@ func (a *AdminDB) GetUserByTelegramID(telegramID string) (*UserInfo, error) {
 		&mychar, &welcome, &pass, &email,
 		&discordID, &telID, &facebook, &ui.Invites,
 		&avatarURL, &ui.AvatarType, &lastLogin, &updatedAt,
-		&ui.CreatedAt,
+		&ui.CreatedAt, &ui.ReplyMode,
 	)
 	
 	if err != nil {

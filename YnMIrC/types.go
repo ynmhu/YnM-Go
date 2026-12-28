@@ -36,6 +36,25 @@ type Message struct {
     CommandText string 
     Params      []string
     Time        time.Time
+    // IRCv3 message tags (pl. batch, time). Replay=true, ha az üzenet
+    // history visszajátszásból érkezett (belépés előtti régi üzenet);
+    // ilyen üzenet parancsként soha nem futhat le.
+    Tags       map[string]string
+    ServerTime time.Time
+    Replay     bool
+    // OriginBot is the child/slave bot name when the command arrived on
+    // another network. Empty means the main YnM-Go connection.
+    OriginBot string
+    // Account is the resolved central YnM account name, if known. On a
+    // slave network this comes from the scoped login session or a linked
+    // host; the IRC nick alone is never trusted as the account.
+    Account string
+    // ReplyMode is the user's profile setting: private, notice or channel.
+    ReplyMode string
+    // ReplyFunc routes a delayed/asynchronous command reply back through
+    // the bot/network the command came from. It returns false when the
+    // reply could not be routed.
+    ReplyFunc func(text string) bool
 }
 
 // WhoisData contains information from a WHOIS response
@@ -272,7 +291,20 @@ type Client struct {
     pluginMu sync.RWMutex
 	db *sql.DB
 
+	// History replay védelem (Ergo autoreplay-on-join): aktív BATCH-ok
+	// (batch id -> típus, pl. chathistory), saját csatorna-belépések ideje,
+	// és a CAP egyeztetés állapota.
+	activeBatches       map[string]string
+	channelJoinedAt     map[string]time.Time
+	connectedAt         time.Time
+	capHistoryRequested bool
+	capFallbackTried    bool
 
+	// Short-lived routes for command replies produced by plugins through
+	// SendMessage/SendNotice instead of a returned string. This is what
+	// keeps a slave-origin reply on the slave's own network.
+	replyRoutesMu sync.Mutex
+	replyRoutes   []*replyRoute
 }
 
 // IRCClient interface for better testability and abstraction

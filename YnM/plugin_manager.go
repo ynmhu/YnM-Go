@@ -30,6 +30,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -107,6 +108,12 @@ type PluginManager struct {
 	manager          *Manager
 	scheduledPlugins []ScheduledPlugin
 	adminDB          *YnMDb.AdminDB // Add reference to AdminDB
+	adminPlugin      *owner.YnmAdminPlugin
+	shutdownOnce     sync.Once
+	// dispatchMu serializes command dispatch so the reply-route capture
+	// in HandleMessage can attribute direct plugin sends to the command
+	// that caused them (main vs slave network, reply mode).
+	dispatchMu sync.Mutex
 }
 
 func NewPluginManager(adminDB *YnMDb.AdminDB) *PluginManager {
@@ -251,6 +258,7 @@ func isDiscordChannelNameDay(channel string) bool {
 }
 
 func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) error {
+	pm.client = bot
 	stopChan := make(chan struct{})
 	var channels []string
 	if cfg.ConsoleChannel != "" {
@@ -286,6 +294,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		log.Fatalf("Nem sikerült biztosítani a ConsoleChannel-t: %v", err)
 	}
 
+	pm.adminPlugin = ynmAdminPlugin
 	ynmAdminPlugin.Initialize(bot)
 	bot.AddPlugin(ynmAdminPlugin)
 
@@ -400,9 +409,23 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	// Mp3 Scannner
 
 	if cfg.Plugins.EnableMp3Scanner {
-		mp3Plugin := ynm.NewMp3ScannerPlugin(bot, cfg, discordAdapter)
+		mp3Plugin := ynm.NewMp3ScannerPlugin(bot, cfg, discordAdapter, ynmAdminPlugin)
 		pm.manager.Register(mp3Plugin)
 		//log.Printf("✅ Mp3Scanner plugin regisztrálva")
+	}
+
+	// CopyrightWatch: új MP3 feltöltés jogvédettség jelzés #Magyar/#YnM
+	if cfg.Plugins.EnableCopyrightWatch {
+		copyrightWatchPlugin := ynm.NewCopyrightWatchPlugin(bot, cfg)
+		pm.manager.Register(copyrightWatchPlugin)
+		copyrightWatchPlugin.Start()
+	}
+
+	// Transmission: új letöltés jelzés #Magyar/#YnM
+	if cfg.Plugins.EnableTransmission {
+		transmissionPlugin := ynm.NewTransmissionPlugin(bot, cfg)
+		pm.manager.Register(transmissionPlugin)
+		transmissionPlugin.Start()
 	}
 
 	// Nevnap Plugin
@@ -473,7 +496,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		if err != nil {
 			log.Printf("XP Manager inicializálási hiba: %v", err)
 		} else {
-			xpPlugin := ynm.NewXPPlugin(xpManager)
+			xpPlugin := ynm.NewXPPlugin(xpManager, ynmAdminPlugin)
 			pm.manager.Register(xpPlugin)
 			//log.Printf("✅ XP plugin regisztrálva")
 		}
@@ -665,7 +688,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 
 		for _, feed := range rssCfg.Feeds {
 			if feed.Enabled && strings.TrimSpace(feed.RSSUrl) != "" {
-				rssPlugin := ynm.NewTorrentRSS(bot, feed)
+				rssPlugin := ynm.NewTorrentRSS(bot, feed, ynmAdminPlugin)
 				pm.manager.Register(rssPlugin)
 				//log.Printf("✅ Torrent RSS plugin regisztrálva: %s -> %v", feed.Name, feed.Channels)
 			} else if feed.Enabled && strings.TrimSpace(feed.RSSUrl) == "" {
@@ -719,7 +742,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		if err != nil {
 			log.Printf("⚠️ Disk Monitor config betöltési hiba: %v (kikapcsolva)", err)
 		} else {
-			diskMonitorPlugin, err := ynm.NewDiskMonitorPlugin(bot, diskMonitorCfg.MChan)
+			diskMonitorPlugin, err := ynm.NewDiskMonitorPlugin(bot, diskMonitorCfg.MChan, cfg.Arr, cfg.Transmission)
 			if err != nil {
 				log.Printf("⚠️ DiskMonitor plugin inicializálási hiba: %v (kikapcsolva)", err)
 			} else {
@@ -785,6 +808,13 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 
 		// Webhook plugin inicializálása Discord pluginnal
 		webhookPlugin := ynm.NewWebhookPlugin(bot, discordPlugin)
+		for _, p := range pm.manager.plugins {
+			if cp, ok := p.(*ynm.ChatGPTPlugin); ok {
+				webhookPlugin.SetAIChat(cp.AskWeb)
+				webhookPlugin.SetAIChatStream(cp.AskWebStream)
+				break
+			}
+		}
 		webhookPlugin.StartHTTP("2020")
 		pm.manager.Register(webhookPlugin)
 
@@ -888,9 +918,14 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	}
 
 	if cfg.Plugins.EnableUptime {
+		// Oldalak állapota: !uptime / !uptime oldalak, riasztás #Magyar #YnM.
+		// Előbb regisztráljuk, mint a bot-uptime plugint (!uptime bot).
+		sitesPlugin := ynm.NewUptimeSitesPlugin(bot, ynmAdminPlugin)
+		pm.manager.Register(sitesPlugin)
+		sitesPlugin.Start()
 		uptimePlugin := YnMCmd.NewUptimePlugin(bot, ynmAdminPlugin, ynmAdminPlugin.Db)
-		pm.manager.Register(uptimePlugin) // ✅ HELYES: manager-en keresztül regisztráljuk
-		//log.Println("✅ Uptime plugin regisztrálva")
+		pm.manager.Register(uptimePlugin)
+		log.Println("✅ Uptime plugin regisztrálva (oldalak + bot)")
 	}
 
 	if cfg.Plugins.EnableServiceManager {
@@ -920,6 +955,12 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		pm.manager.Register(helpPlugin)
 		//log.Printf("✅ Help plugin regisztrálva")
 	}
+
+	// !lang hu|ro|en – felhasználói nyelv (XP válaszok, !help fejléc).
+	// Mindig aktív, az XP/help plugin kapcsolójától függetlenül.
+	pm.manager.Register(YnMCmd.NewLangPlugin(ynmAdminPlugin))
+	// !replymode private|notice|channel – same setting as panel profile.
+	pm.manager.Register(YnMCmd.NewReplyModePlugin(ynmAdminPlugin))
 
 	if cfg.Plugins.EnableCTCP {
 		ctcpPlugin := NewCTCPPlugin(bot)
@@ -1078,7 +1119,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 				}
 				changeMsg += " ⚠️ Alkalmazáshoz: !reload szükséges"
 
-				return fmt.Errorf(changeMsg)
+				return fmt.Errorf("%s", changeMsg)
 			}
 		})
 		pm.manager.Register(controlPlugin)
@@ -1144,7 +1185,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	}
 
 	if cfg.Plugins.EnableJellyfinInfo && jellyfinClient.Configured() {
-		jellyfinInfoPlugin := media.NewJellyfinInfoPlugin(bot, jellyfinClient)
+		jellyfinInfoPlugin := media.NewJellyfinInfoPlugin(bot, jellyfinClient, ynmAdminPlugin)
 		pm.manager.Register(jellyfinInfoPlugin)
 		//og.Printf("✅ Jellyfin info plugin regisztrálva")
 	} else if cfg.Plugins.EnableJellyfinInfo {
@@ -1168,6 +1209,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			cfg.MovieRequestsChannel, cfg.MoviePlugin.PostTime,
 			cfg.MoviePlugin.PostChan, cfg.MoviePlugin.PostNick,
 		)
+		moviePlugin.SetArrAutoConfig(media.ArrAutoConfig{Enabled: cfg.Arr.Enabled, SeerrURL: cfg.Arr.SeerrURL, SeerrAPIKey: cfg.Arr.SeerrAPIKey, RadarrURL: cfg.Arr.RadarrURL, RadarrAPIKey: cfg.Arr.RadarrAPIKey, ProfileID: cfg.Arr.ProfileID})
 		pm.manager.Register(moviePlugin)
 		//log.Printf("✅ Movie plugin regisztrálva")
 	}
@@ -1199,8 +1241,14 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	// ============== DEBUG PLUGIN ===============
 	if cfg.Plugins.EnableDebug {
 		YnMDebug.Channel = cfg.DebugChannel // a configból vesszük a csatornát
-		YnMDebug.SendRawFunc = bot.SendRaw  // a bot tényleges SendRaw függvénye
-		//log.Printf("✅ Debug plugin aktív, csatorna: %s", YnMDebug.Channel)
+		if YnMDebug.Channel == "" {
+			YnMDebug.Channel = "#ynm-debug"
+		}
+		YnMDebug.SendRawFunc = bot.SendRaw // a bot tényleges SendRaw függvénye
+		// Debug/hiba naplósorok a debug csatornára, flood védelemmel
+		debugChanPlugin := ynm.NewDebugChanPlugin(bot, YnMDebug.Channel)
+		pm.manager.Register(debugChanPlugin)
+		debugChanPlugin.Start()
 	} else {
 		YnMDebug.SendRawFunc = nil
 	}
@@ -1209,8 +1257,58 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 	return nil
 }
 
+// HandleMessage dispatches one message to the plugins. For commands it
+// captures anything a plugin sends directly to the requesting nick or
+// channel (SendMessage/SendNotice/raw PRIVMSG) and folds it into the
+// returned response, so the dispatcher can deliver every line through
+// the originating bot in the user's reply mode. Delayed plugin output
+// after the dispatch is forwarded through msg.ReplyFunc for a short
+// window instead of leaking out on the main connection.
 func (pm *PluginManager) HandleMessage(msg YnMIrC.Message) string {
-	return pm.manager.HandleMessage(msg)
+	pm.dispatchMu.Lock()
+	defer pm.dispatchMu.Unlock()
+
+	if !msg.IsCommand || pm.client == nil {
+		return pm.manager.HandleMessage(msg)
+	}
+	msg.ReplyMode = YnMIrC.ReplyModeOrDefault(msg.ReplyMode)
+
+	var mu sync.Mutex
+	collecting := true
+	var captured []string
+	var handle *YnMIrC.ReplyRouteHandle
+	handler := func(target, text string, notice bool) bool {
+		mu.Lock()
+		if collecting {
+			captured = append(captured, text)
+			mu.Unlock()
+			return true
+		}
+		mu.Unlock()
+		if msg.ReplyFunc != nil && msg.ReplyFunc(text) {
+			if handle != nil {
+				handle.Extend(20 * time.Second)
+			}
+			return true
+		}
+		return false
+	}
+	handle = pm.client.RegisterReplyRoute(
+		[]string{msg.Nick, msg.Channel}, 5*time.Minute, handler)
+
+	response := pm.manager.HandleMessage(msg)
+
+	mu.Lock()
+	collecting = false
+	lines := append([]string{}, captured...)
+	mu.Unlock()
+	// Keep routing delayed lines (async plugin output) briefly.
+	handle.Extend(20 * time.Second)
+
+	if response != "" {
+		lines = append(lines, response)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (pm *PluginManager) HandleDiscordMessage(msg discord.MessageInterface) string {
@@ -1220,7 +1318,7 @@ func (pm *PluginManager) HandleDiscordMessage(msg discord.MessageInterface) stri
 		Text:    msg.GetText(),
 	}
 
-	return pm.manager.HandleMessage(ynmMsg)
+	return pm.HandleMessage(ynmMsg)
 }
 
 func (pm *PluginManager) Register(plugin Plugin) {
@@ -1242,24 +1340,51 @@ func (pm *PluginManager) HandleTick(bot *YnMIrC.Client) {
 	}
 }
 
+// Shutdown idempotens: többszöri hívásra sem fut újra, és egy plugin
+// Stop() pánikja (pl. close of closed channel) nem akadályozza meg a
+// többi plugin leállítását. A startStopperek Stop()-ja csak egyszer fut:
+// a shutdownPlugin ugyanazt a plugint nem állítja le még egyszer.
 func (pm *PluginManager) Shutdown() {
-	// Időzített pluginok leállítása
-	for _, plugin := range pm.scheduledPlugins {
-		plugin.Stop()
-		log.Printf("🛑 %s leállítva", plugin.Name())
-	}
-	// Stop all start-stopper plugins
-	for _, plugin := range pm.manager.startStoppers {
-		plugin.Stop()
-	}
-
-	// Normál pluginok cleanup
-	for _, plugin := range pm.manager.GetPlugins() {
-		pm.shutdownPlugin(plugin)
-	}
+	pm.shutdownOnce.Do(func() {
+		stopped := make(map[interface{}]bool)
+		stopOnce := func(plugin interface{}, stop func()) {
+			if stopped[plugin] {
+				return
+			}
+			stopped[plugin] = true
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("⚠️ Plugin leállítási hiba (folytatom): %T: %v", plugin, r)
+				}
+			}()
+			stop()
+		}
+		for _, plugin := range pm.scheduledPlugins {
+			p := plugin
+			stopOnce(p, func() {
+				p.Stop()
+				log.Printf("🛑 %s leállítva", p.Name())
+			})
+		}
+		for _, plugin := range pm.manager.startStoppers {
+			p := plugin
+			stopOnce(p, p.Stop)
+		}
+		for _, plugin := range pm.manager.GetPlugins() {
+			p := plugin
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("⚠️ Plugin cleanup hiba (folytatom): %T: %v", p, r)
+					}
+				}()
+				pm.shutdownPlugin(p, stopped[p])
+			}()
+		}
+	})
 }
 
-func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
+func (pm *PluginManager) shutdownPlugin(plugin interface{}, alreadyStopped bool) {
 	switch p := plugin.(type) {
 	// ============== YnM Admin Plugin ==============
 	case *owner.YnmAdminPlugin:
@@ -1309,22 +1434,32 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
 		log.Printf("🛑 Seen plugin leállítva")
 
 	case *ynm.ServiceMonitorPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Service Monitor plugin leállítva")
 
 	case *ynm.DiskMonitorPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Disk Monitor plugin leállítva")
 
 	case *ynm.KapuPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Kapu plugin leállítva")
 
 	case *ynm.NextcloudTasksPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 NCTasks plugin leállítva")
 	case *ynm.MailwatchPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Mailwatch plugin leállítva")
 
 	case *ynm.ChatGPTPlugin:
@@ -1336,7 +1471,9 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
 		log.Printf("🛑 Link plugin leállítva")
 
 	case *ynm.GitPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Git plugin leállítva")
 
 	case *ynm.HoroszkopPlugin:
@@ -1424,7 +1561,9 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
 		log.Printf("🛑 PingHost plugin leállítva")
 
 	case *ynm.SzekelyhonPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Székelyhon plugin leállítva")
 
 	// ============== YnM Command Plugins ==============
@@ -1448,7 +1587,9 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
 
 	// ============== Media Plugins ==============
 	case *media.MediaUploadPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Media upload plugin leállítva")
 
 	case *media.MediaAjanlatPlugin:
@@ -1460,7 +1601,9 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
 		log.Printf("🛑 Jellyfin info plugin leállítva")
 
 	case *media.MediaActivityPlugin:
-		p.Stop()
+		if !alreadyStopped {
+			p.Stop()
+		}
 		log.Printf("🛑 Media activity plugin leállítva")
 
 	case *media.MoviePlugin:
@@ -1492,7 +1635,7 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}) {
 	// ============== Generic Plugin with Stopper Interface ==============
 	default:
 		// Ha a plugin implementálja a Stopper interface-t
-		if stopper, ok := plugin.(interface{ Stop() }); ok {
+		if stopper, ok := plugin.(interface{ Stop() }); ok && !alreadyStopped {
 			stopper.Stop()
 			log.Printf("🛑 Ismeretlen plugin leállítva (Stop() hívással)")
 		} else if closer, ok := plugin.(interface{ Close() }); ok {

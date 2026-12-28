@@ -388,6 +388,10 @@ func (pc *PartylineConsole) handleCommand(session *ConsoleSession, cmd string) {
 			pc.writeLine(session, fmt.Sprintf("Now listening to: %s\r\n", channel))
 			
 		case "msg":
+			if !pc.isOwner(session.nick) {
+				pc.writeLine(session, "❌ Owner only command\r\n")
+				return
+			}
 			if len(parts) < 3 {
 				pc.writeLine(session, "Usage: .msg <target> <message>\r\n")
 				return
@@ -398,6 +402,10 @@ func (pc *PartylineConsole) handleCommand(session *ConsoleSession, cmd string) {
 			pc.writeLine(session, fmt.Sprintf("-> %s: %s\r\n", target, message))
 			
 		case "raw":
+			if !pc.isOwner(session.nick) {
+				pc.writeLine(session, "❌ Owner only command\r\n")
+				return
+			}
 			if len(parts) < 2 {
 				pc.writeLine(session, "Usage: .raw <IRC command>\r\n")
 				return
@@ -428,8 +436,13 @@ func (pc *PartylineConsole) handleCommand(session *ConsoleSession, cmd string) {
 }
 
 func (pc *PartylineConsole) isOwner(nick string) bool {
-	// Ellenőrzés az admin DB-ben
-	return true // TODO: implementáld az owner check-et
+	// Csak az DB-ben owner szerepkörű nick használhatja az owner parancsokat.
+	// (A console belépéshez a config jelszó is kell.)
+	if pc.Db == nil {
+		return false
+	}
+	role, err := pc.Db.GetUserGlobalRole(nick, nick+"!*@*")
+	return err == nil && strings.EqualFold(role, "owner")
 }
 
 func (pc *PartylineConsole) restartBot() {

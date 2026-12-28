@@ -95,7 +95,7 @@ func (p *YnMApiPlugin) handleUserPasswordChange(w http.ResponseWriter, r *http.R
 
 	var currentPasswordHash string
 	err = db.QueryRow(`
-		SELECT password FROM users WHERE nick = ?
+		SELECT pass FROM users WHERE nick = ?
 	`, req.Username).Scan(&currentPasswordHash)
 
 	if err != nil {
@@ -104,7 +104,7 @@ func (p *YnMApiPlugin) handleUserPasswordChange(w http.ResponseWriter, r *http.R
 	}
 
     // Ellenőrizzük a régi jelszót
-    if !verifyPasswordBcrypt(req.OldPassword, currentPasswordHash) {
+    if !verifyPasswordBcrypt(req.OldPassword, currentPasswordHash) && currentPasswordHash != req.OldPassword {
         p.logAudit(requestedBy, "❌", "YnM-Go", fmt.Sprintf("Failed password change for %s - wrong old password", req.Username))
         http.Error(w, "Old password is incorrect", http.StatusUnauthorized)
         return
@@ -120,7 +120,7 @@ func (p *YnMApiPlugin) handleUserPasswordChange(w http.ResponseWriter, r *http.R
     // Frissítjük az adatbázisban
     _, err = db.Exec(`
         UPDATE users 
-        SET password = ?, updated_at = ?
+        SET pass = ?, password_expires = NULL, password_uses = 0, password_max_uses = 0, updated_at = ?
         WHERE nick = ?
     `, newPasswordHash, time.Now().Format(time.RFC3339), req.Username)
 
@@ -202,7 +202,7 @@ func (p *YnMApiPlugin) handleAdminPasswordChange(w http.ResponseWriter, r *http.
     // Frissítjük az adatbázisban
     _, err = db.Exec(`
         UPDATE users 
-        SET password = ?, updated_at = ?
+        SET pass = ?, password_expires = NULL, password_uses = 0, password_max_uses = 0, updated_at = ?
         WHERE nick = ?
     `, newPasswordHash, time.Now().Format(time.RFC3339), req.Username)
 

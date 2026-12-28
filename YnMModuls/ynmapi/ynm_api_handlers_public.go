@@ -12,6 +12,7 @@
 package ynmapi
 
 import (
+	"strings"
 	"sort"
     "encoding/json"
     "fmt"
@@ -145,13 +146,13 @@ func (p *YnMApiPlugin) handleBotStats(w http.ResponseWriter, r *http.Request) {
         "nick":                 nick,
         "version":              version,
         "go_version":           goVersion,
-        "bot_uptime":           botUptime,
-        "bot_max_uptime":       botMaxUptime,
-        "bot_max_connect_time": botMaxConnectTime,
+        "bot_uptime":           formatDurationHuman(time.Since(p.startedAt).Truncate(time.Second)),
+        "bot_max_uptime":       formatDurationString(botMaxUptime),
+        "bot_max_connect_time": formatDurationString(botMaxConnectTime),
         "server_uptime":        serverUptime,
-        "channels":             channels,
+        "channels":             func() string { if c := p.client.GetChannels(); len(c) > 0 { return strings.Join(c, ", ") }; return channels }(),
         "server":               server,
-        "connected":            connected,
+        "connected":            map[bool]int{true: 1, false: 0}[p.client.IsConnected()],
         "last_updated":         lastUpdated,
         "owner":                owner,
 		"total_users":          totalUsers,
@@ -170,4 +171,41 @@ func (p *YnMApiPlugin) handleBotStats(w http.ResponseWriter, r *http.Request) {
     
     w.Header().Set("Content-Type", "application/json")
     json.NewEncoder(w).Encode(response)
+}
+// handleUptime: nyilvános bot uptime API az uptime.ynm.hu oldalhoz.
+// Indítási idő, futás másodpercben, nick, verzió, csatornák, felhasználók.
+func (p *YnMApiPlugin) handleUptime(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	channels := p.client.GetChannels()
+	if channels == nil {
+		channels = []string{}
+	}
+	totalUsers := 0
+	maxUptime := ""
+	if db, err := p.getDB(); err == nil && db != nil {
+		_ = db.QueryRow(`SELECT COALESCE(total_users,0), COALESCE(bot_max_uptime,'') FROM bot_stats LIMIT 1`).Scan(&totalUsers, &maxUptime)
+	}
+	uptime := time.Since(p.startedAt).Truncate(time.Second)
+	resp := map[string]interface{}{
+		"success":        true,
+		"nick":           p.client.GetNick(),
+		"version":        p.Version,
+		"go_version":     p.GoVersion,
+		"connected":      p.client.IsConnected(),
+		"started_at":     p.startedAt.Unix(),
+		"started_at_iso": p.startedAt.Format(time.RFC3339),
+		"uptime_seconds": int64(uptime.Seconds()),
+		"bot_uptime":     formatDurationHuman(uptime),
+		"bot_max_uptime": formatDurationString(maxUptime),
+		"channels":       channels,
+		"channel_count":  len(channels),
+		"total_users":    totalUsers,
+		"server_time":    time.Now().Unix(),
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(resp)
 }

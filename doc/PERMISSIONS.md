@@ -145,3 +145,27 @@ _Result: User123 can use !v only in #Teszt channel. In #OtherChannel: no bot acc
 [20:29:27] (Mod): !ynm add vip #YnM Vip
 [20:29:27] (YnM-Beta): 📍 Lokális VIP jog hozzáadása folyamatban 1 felhasználóhoz (#ynm)...
 [20:29:27] (YnM-Beta): ❌ Nem adhatod vissza a VIP jogot: Vip (hozzáadta: Admin, utoljára módosította: Admin)
+
+## Scoped multi-bot permissions (2026-12-28)
+
+On slave (child) bots the effective role is the maximum of three levels:
+
+1. **Global** (`users.role`) — every server, every channel.
+2. **Server-global** scoped role (no channel) — only that one
+   bot/network, all its channels.
+3. **Channel** scoped role — only that server and that channel. A MOD
+   right in Undernet `#Magyar` does not apply on Dalnet, and YnM-IRC
+   rights never leak into a same-named channel on another network.
+
+Scoped VIP/MOD/ADMIN/OWNER rights are granted in the panel
+(🤖 Multi-bot) per YnM username or hostmask (`multibot_roles` table).
+`!o`/`!h` require MOD+, `!v` requires VIP+. On another network a user
+identifies with private `login <user> <password>` to the child bot
+(session bound to bot/network + host, optional `remember_host`); a nick
+alone never identifies anyone.
+
+**Denial once:** a command without the required role gets exactly one
+denial reply; afterwards the bot ignores all commands from that host
+(`*!*@host` stored in `denial_notices`, scoped per bot, no nick stored).
+Granting a role or a successful private login clears the entry
+immediately; entries expire after 24 hours.

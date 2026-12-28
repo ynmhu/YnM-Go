@@ -22,6 +22,118 @@ Egy erőteljes, moduláris IRC bot Go-ban, plugin rendszerrel. Önhosztolt körn
 
 ---
 
+## 🆕 Újdonságok (2026-12-27 – 2026-12-28)
+
+Két napos nagy fejlesztési kör, minden élesben fut az YnM hálózaton:
+
+### 🤖 Multi-bot / slave hálózat — teljesen a botba építve
+
+Egy fő YnM-Go bot kezel **child (slave) botokat más IRC hálózatokon**
+(Undernet, Dalnet, Libera, … akár 10–20 hálózat). A child csak csatlakozik
+és Unix socketon (`0600`) továbbít; a jogot, plugin-kapcsolókat és
+parancsokat a fő bot ellenőrzi/feldolgozza, a válasz a childon megy vissza
+a saját hálózatán — a fő bot sosem szól közvetlenül a slave hálózat
+felhasználóihoz. Teljes leírás: [MULTIBOT.md](../MULTIBOT.md), példa config:
+`YnMConfig/slaves.example.yaml`.
+
+- **Scoped jogosultság** — effektív jog = max(global, server-global,
+  channel). Undernet `#Magyar` MOD jog Dalneten semmit nem ér, YnM IRC jog
+  nem szivárog át azonos nevű szobába másik hálózaton. Scoped
+  VIP/MOD/ADMIN/OWNER jog panelben adható (🤖 Multi-bot) YnM userre vagy
+  hostmaskra. `!o`/`!h` MOD+, `!v` VIP+.
+- **Bejelentkezés másik hálózaton** — privátban `login <user> <jelszó>` a
+  child botnak; session csak arra a bot/hálózat + hostra szól,
+  `remember_host: true` esetén a host a fiókhoz kötődik. Nick önmagában
+  sosem azonosít. Csatornában login tiltva, jelszó nem logolódik, rate
+  limit 5 hiba / 10 perc. `!whoami`, `logout`.
+- **Master-offline away + silence** — fő bot leállásakor a slave online
+  marad változatlan nickkel, AWAY üzenete
+  `YnM-Go is OFFLINE - Can't get any commands`, és **semmilyen parancsot
+  nem dolgoz fel**, amíg a master vissza nem tér (socket-szakadás
+  érzékelés, nulla polling terhelés; visszatéréskor AWAY magától törlődik).
+- **Botonkénti / csatornánkénti kapcsolók** — plugin és parancs slave
+  botonként és csatornánként kapcsolható (csatorna kapcsoló erősebb a bot
+  szintűnél, parancs kapcsoló a pluginnál). SASL, NickServ, server
+  password, Undernet X, TLS, nyelv botonként állítható.
+- Multi-bot panel API csak loopback (`127.0.0.1:4467`); titok sosem jön
+  vissza panelre, csak `has_*_password` jelzés.
+
+### 💬 Reply mode, denial-once, history védelem
+
+- **Reply mode** — minden felhasználó választja, hogyan válaszoljon a bot:
+  `!replymode private|notice|channel` (alias `!reply`, `!valaszmod`),
+  panelben is: **Profil → Bot Reply Mode**. Alapértelmezés privát üzenet.
+  Érzékeny parancsok (login, jelszócsere) mindig privátban válaszolnak;
+  sima csevegés/XP/üdvözlés csatornában marad. Slave hálózaton a child bot
+  kézbesíti a választ a választott módban.
+- **Denial once** — jog nélküli felhasználó **egyszer** kap „ehhez VIP/MOD
+  jog kell” választ, utána a bot semmilyen parancsára nem válaszol. Csak a
+  **hoszt** (`*!*@host`) kerül adatbázisba (`denial_notices`, bot/hálózat
+  scope-pal), név nem, nickváltással nem kerülhető meg. Jogadás vagy
+  sikeres privát `login` azonnal törli a listából és a bot újra válaszol;
+  24 óra után magától lejár. Fő boton és slave-eken is működik.
+- **History-replay védelem** — belépéskor a szerver által visszaküldött
+  régi üzeneteket (CHATHISTORY batch / régi `server-time`) a bot minden
+  plugin előtt eldobja, így régi `!kapu nyit` sosem fut le újra restart
+  után. Tag nélküli szerveren belépés után 10 mp védőablak van.
+
+### 🖥️ Panel, nyelv, pluginok
+
+- **Plugin ki/be kapcsoló panelben** (🔌 Pluginok, admin/owner): 68
+  kapcsoló, configba mentődik, bot újraindítás után lép érvénybe. Védett
+  pluginok (API, control, help) webről nem kapcsolhatók ki.
+- **Panel ↔ bot nyelvszinkron** — panelen HU/RO/EN választás azonnal
+  átállítja a bot közös alapnyelvét API-n, újraindítás nélkül; egyéni
+  `!lang hu|ro|en` felülírja. Alapértelmezés angol.
+- **Jog alapján `!help`** — pluginokból generálva, csak a saját szint
+  parancsai, privátban érkezik, `!help <parancs>` részletekkel;
+  83 parancs + 15 alias.
+- **Jogosultság audit** — `!kell`/`!info`/`!jf` VIP minimum; veszélyes
+  parancsok (`!restart`, `!die`, `!ssh`, `!service`) owner/admin szinten,
+  slave-ről érkezve is kikényszerítve.
+
+### 🎬 Filmkérés és média automatizálás
+
+- **`!kell <cím> <év>`** — magyar cím keresés Seerr/TMDB + Radarr
+  pontozással; egyetlen egyértelmű találat automatikusan kérés + letöltés
+  (csak magyar szinkron/felirat, max 1080p, max 3 GB, felnőtt tartalom
+  soha), több találatnál top 3 lista. Letöltés a megfelelő kategóriamappába
+  (`f` új film, `r` régi, `m` magyar, `n` animáció) a legtöbb szabad
+  hellyel rendelkező lemezre.
+- **Automatikus teljesítés** — függő kérések percenként ellenőrizve; film
+  megjelenésekor a kérés magától teljesül, kérő egyszer értesítést kap az
+  eredeti csatornában. PIN csak függőben látszik; `!ok <PIN>` kézi
+  teljesítés.
+- **Transmission watcher** — új/befejezett letöltés bejelentése
+  (`!transmission`), felnőtt címek szűrve.
+- **Lemez telítettség őr** — ≥95% esetén esti figyelmeztetés, ≥98% esetén
+  azonnali riasztás és tele lemezre töltés szüneteltetése, törlés nélkül.
+- **Copyright watch** — AcoustID ujjlenyomat + ID3 + fájlnév ellenőrzés új
+  zenéknél, csak jelzés, nem töröl (`!jogvedelem`).
+
+### 📈 Monitorozás, API, egyéb
+
+- **Uptime Kuma integráció** — bot 30 mp-enként lekérdezi a státuszoldalt,
+  2 egymás utáni offline heartbeat után indokkal riaszt `#YnM`-be,
+  helyreállást is jelez; `!uptime` minden monitort mutat.
+- **Publikus bot-uptime API** — bot regisztráció (`POST /api/register`,
+  kulcs egyszer látszik, hash tárolással) és heartbeat; nyilvános oldalon
+  nick, szerver, online/offline, bot típus/verzió, élő uptime számláló —
+  szobanév és belső adat nélkül.
+- **REST API** — státusz/uptime/statisztika, auth, csatornák/felhasználók/
+  dashboard, plugin kapcsolók, nyelv, multi-bot kezelés; admin végpontok
+  tokennel, rate limit és security headerek.
+- **XP / statisztika** — `!xp`, `!rank`, `!topxp`, `!stats`, `!ranks`,
+  level-up bejelentések, web statisztika grafikonokkal és
+  „ki kivel beszél” social graph.
+- **Join/restart bejelentések** — részletes restart indok csak admin
+  csatornában; többi szoba és Discord csak `Online <idő>`. Dekoráció
+  `∿∿🤖∿∿` csak üzenet elején, YAML-ban csatornánként választható.
+- **Biztonsági takarítás** — repóban nincs titok: valós config, adatbázis,
+  log és slave bináris git-ignored; example configokban csak `CHANGE_ME`
+  placeholder; monitor/webhook titok env-ből vagy `data/.ynm_bot/` alatti
+  ignored fájlból olvasódik.
+
 ## 📦 Docker Futtatás
 
 ### Rendszerkövetelmények

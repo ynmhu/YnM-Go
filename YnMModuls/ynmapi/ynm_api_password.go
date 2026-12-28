@@ -222,9 +222,6 @@ func (p *YnMApiPlugin) validatePasswordFromDB(username, password string) bool {
             continue
         }
         
-		fmt.Printf("[YnMApI] DEBUG: Comparing password '%s' with hash '%s' (length: %d)\n", 
-			password, dbPassword[:20], len(dbPassword))
-
 		if p.checkPasswordHash(password, dbPassword) {
 			fmt.Printf("[YnMApI] DEBUG: Hash match SUCCESS!\n")
 			found = true

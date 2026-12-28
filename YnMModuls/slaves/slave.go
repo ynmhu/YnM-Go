@@ -16,143 +16,151 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"git.ynm.hu/markus/YnM-Go/YnMCmd"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
-	"strings"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	"git.ynm.hu/markus/YnM-Go/YnMCmd"
 )
 
 // Start - Slave bot indítása
 func (sb *SlaveBot) Start() error {
-    // ✅ Csatorna nevek normalizálása RÖGTÖN az elején
-    sb.normalizeChannels()
-    
-    log.Printf("[%s] 📋 Normalized channels: %v", sb.config.Name, sb.config.Channels)
-    log.Printf("[%s] 📋 Normalized topic channel: %s", sb.config.Name, sb.config.TopicChannel)
-    
-    ircConfig := &YnMConfig.Config{
-        Server:                sb.config.Server,
-        Port:                  fmt.Sprintf("%d", sb.config.Port),
-        UseTLS:                sb.config.SSL,
-        NickName:              sb.config.Nickname,
-        UserName:              sb.config.Username,
-        RealName:              sb.config.Realname,
-        Channels:              sb.config.Channels,      // ← már normalizált
-        ReconnectOnDisconnect: 5,
-        UseSASL:               false,
-        Version:               "YnM-Go Slave Bot 1.0",
-        ConsoleChannel:        sb.config.TopicChannel,  // ← már normalizált
-        TopicUpdateInterval:   sb.config.TopicUpdateInterval,
-    }
+	// ✅ Csatorna nevek normalizálása RÖGTÖN az elején
+	sb.normalizeChannels()
 
-    sb.ircClient = YnMIrC.NewClient(ircConfig)
-    sb.ircClient.SetChannelModeHandler(&YnMIrC.EmptyChannelModeHandler{})
-    sb.setupIRCHandlers()
-    
-// ✅ Topic updater inicializálás ADMINPLUGIN NÉLKÜL
-    if sb.config.TopicChannel != "" {
-        log.Printf("[%s] 📋 Initializing topic updater for %s (interval: %s)", 
-            sb.config.Name, sb.config.TopicChannel, sb.config.TopicUpdateInterval)
-        
-        // ✅ NIL adminPlugin átadása - slave botnak nincs rá szüksége
-        sb.topicUpdater = YnMCmd.NewTopicUpdaterPlugin(sb.ircClient, ircConfig, nil)
-        
-        sb.topicUpdater.StartAutoInit(15 * time.Second)
-        go sb.topicTickerLoop()
-    }
+	log.Printf("[%s] 📋 Normalized channels: %v", sb.config.Name, sb.config.Channels)
+	log.Printf("[%s] 📋 Normalized topic channel: %s", sb.config.Name, sb.config.TopicChannel)
 
-    log.Printf("[%s] 🔌 Connecting to IRC server %s:%d...", sb.config.Name, sb.config.Server, sb.config.Port)
+	ircConfig := &YnMConfig.Config{
+		Server:                sb.config.Server,
+		Port:                  fmt.Sprintf("%d", sb.config.Port),
+		UseTLS:                sb.config.SSL || sb.config.TLS,
+		NickName:              sb.config.Nickname,
+		UserName:              sb.config.Username,
+		RealName:              sb.config.Realname,
+		Channels:              sb.config.ChannelNames(),
+		ReconnectOnDisconnect: 5,
+		ServerPassword:        sb.config.ServerPassword,
+		UseSASL:               sb.config.SASLUser != "" && sb.config.SASLPass != "",
+		SASLUser:              sb.config.SASLUser,
+		SASLPass:              sb.config.SASLPass,
+		NickServLogin:         sb.config.NickServPass != "",
+		NickservBotnick:       sb.config.NickServBot,
+		NickservNick:          sb.config.NickServNick,
+		NickservPass:          sb.config.NickServPass,
+		Undernet: YnMConfig.UndernetConfig{
+			Enabled:  sb.config.UndernetUser != "" || sb.config.UndernetModes != "",
+			Username: sb.config.UndernetUser, Password: sb.config.UndernetPass, Modes: sb.config.UndernetModes,
+		},
+		AutoJoinWithoutLogin: true,
+		Version:              "YnM-Go Multi-Bot 2.0",
+		ConsoleChannel:       sb.config.TopicChannel, // ← már normalizált
+		TopicUpdateInterval:  sb.config.TopicUpdateInterval,
+	}
 
-    go func() {
-        if err := sb.ircClient.Connect(); err != nil {
-            log.Printf("[%s] ❌ IRC connection error: %v", sb.config.Name, err)
-        } else {
-            log.Printf("[%s] ✅ IRC connection successful", sb.config.Name)
-        }
-    }()
+	sb.ircClient = YnMIrC.NewClient(ircConfig)
+	sb.ircClient.SetChannelModeHandler(&YnMIrC.EmptyChannelModeHandler{})
+	sb.setupIRCHandlers()
 
-    go sb.connectToMaster()
+	// ✅ Topic updater inicializálás ADMINPLUGIN NÉLKÜL
+	if sb.config.TopicChannel != "" {
+		log.Printf("[%s] 📋 Initializing topic updater for %s (interval: %s)",
+			sb.config.Name, sb.config.TopicChannel, sb.config.TopicUpdateInterval)
 
-    go func() {
-        time.Sleep(30 * time.Second)
-        if sb.masterConn == nil {
-            sb.standalone = true
-            log.Printf("[%s] 🔶 STANDALONE MODE ACTIVATED (master not available)", sb.config.Name)
-        }
-    }()
+		// ✅ NIL adminPlugin átadása - slave botnak nincs rá szüksége
+		sb.topicUpdater = YnMCmd.NewTopicUpdaterPlugin(sb.ircClient, ircConfig, nil)
 
-    log.Printf("[%s] ✅ Slave bot started", sb.config.Name)
-    return nil
+		sb.topicUpdater.StartAutoInit(15 * time.Second)
+		go sb.topicTickerLoop()
+	}
+
+	log.Printf("[%s] 🔌 Connecting to IRC server %s:%d...", sb.config.Name, sb.config.Server, sb.config.Port)
+
+	go func() {
+		if err := sb.ircClient.Connect(); err != nil {
+			log.Printf("[%s] ❌ IRC connection error: %v", sb.config.Name, err)
+		} else {
+			log.Printf("[%s] ✅ IRC connection successful", sb.config.Name)
+		}
+	}()
+
+	go sb.connectToMaster()
+
+	// Induláskor master még nem elérhető: silence + AWAY, amíg a
+	// connectToMaster nem kapcsolódik (akkor setMasterOnline(true)
+	// törli az AWAY-t és feloldja a silence-t).
+	sb.setMasterOnline(false)
+
+	log.Printf("[%s] ✅ Slave bot started", sb.config.Name)
+	return nil
 }
 
 func (sb *SlaveBot) topicTickerLoop() {
-    if sb.topicUpdater == nil {
-        return
-    }
-    
-    log.Printf("[%s] 📋 Topic ticker loop started", sb.config.Name)
-    
-    ticker := time.NewTicker(10 * time.Second) // 10 másodpercenként ellenőriz
-    defer ticker.Stop()
-    
-    for sb.running {
-        select {
-        case <-ticker.C:
-            if sb.topicUpdater != nil {
-                // ✅ OnTick() meghívása - ez hiányzott!
-                sb.topicUpdater.OnTick()
-            }
-        }
-    }
-    
-    log.Printf("[%s] 📋 Topic ticker loop stopped", sb.config.Name)
+	if sb.topicUpdater == nil {
+		return
+	}
+
+	log.Printf("[%s] 📋 Topic ticker loop started", sb.config.Name)
+
+	ticker := time.NewTicker(10 * time.Second) // 10 másodpercenként ellenőriz
+	defer ticker.Stop()
+
+	for sb.running {
+		select {
+		case <-ticker.C:
+			if sb.topicUpdater != nil && sb.masterIsOnline() {
+				// ✅ OnTick() meghívása - ez hiányzott!
+				sb.topicUpdater.OnTick()
+			}
+		}
+	}
+
+	log.Printf("[%s] 📋 Topic ticker loop stopped", sb.config.Name)
 }
 
 func (sb *SlaveBot) normalizeChannels() {
-    // Channels normalizálása
-    for i, ch := range sb.config.Channels {
-        sb.config.Channels[i] = strings.ToLower(ch)
-    }
-    
-    // TopicChannel normalizálása
-    if sb.config.TopicChannel != "" {
-        sb.config.TopicChannel = strings.ToLower(sb.config.TopicChannel)
-    }
-}
+	// Channels normalizálása
+	for i := range sb.config.Channels {
+		sb.config.Channels[i].Name = strings.ToLower(sb.config.Channels[i].Name)
+	}
 
+	// TopicChannel normalizálása
+	if sb.config.TopicChannel != "" {
+		sb.config.TopicChannel = strings.ToLower(sb.config.TopicChannel)
+	}
+}
 
 // Stop - Slave bot leállítása
 func (sb *SlaveBot) Stop() {
-    log.Printf("[%s] 🛑 Stopping slave bot...", sb.config.Name)
-    sb.running = false
+	log.Printf("[%s] 🛑 Stopping slave bot...", sb.config.Name)
+	sb.running = false
 
-    time.Sleep(1 * time.Second)
+	time.Sleep(1 * time.Second)
 
-    // Topic updater leállítása (ha fut)
-    if sb.topicUpdater != nil {
-        sb.topicUpdater = nil
-        log.Printf("[%s] 📋 Topic updater stopped", sb.config.Name)
-    }
+	// Topic updater leállítása (ha fut)
+	if sb.topicUpdater != nil {
+		sb.topicUpdater = nil
+		log.Printf("[%s] 📋 Topic updater stopped", sb.config.Name)
+	}
 
-    sb.handlerMutex.Lock()
-    if sb.masterConn != nil {
-        sb.masterConn.Close()
-        sb.masterConn = nil
-    }
-    sb.handlerRunning = false
-    sb.handlerMutex.Unlock()
+	sb.handlerMutex.Lock()
+	if sb.masterConn != nil {
+		sb.masterConn.Close()
+		sb.masterConn = nil
+	}
+	sb.handlerRunning = false
+	sb.handlerMutex.Unlock()
 
-    if sb.ircClient != nil {
-        sb.ircClient.Disconnect()
-    }
+	if sb.ircClient != nil {
+		sb.ircClient.Disconnect(true)
+	}
 
-    log.Printf("[%s] ✅ Slave bot stopped", sb.config.Name)
+	log.Printf("[%s] ✅ Slave bot stopped", sb.config.Name)
 }
 
 func main() {
@@ -201,7 +209,7 @@ func main() {
 	log.Printf("   Name: %s", config.Name)
 	log.Printf("   Server: %s:%d", config.Server, config.Port)
 	log.Printf("   Socket: %s", fullSocketPath)
-	log.Printf("   Channels: %v", config.Channels)
+	log.Printf("   Channels: %v", config.ChannelNames())
 
 	syscall.Setsid()
 

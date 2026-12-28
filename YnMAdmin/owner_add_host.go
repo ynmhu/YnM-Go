@@ -15,13 +15,34 @@ import (
 	"fmt"
 	"strings"
 
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+
 	_ "github.com/mattn/go-sqlite3"
 
 )
 
-func (p *YnmAdminPlugin) HandleAddHost(nick string, args []string, isPrivate bool) {
-	fmt.Printf("[DEBUG HandleAddHost] nick=%s, args=%v, isPrivate=%v\n", nick, args, isPrivate)
+// issuerOwnsNick: a kibocsátó hostja már a nickhez tartozik, vagy
+// bejelentkezett sessionnel a nickként van bent. Enélkül bárki, aki
+// felveszi egy regisztrált user nickjét, hostot adhatna hozzá magának.
+func (p *YnmAdminPlugin) issuerOwnsNick(nick, issuerHostmask string) bool {
+	simplified := YnMModule.SimplifyHostmask(issuerHostmask)
+	if info, err := p.Db.GetUserInfoByHost(simplified); err == nil && info != nil &&
+		strings.EqualFold(info.Nick, nick) {
+		return true
+	}
+	if !p.hasActiveSession(issuerHostmask) {
+		return false
+	}
+	effectiveUser, _ := p.GetEffectiveUser(issuerHostmask)
+	return strings.EqualFold(effectiveUser, nick)
+}
 
+func (p *YnmAdminPlugin) hasActiveSession(hostmask string) bool {
+	_, exists := p.GetSessionByHost(YnMModule.SimplifyHostmask(hostmask))
+	return exists
+}
+
+func (p *YnmAdminPlugin) HandleAddHost(nick string, issuerHostmask string, args []string, isPrivate bool) {
 	if !isPrivate {
 		p.Bot.SendMessage(nick, "Host hozzáadása csak privát üzenetben lehetséges. Írj PRIVÁT üzenetben: addhost <host>")
 		return
@@ -29,6 +50,12 @@ func (p *YnmAdminPlugin) HandleAddHost(nick string, args []string, isPrivate boo
 
 	if len(args) == 0 {
 		p.Bot.SendMessage(nick, "Használat: addhost <host>")
+		return
+	}
+
+	// Csak a nick tulajdonosa adhat hozzá hostot (saját host vagy login session)
+	if !p.issuerOwnsNick(nick, issuerHostmask) {
+		p.Bot.SendMessage(nick, "⛔ Hostot csak a saját nickedhez adhatsz hozzá, bejelentkezve (login) vagy már regisztrált hostról.")
 		return
 	}
 
@@ -115,7 +142,7 @@ func (p *YnmAdminPlugin) HandleAddHost(nick string, args []string, isPrivate boo
 }
 
 
-func (p *YnmAdminPlugin) HandleDelHost(issuerHostmask, channel, args string) string {
+func (p *YnmAdminPlugin) HandleDelHost(issuerNick, issuerHostmask, args string) string {
 	if args == "" {
 		// Használjuk az issuerHostmask-ot közvetlenül
 		effectiveHost := issuerHostmask
@@ -196,8 +223,13 @@ func (p *YnmAdminPlugin) HandleDelHost(issuerHostmask, channel, args string) str
 		return fmt.Sprintf("❌ Ez a hostmask nem található egyetlen felhasználónál sem: %s", args)
 	}
 	
-	fmt.Printf("[DEBUG HandleDelHost] Found owner: %s for host: %s\n", userNick, normalizedHost)
-	
+	// Csak a host tulajdonosa (saját host/session) vagy admin+ törölhet
+	if !strings.EqualFold(userNick, issuerNick) || !p.issuerOwnsNick(userNick, issuerHostmask) {
+		if ok, _ := p.checkMinimumRole(issuerHostmask, "admin"); !ok {
+			return "⛔ Csak a saját hostmaskodat törölheted (bejelentkezve vagy regisztrált hostról), másét csak Admin+."
+		}
+	}
+
 	// Töröljük a hostot
 	err = p.Db.DelUserHost(userNick, normalizedHost)
 	

@@ -25,11 +25,14 @@ import (
 //	"os"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
 )
 
 // Átnevezett és egységesített konfiguráció
 type TorrentRSS struct {
 	bot           *YnMIrC.Client
+	adminPlugin   *owner.YnmAdminPlugin
 	lastRequest   map[string]time.Time
 	mu            sync.Mutex
 	config        YnMConfig.TorrentConfig  
@@ -53,9 +56,10 @@ type RSS struct {
 	} `xml:"channel"`
 }
 
-func NewTorrentRSS(bot *YnMIrC.Client, cfg YnMConfig.TorrentConfig) *TorrentRSS {
+func NewTorrentRSS(bot *YnMIrC.Client, cfg YnMConfig.TorrentConfig, adminPlugin *owner.YnmAdminPlugin) *TorrentRSS {
 	h := &TorrentRSS{
 		bot:         bot,
+		adminPlugin: adminPlugin,
 		lastRequest: make(map[string]time.Time),
 		lastItems:   make([]string, 0),
 		stopChan:    make(chan bool),
@@ -314,6 +318,14 @@ func cleanXML(xmlData string) string {
 func (h *TorrentRSS) HandleMessage(msg YnMIrC.Message) string {
 	// Konfigurációs parancsok
 	if strings.HasPrefix(msg.Text, "!torrentconfig") || strings.HasPrefix(msg.Text, "!tconfig") {
+		// Config módosítás/lekérdezés csak admin+ (level 3)
+		if h.adminPlugin == nil {
+			return ""
+		}
+		nick, hostmask := YnMModule.GetEffectiveNickAndHost(h.adminPlugin, msg.Sender)
+		if !YnMModule.HasMinAdminLevelWithDB(h.adminPlugin.Db, nick, hostmask, msg.Channel, 3) {
+			return "⛔ A !tconfig parancshoz Admin jogosultság kell."
+		}
 		return h.handleConfigCommand(msg)
 	}
 	

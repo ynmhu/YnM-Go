@@ -70,3 +70,58 @@ func (a *AdminDB) GetActiveBans(channel string) ([]ChannelBan, error) {
 	}
 	return bans, nil
 }
+
+// GetAllActiveBans visszaadja az összes csatorna aktív banjait,
+// csatorna, majd létrehozás ideje szerint rendezve (panel Channels Bans oldal).
+func (a *AdminDB) GetAllActiveBans() ([]ChannelBan, error) {
+	rows, err := a.db.Query(`
+		SELECT id, channel, mask, set_by, reason, created_at, expires_at, active
+		FROM channel_bans
+		WHERE active = 1
+			AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+		ORDER BY channel COLLATE NOCASE ASC, created_at DESC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	bans := []ChannelBan{}
+	for rows.Next() {
+		var cb ChannelBan
+		var reason sql.NullString
+		var createdAt, expiresAt sql.NullString
+
+		if err := rows.Scan(&cb.ID, &cb.Channel, &cb.Mask, &cb.SetBy, &reason, &createdAt, &expiresAt, &cb.Active); err != nil {
+			return nil, err
+		}
+
+		if reason.Valid {
+			cb.Reason = &reason.String
+		}
+		cb.CreatedAt = parseBanTime(createdAt.String)
+		if expiresAt.Valid && expiresAt.String != "" {
+			t := parseBanTime(expiresAt.String)
+			cb.ExpiresAt = &t
+		}
+
+		bans = append(bans, cb)
+	}
+	return bans, rows.Err()
+}
+
+// parseBanTime a channel_bans DATETIME mezőit alakítja time.Time-má
+// (SQLite CURRENT_TIMESTAMP és RFC3339 formátumot is elfogad).
+func parseBanTime(s string) time.Time {
+	for _, layout := range []string{
+		"2006-01-02 15:04:05",
+		time.RFC3339,
+		"2006-01-02T15:04:05Z",
+		"2006-01-02 15:04:05.999999999-07:00",
+	} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}

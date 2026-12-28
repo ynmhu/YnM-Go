@@ -24,9 +24,9 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v2"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
+	"gopkg.in/yaml.v2"
 )
 
 type MediaConfig struct {
@@ -38,6 +38,89 @@ type WebhookPlugin struct {
 	discordPlugin *discord.DiscordPlugin
 	config        MediaConfig
 	defaultChan   string
+	aiChat        func(message string, history []map[string]string, songContext string) (string, error)
+	aiChatStream  func(message string, history []map[string]string, songContext string, onChunk func(string) error) error
+}
+
+func (p *WebhookPlugin) SetAIChat(f func(message string, history []map[string]string, songContext string) (string, error)) {
+	p.aiChat = f
+}
+
+func (p *WebhookPlugin) SetAIChatStream(f func(message string, history []map[string]string, songContext string, onChunk func(string) error) error) {
+	p.aiChatStream = f
+}
+
+func (p *WebhookPlugin) handleAIChat(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		json.NewEncoder(w).Encode(map[string]string{"error": "POST kell"})
+		return
+	}
+	if p.aiChat == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]string{"error": "AI nem elerheto"})
+		return
+	}
+	var req struct {
+		Message string              `json:"message"`
+		History []map[string]string `json:"history"`
+		Stream  bool                `json:"stream"`
+		Context string              `json:"context"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Ures uzenet"})
+		return
+	}
+	if len([]rune(req.Message)) > 1000 {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Tul hosszu uzenet (max 1000 karakter)"})
+		return
+	}
+	if len(req.History) > 10 {
+		req.History = req.History[len(req.History)-10:]
+	}
+	if req.Stream && p.aiChatStream != nil {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]string{"error": "streaming nem tamogatott"})
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		sendEvent := func(v map[string]string) error {
+			b, _ := json.Marshal(v)
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+				return err
+			}
+			flusher.Flush()
+			return nil
+		}
+		err := p.aiChatStream(strings.TrimSpace(req.Message), req.History, req.Context, func(chunk string) error {
+			return sendEvent(map[string]string{"delta": chunk})
+		})
+		if err != nil {
+			log.Printf("[AIChat] stream hiba: %v", err)
+			_ = sendEvent(map[string]string{"error": "Az AI most nem valaszol, probald ujra kesobb."})
+			return
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		flusher.Flush()
+		return
+	}
+	answer, err := p.aiChat(strings.TrimSpace(req.Message), req.History, req.Context)
+	if err != nil {
+		log.Printf("[AIChat] hiba: %v", err)
+		w.WriteHeader(http.StatusBadGateway)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Az AI most nem valaszol, probald ujra kesobb."})
+		return
+	}
+	json.NewEncoder(w).Encode(map[string]string{"answer": answer})
 }
 
 func NewWebhookPlugin(bot *YnMIrC.Client, discordPlugin *discord.DiscordPlugin) *WebhookPlugin {
@@ -69,6 +152,7 @@ func loadMediaConfig(path string) MediaConfig {
 
 func (p *WebhookPlugin) StartHTTP(port string) {
 	http.HandleFunc("/webhook", p.handleWebhook)
+	http.HandleFunc("/ai-chat", p.handleAIChat)
 	log.Printf("[WebhookPlugin] Webhook szerver elindult a :%s porton", port)
 	go func() {
 		if err := http.ListenAndServe(":"+port, nil); err != nil {
@@ -78,27 +162,32 @@ func (p *WebhookPlugin) StartHTTP(port string) {
 }
 
 func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
-    // 🔐 VERIFY TOKEN ELLENŐRZÉS - EZT ADD HOZZÁ!
-    if r.Method == http.MethodGet {
-        mode := r.URL.Query().Get("hub.mode")
-        token := r.URL.Query().Get("hub.verify_token")
-        challenge := r.URL.Query().Get("hub.challenge")
-        
-        expectedToken := "YnM-BoT"  // Ez egyezzen meg a Meta mezőben lévővel!
-        
-        if mode == "subscribe" && token == expectedToken {
-            log.Printf("[WebhookPlugin] ✅ Webhook verified successfully!")
-            w.WriteHeader(http.StatusOK)
-            w.Write([]byte(challenge))
-            return
-        }
-        log.Printf("[WebhookPlugin] ❌ Verification failed!")
-        w.WriteHeader(http.StatusForbidden)
-        return
-    }
-    
-    // --- INNEN MINDEN MÁS UGYANAZ, CSAK A POST KÉRÉSEKHEZ ---
-    defer r.Body.Close()
+	// 🔐 VERIFY TOKEN ELLENŐRZÉS - EZT ADD HOZZÁ!
+	if r.Method == http.MethodGet {
+		mode := r.URL.Query().Get("hub.mode")
+		token := r.URL.Query().Get("hub.verify_token")
+		challenge := r.URL.Query().Get("hub.challenge")
+
+		expectedToken := os.Getenv("YNM_WEBHOOK_VERIFY_TOKEN")
+		if expectedToken == "" {
+			if data, err := os.ReadFile("data/.ynm_bot/webhook_verify_token.txt"); err == nil {
+				expectedToken = strings.TrimSpace(string(data))
+			}
+		}
+
+		if expectedToken != "" && mode == "subscribe" && token == expectedToken {
+			log.Printf("[WebhookPlugin] ✅ Webhook verified successfully!")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(challenge))
+			return
+		}
+		log.Printf("[WebhookPlugin] ❌ Verification failed!")
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	// --- INNEN MINDEN MÁS UGYANAZ, CSAK A POST KÉRÉSEKHEZ ---
+	defer r.Body.Close()
 
 	// 1. Teljes body kiolvasása naplózáshoz
 	bodyBytes, err := io.ReadAll(r.Body)
@@ -107,12 +196,12 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Hiba a body olvasásánál", http.StatusBadRequest)
 		return
 	}
-	
+
 	bodyString := string(bodyBytes)
-	
+
 	// 2. Body visszaállítása a JSON dekódoláshoz
 	r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-	
+
 	// 3. JSON dekódolás
 	var data map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
@@ -127,7 +216,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// =================================================================
 	if object, ok := data["object"].(string); ok && object == "whatsapp_business_account" {
 		log.Printf("[WebhookPlugin] 📱 WhatsApp üzenet érkezett a Meta-tól")
-		
+
 		// Bejárjuk az entry-ket
 		if entries, ok := data["entry"].([]interface{}); ok {
 			for _, entry := range entries {
@@ -136,13 +225,13 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 						for _, change := range changes {
 							if changeMap, ok := change.(map[string]interface{}); ok {
 								if value, ok := changeMap["value"].(map[string]interface{}); ok {
-									
+
 									// ⭐ ITT A LÉNYEG: contacts és messages kezelése
-									
+
 									// 1. Feladó nevének kiolvasása a contacts tömbből
 									senderName := "Ismeretlen"
 									senderNumber := "Ismeretlen szám"
-									
+
 									if contacts, ok := value["contacts"].([]interface{}); ok && len(contacts) > 0 {
 										if contact, ok := contacts[0].(map[string]interface{}); ok {
 											if profile, ok := contact["profile"].(map[string]interface{}); ok {
@@ -155,13 +244,13 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 											}
 										}
 									}
-									
+
 									// 2. Üzenetek kiolvasása a messages tömbből
 									if messages, ok := value["messages"].([]interface{}); ok && len(messages) > 0 {
 										for _, msg := range messages {
 											if msgMap, ok := msg.(map[string]interface{}); ok {
 												messageText := ""
-												
+
 												// Üzenet típusának ellenőrzése
 												if msgType, ok := msgMap["type"].(string); ok {
 													switch msgType {
@@ -191,15 +280,15 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 														messageText = fmt.Sprintf("[%s típusú üzenet]", msgType)
 													}
 												}
-												
+
 												// Timestamp kiolvasása (opcionális)
 												timestamp := ""
 												if ts, ok := msgMap["timestamp"].(string); ok {
 													timestamp = ts
 												}
-												
+
 												if messageText != "" {
-													  ircMessage := fmt.Sprintf("[WhatsApp] 📱 %s (%s) [%s]: %s", senderName, senderNumber, timestamp, messageText)
+													ircMessage := fmt.Sprintf("[WhatsApp] 📱 %s (%s) [%s]: %s", senderName, senderNumber, timestamp, messageText)
 													// Itt használjuk a meglévő sendToAll funkciót
 													channels := p.config.YnMMedia["Notify"]
 													if len(channels) == 0 {
@@ -230,14 +319,14 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		} else {
 			log.Printf("[WebhookPlugin] ⚠️ WhatsApp webhook, de nem található 'entry' mező")
 		}
-		
+
 		// Sikeres válasz a Meta felé
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("WhatsApp webhook feldolgozva"))
 		return
 	}
 
-    // ======================================================
+	// ======================================================
 
 	// 4. Bejövő adatok naplózása
 	//log.Printf("")
@@ -247,7 +336,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	//log.Printf("%s", bodyString)
 	//log.Printf("[WebhookPlugin] 📊 Dekódolt JSON mezők:")
 	//for key, value := range data {
-		//log.Printf("[WebhookPlugin]   %s: %v (típus: %T)", key, value, value)
+	//log.Printf("[WebhookPlugin]   %s: %v (típus: %T)", key, value, value)
 	//}
 
 	getString := func(key string) string {
@@ -270,7 +359,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		
+
 		if notificationType == "" {
 			notificationType = "Notify"
 		}
@@ -316,68 +405,74 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	switch notificationType {
 	case "Notify":
 		msg := getString("Message")
-		
+
 		// Ha nincs Message mező, de van msg (kisbetűs) mező, akkor azt használjuk
 		if msg == "" {
 			if rawMsg, ok := data["msg"].(string); ok && rawMsg != "" {
 				msg = rawMsg
 			}
 		}
-		
+
 		if msg == "" {
 			msg = "Üzenet érkezett, de üres volt."
 		}
-		
+
 		ircMessage = fmt.Sprintf("[🤖] 🔔 %s", msg)
 		sendToAll(ircMessage)
 
-	
+	case "Guestbook":
+		msg := getString("Message")
+		if msg == "" {
+			msg = "Új vendégkönyv üzenet érkezett."
+		}
+		ircMessage = fmt.Sprintf("[🤖] %s", msg)
+		sendToAll(ircMessage)
+
 	case "Kuma":
-    //log.Printf("[WebhookPlugin] 🐻 Uptime Kuma webhook érkezett")
-    
-    var msg string
-    monitorName := "Ismeretlen"
-    statusText := "❓ Ismeretlen"
-    
-    if monitorData, ok := data["monitor"].(map[string]interface{}); ok && monitorData != nil {
-        if name, ok := monitorData["name"].(string); ok {
-            monitorName = name
-        }
-    }
-    
-    if heartbeatData, ok := data["heartbeat"].(map[string]interface{}); ok && heartbeatData != nil {
-        if status, ok := heartbeatData["status"].(float64); ok {
-            switch status {
-            case 1:
-                statusText = "✅ UP"
-            case 0:
-                statusText = "🔴 DOWN"
-            case 2:
-                statusText = "⚠️ PENDING"
-            }
-        }
-        
-        if hbMsg, ok := heartbeatData["msg"].(string); ok {
-            msg = fmt.Sprintf("[YnM Status] %s - %s: %s", monitorName, statusText, hbMsg)
-        } else {
-            msg = fmt.Sprintf("[YnM Status] %s - %s", monitorName, statusText)
-        }
-    }
-    
-    if msg == "" {
-        // Ha csak sima msg mező van
-        if rawMsg, ok := data["msg"].(string); ok {
-            msg = fmt.Sprintf("[YnM Status] %s", rawMsg)
-        } else {
-            msg = "[YnM Status] Állapotváltozás"
-        }
-    }
-    
-    //log.Printf("[WebhookPlugin] 🐻 Kuma üzenet: %s", msg)
-	ircMessage = fmt.Sprintf("[🤖] 📊 %s - https://up.ynm.hu", msg)
-    sendToAll(ircMessage)
-	
-	
+		//log.Printf("[WebhookPlugin] 🐻 Uptime Kuma webhook érkezett")
+
+		var msg string
+		monitorName := "Ismeretlen"
+		statusText := "❓ Ismeretlen"
+
+		if monitorData, ok := data["monitor"].(map[string]interface{}); ok && monitorData != nil {
+			if name, ok := monitorData["name"].(string); ok {
+				monitorName = name
+			}
+		}
+
+		if heartbeatData, ok := data["heartbeat"].(map[string]interface{}); ok && heartbeatData != nil {
+			if status, ok := heartbeatData["status"].(float64); ok {
+				switch status {
+				case 1:
+					statusText = "✅ UP"
+				case 0:
+					statusText = "🔴 DOWN"
+				case 2:
+					statusText = "⚠️ PENDING"
+				}
+			}
+
+			if hbMsg, ok := heartbeatData["msg"].(string); ok {
+				msg = fmt.Sprintf("[YnM Status] %s - %s: %s", monitorName, statusText, hbMsg)
+			} else {
+				msg = fmt.Sprintf("[YnM Status] %s - %s", monitorName, statusText)
+			}
+		}
+
+		if msg == "" {
+			// Ha csak sima msg mező van
+			if rawMsg, ok := data["msg"].(string); ok {
+				msg = fmt.Sprintf("[YnM Status] %s", rawMsg)
+			} else {
+				msg = "[YnM Status] Állapotváltozás"
+			}
+		}
+
+		//log.Printf("[WebhookPlugin] 🐻 Kuma üzenet: %s", msg)
+		ircMessage = fmt.Sprintf("[🤖] 📊 %s - https://up.ynm.hu", msg)
+		sendToAll(ircMessage)
+
 	case "AuthenticationSuccess":
 		lastLoginRaw := getString("LastLoginDate")
 		lastActivityRaw := getString("LastActivityDate")
@@ -476,7 +571,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	//log.Printf("[WebhookPlugin] ✅ Webhook feldolgozva: %s", notificationType)
 	//log.Printf("═══════════════════════════════════════════════════════════")
 	//log.Printf("")
-	
+
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Webhook feldolgozva"))
 }

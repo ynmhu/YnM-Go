@@ -44,6 +44,7 @@ type MoviePlugin struct {
 	postTime        string
 	postChan        []string
 	postNick        string
+	arr             ArrAutoConfig
 }
 
 type JellyfinMovie struct {
@@ -87,6 +88,7 @@ func NewMoviePlugin(
 
 	p.loadExistingPINs()
 	go p.startRequestPosting()
+	go p.startKellJellyfinWatcher()
 	return p
 }
 
@@ -124,9 +126,12 @@ func (p *MoviePlugin) HandleMessage(msg YnMIrC.Message) string {
 	}
 
 	prefix := p.adminPlugin.GetPrefixForHost(hostmask)
-	minLevel := 0
+	minLevel := 1 // VIP minimum filmkeresés
 
 	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, minLevel) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(msg.Text)), strings.ToLower(prefix+"kell")) {
+			return "⛔ Ehhez a parancshoz VIP jog kell."
+		}
 		return ""
 	}
 
@@ -291,13 +296,13 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 
 		for _, word := range parts {
 			if len(word) < 2 {
-				p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! Minden szónak legalább 2 karakterből kell állnia. Használat: %skell <Film címe> <évjárat>", prefix, prefix))
+				p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! Minden szónak legalább 2 karakterből kell állnia. Használat: %skell <Film címe> <évjárat>", prefix))
 				return ""
 			}
 		}
 
 		if titleLength < 4 {
-			p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! A film címének összesen legalább 4 karakterből kell állnia. Használat: %skell <Film címe> <évjárat>", prefix, prefix))
+			p.bot.SendMessage(msg.Channel, fmt.Sprintf("Évjárat megadása kötelező! A film címének összesen legalább 4 karakterből kell állnia. Használat: %skell <Film címe> <évjárat>", prefix))
 			return ""
 		}
 	}
@@ -313,13 +318,31 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 		return ""
 	}
 
+	if p.arr.Enabled {
+		if year > 0 {
+			p.bot.SendMessage(msg.Channel, fmt.Sprintf("🔎 @%s Keresem: '%s' (%d) Seerr/Radarr, magyar max 1080p max 3GB...", requester, title, year))
+		} else {
+			p.bot.SendMessage(msg.Channel, fmt.Sprintf("🔎 @%s Keresem: '%s' Seerr/Radarr magyar címmel, magyar max 1080p max 3GB...", requester, title))
+		}
+		handled, message := p.tryAutoMovieRequest(msg.Channel, requester, title, year)
+		if message != "" {
+			p.bot.SendMessage(msg.Channel, message)
+		}
+		if handled {
+			return ""
+		}
+		if message == "" {
+			p.bot.SendMessage(msg.Channel, fmt.Sprintf("⚠️ @%s Nincs egyértelmű találat, PIN-os kérésként rögzítem jóváhagyásra.", requester))
+		}
+	}
+
 	if requested, requester, date := p.isMovieRequestedWithDetails(title); requested {
 		p.bot.SendMessage(msg.Channel, fmt.Sprintf("'%s' filmet már kérte @%s %s-án/én.", title, requester, date))
 		return ""
 	}
 
-	pin := p.generatePIN()
-	if err := p.addMovieToDatabase(title, pin, requester, year); err != nil {
+	pin, err := p.registerKellRequest(msg.Channel, requester, title, year, 0, "")
+	if err != nil {
 		p.bot.SendMessage(msg.Channel, fmt.Sprintf("Adatbázis hiba: %v", err))
 		return ""
 	}
@@ -356,6 +379,9 @@ func (p *MoviePlugin) initializeDatabases() error {
 	);`
 	if _, err := p.db.Exec(createTable); err != nil {
 		return fmt.Errorf("failed to create movies table: %v", err)
+	}
+	if err := ensureMovieRequestColumns(p.db); err != nil {
+		return fmt.Errorf("failed to migrate movies table: %v", err)
 	}
 	// A Jellyfin elérhetőségét már nem adatbázis-fájl, hanem az API
 	// kliens adja (lásd checkJellyfinMovie); itt csak a saját movies

@@ -31,23 +31,28 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
 )
 
 
 
 type Mp3ScannerPlugin struct {
 	bot             *YnMIrC.Client
+	adminPlugin     *owner.YnmAdminPlugin
 	config          *YnMConfig.Config
 	mp3Config       YnMConfig.Mp3ScannerConfig
 	discord         *discord.DiscordAdapter
 	mutex           sync.RWMutex
 	ircChannels     []string
 	discordChannels []string
-	stopChan        chan struct{}  // <- EZ HIÁNYZOTT
-	ticker          *time.Ticker   // <- EZ IS HIÁNYZHAT
+	stopChan        chan struct{}
+	stopOnce        sync.Once
+	scanMu          sync.Mutex // egyszerre csak egy scan futhat
+	ticker          *time.Ticker
 }
 
-func NewMp3ScannerPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, discordAdapter *discord.DiscordAdapter) *Mp3ScannerPlugin {
+func NewMp3ScannerPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, discordAdapter *discord.DiscordAdapter, adminPlugin *owner.YnmAdminPlugin) *Mp3ScannerPlugin {
     // MP3 scanner konfig betöltése
     mp3Config := loadMp3ScannerConfig(config)
     
@@ -73,6 +78,7 @@ func NewMp3ScannerPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, discordAd
 
 return &Mp3ScannerPlugin{
         bot:             bot,
+        adminPlugin:     adminPlugin,
         config:          config,
         mp3Config:       mp3Config,
         discord:         discordAdapter, // EZ HIÁNYZOTT!
@@ -84,6 +90,17 @@ return &Mp3ScannerPlugin{
 
 func (p *Mp3ScannerPlugin) HandleMessage(msg YnMIrC.Message) string {
     text := strings.TrimSpace(msg.Text)
+
+    // A scan fájlokat törölhet, ezért minden mp3 parancs admin+ (level 3)
+    if strings.HasPrefix(text, "!mp3") || text == "!testacoustid" {
+        if p.adminPlugin == nil {
+            return ""
+        }
+        nick, hostmask := YnMModule.GetEffectiveNickAndHost(p.adminPlugin, msg.Sender)
+        if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, 3) {
+            return "⛔ Az MP3 parancsokhoz Admin jogosultság kell."
+        }
+    }
     
     if text == "!mp3scan" {
         log.Printf("🔍 MP3 scan parancs: %s", msg.Nick)
@@ -151,7 +168,7 @@ func (p *Mp3ScannerPlugin) testAcoustIDAPI() string {
         }
     }
     
-    return fmt.Sprintf("📡 API válasz: %s", string(body))
+    return "📡 API válasz érkezett (részletek a logban)"
 }
 
 
@@ -205,7 +222,7 @@ func getDefaultMp3Config() YnMConfig.Mp3ScannerConfig {
         FpcalcPath:     "/usr/bin/fpcalc",
         ScoreThreshold: 0.8,
         SupportedExt:   []string{".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg"},
-        AcoustIDAPIKey: "I5omICCueZ",
+        AcoustIDAPIKey: "", // configból kell, kódba nem írunk kulcsot
         // ÚJ: Alapértelmezett automatikus szkennelés beállítások
         AutoScanEnabled: false, // Alapértelmezetten kikapcsolva
         ScanInterval:    "24h",
@@ -230,13 +247,15 @@ func (p *Mp3ScannerPlugin) Start() {
 }
 
 func (p *Mp3ScannerPlugin) Stop() {
-	log.Printf("🔧 Mp3Scanner plugin leállítva")
-	if p.stopChan != nil {
-		close(p.stopChan)
-	}
-	if p.ticker != nil {
-		p.ticker.Stop()
-	}
+	p.stopOnce.Do(func() {
+		log.Printf("🔧 Mp3Scanner plugin leállítva")
+		if p.stopChan != nil {
+			close(p.stopChan)
+		}
+		if p.ticker != nil {
+			p.ticker.Stop()
+		}
+	})
 }
 
 func (p *Mp3ScannerPlugin) Name() string {
@@ -392,7 +411,8 @@ func (p *Mp3ScannerPlugin) checkAudio(filePath string, logFile string, quietMode
 	}
 
 	// 2️⃣ AcoustID API hívás
-	resp, err := http.PostForm("https://api.acoustid.org/v2/lookup", map[string][]string{
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.PostForm("https://api.acoustid.org/v2/lookup", map[string][]string{
 		"client":      {p.mp3Config.AcoustIDAPIKey},
 		"duration":    {p.extractDuration(out.Bytes())},
 		"fingerprint": {p.extractFingerprint(out.Bytes())},
@@ -421,12 +441,19 @@ func (p *Mp3ScannerPlugin) checkAudio(filePath string, logFile string, quietMode
 				if score, ok := matchMap["score"].(float64); ok && score >= p.mp3Config.ScoreThreshold {
 					if recordings, ok := matchMap["recordings"].([]interface{}); ok && len(recordings) > 0 {
 						for _, r := range recordings {
-							rec := r.(map[string]interface{})
-							title := rec["title"].(string)
+							rec, ok := r.(map[string]interface{})
+							if !ok {
+								continue
+							}
+							title, _ := rec["title"].(string)
+							if title == "" {
+								title = filepath.Base(filePath)
+							}
 							artist := ""
 							if artists, ok := rec["artists"].([]interface{}); ok && len(artists) > 0 {
-								artistMap := artists[0].(map[string]interface{})
-								artist = artistMap["name"].(string)
+								if artistMap, ok := artists[0].(map[string]interface{}); ok {
+									artist, _ = artistMap["name"].(string)
+								}
 							}
 							warning := fmt.Sprintf("⚠️ Jogvédett fájl (%.2f): %s - %s - %s\n", score, filePath, title, artist)
 							p.appendLog(warning, logFile)
@@ -472,12 +499,17 @@ func (p *Mp3ScannerPlugin) appendLog(line string, logFile string) {
 
 // 🔹 Mappa bejárása
 func (p *Mp3ScannerPlugin) scanDirectory(dir string, logFile string, quietMode bool) (total, processed, deleted int) {
+	if !p.scanMu.TryLock() {
+		log.Printf("⚠️ MP3 scan már fut, újabb indítás kihagyva")
+		return 0, 0, 0
+	}
+	defer p.scanMu.Unlock()
 	log.Printf("🔍 Keresés a könyvtárban: %s (quiet mode: %v)", dir, quietMode)
 	
 	// Ellenőrizd, hogy a könyvtár létezik-e
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		errorMsg := fmt.Sprintf("❌ A könyvtár nem létezik: %s", dir)
-		log.Printf(errorMsg)
+		log.Print(errorMsg)
 		if !quietMode {
 			p.sendMessageToAllChannels(errorMsg)
 		}
@@ -489,7 +521,7 @@ func (p *Mp3ScannerPlugin) scanDirectory(dir string, logFile string, quietMode b
 			p.appendLog(fmt.Sprintf("❌ WalkDir hiba: %v\n", err), logFile)
 			return nil
 		}
-		if !d.IsDir() && p.hasSupportedExt(path) {
+		if d != nil && !d.IsDir() && p.hasSupportedExt(path) {
 			total++
 			if p.checkAudio(path, logFile, quietMode) {
 				deleted++
@@ -505,7 +537,7 @@ func (p *Mp3ScannerPlugin) scanDirectory(dir string, logFile string, quietMode b
 	
 	summary := fmt.Sprintf("📊 Összesen talált audio fájlok: %d, Feldolgozott: %d, Törölve: %d\n", total, processed, deleted)
 	p.appendLog(summary, logFile)
-	log.Printf(summary)
+	log.Print(summary)
 	
 	return
 }
@@ -523,8 +555,10 @@ func (p *Mp3ScannerPlugin) hasSupportedExt(filename string) bool {
 // 🔹 Üzenet küldése minden csatornára
 func (p *Mp3ScannerPlugin) sendMessageToAllChannels(message string) {
 	// IRC csatornák
-	for _, ch := range p.ircChannels {
-		p.bot.SendMessage(ch, message)
+	if p.bot != nil {
+		for _, ch := range p.ircChannels {
+			p.bot.SendMessage(ch, message)
+		}
 	}
 	
 	// Discord csatornák

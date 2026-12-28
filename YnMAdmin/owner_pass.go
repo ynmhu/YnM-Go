@@ -226,7 +226,7 @@ func (p *YnmAdminPlugin) OnPrivMsg(nick, target, msg, hostmask string, isPrivate
         p.HandleLogoutWithHostmask(hostmask, isPrivate)
 	case "addhost":
 	if len(args) > 0 {
-		p.HandleAddHost(nick, args, isPrivate)  // új függvény hívása
+		p.HandleAddHost(nick, hostmask, args, isPrivate)
 	} else {
 		p.Bot.SendMessage(nick, "Használat: addhost <hostmask>")
 	}
@@ -234,12 +234,11 @@ func (p *YnmAdminPlugin) OnPrivMsg(nick, target, msg, hostmask string, isPrivate
     if len(args) > 0 {
         // Privát üzenet: nincs csatorna paraméter
         // Alakítsuk át a []string-et string-é
-        hostmask := strings.Join(args, " ")  // ← ez a kulcsos változtatás!
-        response := p.HandleDelHost(nick, "", hostmask)  // most már string
+        delArg := strings.Join(args, " ")
+        response := p.HandleDelHost(nick, hostmask, delArg)
         p.Bot.SendMessage(strings.Split(nick, "!")[0], response)
     } else {
-        // Üres argumentum esetén is hívjuk a HandleDelHost-ot
-        response := p.HandleDelHost(nick, "", "")
+        response := p.HandleDelHost(nick, hostmask, "")
         p.Bot.SendMessage(strings.Split(nick, "!")[0], response)
     }
 
@@ -386,18 +385,18 @@ func (p *YnmAdminPlugin) HasAccess(hostmask, command string) bool {
 		"auth":         "user",
 		"adduser":      "admin",
 		"deluser":      "admin",
-		"op":           "admin",
-		"halfop":       "admin",
-		"h":            "admin",
-		"voice":        "admin",
-		"v":            "admin",
-		"o":            "admin",
+		"op":           "mod",
+		"halfop":       "mod",
+		"h":            "mod",
+		"voice":        "vip",
+		"v":            "vip",
+		"o":            "mod",
 		"shutdown":     "owner",
 		"restart":      "owner",
-		"uptime":       "user",  // Mindenki használhatja
-		"cycle":        "admin",
+		"uptime":       "vip",
+		"cycle":        "owner",
 		"debugsessions":"admin",
-		"bot":          "user",
+		"bot":          "owner",
 	}
 
 	requiredRole, exists := commandRoles[command]

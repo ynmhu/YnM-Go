@@ -82,7 +82,32 @@ MsgHostDeleted     MessageKey = "host_deleted"
 MsgHostAddError    MessageKey = "host_add_error"
 MsgHostDelError    MessageKey = "host_del_error"
 
-	)
+
+	// XP / stats / lang / help üzenetek (!xp, !rank, !topxp, !stats, !lang, !help)
+	MsgXPNone           MessageKey = "xp_none"
+	MsgXPSelf           MessageKey = "xp_self"
+	MsgXPNextLevel      MessageKey = "xp_next_level"
+	MsgXPOther          MessageKey = "xp_other"
+	MsgXPOtherNone      MessageKey = "xp_other_none"
+	MsgXPRank           MessageKey = "xp_rank"
+	MsgXPTopTitle       MessageKey = "xp_top_title"
+	MsgXPTopEntry       MessageKey = "xp_top_entry"
+	MsgXPNoData         MessageKey = "xp_no_data"
+	MsgXPStats          MessageKey = "xp_stats"
+	MsgXPRanksTitle     MessageKey = "xp_ranks_title"
+	MsgXPRanksNone      MessageKey = "xp_ranks_none"
+	MsgXPLevelUp        MessageKey = "xp_level_up"
+	MsgLangSet          MessageKey = "lang_set"
+	MsgLangCurrent      MessageKey = "lang_current"
+	MsgLangInvalidCmd   MessageKey = "lang_invalid_cmd"
+	MsgHelpHeader       MessageKey = "help_header"
+	MsgHelpFooter       MessageKey = "help_footer"
+	MsgHelpSentPrivate  MessageKey = "help_sent_private"
+	MsgHelpSentNotice   MessageKey = "help_sent_notice"
+	MsgHelpUnknown      MessageKey = "help_unknown"
+	MsgHelpNoPerm       MessageKey = "help_no_perm"
+
+)
 
 // Messages contains all translations - will be populated by language files
 var Messages = make(map[string]map[MessageKey]string)

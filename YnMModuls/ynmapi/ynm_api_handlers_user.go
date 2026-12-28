@@ -18,6 +18,8 @@ import (
     "net/http"
     "strings"
     "time"
+
+    "git.ynm.hu/markus/YnM-Go/YnMDb"
 	"bytes"
     "io"
 )
@@ -288,6 +290,7 @@ func (p *YnMApiPlugin) handleProfile(w http.ResponseWriter, r *http.Request) {
                 "email":       query.Get("email"),
                 "lang":        query.Get("lang"),
                 "mychar":      query.Get("mychar"),
+                "reply_mode":  query.Get("reply_mode"),
                 "welcome":     query.Get("welcome"),
                 "website":     query.Get("website"),
                 "discord_id":  query.Get("discord_id"),
@@ -372,6 +375,17 @@ func (p *YnMApiPlugin) handleProfile(w http.ResponseWriter, r *http.Request) {
         if req.Email != "" { update.Email = &req.Email; hasChanges = true }
         if req.Lang != "" { update.Lang = &req.Lang; hasChanges = true }
         if req.MyChar != "" { update.MyChar = &req.MyChar; hasChanges = true }
+        if req.ReplyMode != "" {
+            normalized := YnMDb.NormalizeReplyMode(req.ReplyMode)
+            if normalized == "" {
+                sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+                    "success": false,
+                    "error":   "Invalid reply_mode: use private, notice or channel",
+                })
+                return
+            }
+            update.ReplyMode = &normalized; hasChanges = true
+        }
         if req.Welcome != "" { update.Welcome = &req.Welcome; hasChanges = true }
         if req.Website != "" { update.Website = &req.Website; hasChanges = true }
         if req.DiscordID != "" { update.DiscordID = &req.DiscordID; hasChanges = true }
@@ -422,7 +436,7 @@ func (p *YnMApiPlugin) getFullUserData(username string) (map[string]interface{},
     // ✅ AVATAR MEZŐK HOZZÁADVA!
     query := `
         SELECT 
-            id, nick, hostmask, role, email, lang, mychar, welcome,
+            id, nick, hostmask, role, email, lang, mychar, COALESCE(reply_mode, 'private'), welcome,
             website, discord_id, telegram_id, facebook, 
             avatar_url, avatar_type, 
             added_by, created_at, last_login
@@ -438,6 +452,7 @@ func (p *YnMApiPlugin) getFullUserData(username string) (map[string]interface{},
         email      sql.NullString
         lang       sql.NullString
         mychar     sql.NullString
+        replyMode  sql.NullString
         welcome    sql.NullString
         website    sql.NullString
         discordID  sql.NullString
@@ -453,7 +468,7 @@ func (p *YnMApiPlugin) getFullUserData(username string) (map[string]interface{},
     // ✅ SCAN is frissítve!
     err = db.QueryRow(query, username).Scan(
         &id, &nick, &hostmask, &role, &email,
-        &lang, &mychar, &welcome, &website, &discordID,
+        &lang, &mychar, &replyMode, &welcome, &website, &discordID,
         &telegramID, &facebook, 
         &avatarURL, &avatarType,  // ✅ ÚJ
         &addedBy, &createdAt, &lastLogin,
@@ -478,6 +493,7 @@ func (p *YnMApiPlugin) getFullUserData(username string) (map[string]interface{},
         "email":       nullStringToString(email),
         "lang":        nullStringToString(lang),
         "mychar":      nullStringToString(mychar),
+        "reply_mode":  YnMDb.ReplyModeOrDefault(nullStringToString(replyMode)),
         "welcome":     nullStringToString(welcome),
         "website":     nullStringToString(website),
         "discord_id":  nullStringToString(discordID),

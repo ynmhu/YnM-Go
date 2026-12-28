@@ -331,7 +331,7 @@ func (db *AdminDB) GetUserInfoByNick(nick string) (*UserInfo, error) {
     
     query := `SELECT nick, hostmask, role, added_by, lang, mychar, welcome, pass, email,
                      discord_id, telegram_id, facebook, invites,
-                     avatar_url, avatar_type, last_login, updated_at, created_at
+                     avatar_url, avatar_type, last_login, updated_at, created_at, COALESCE(reply_mode, 'private')
               FROM users WHERE nick = ? COLLATE NOCASE`
     
     row := db.db.QueryRow(query, nick)
@@ -340,6 +340,7 @@ func (db *AdminDB) GetUserInfoByNick(nick string) (*UserInfo, error) {
         &myChar, &welcome, &pass, &email, &discordID, &telegramID, &facebook,
         &info.Invites,
         &avatarURL, &info.AvatarType, &lastLogin, &updatedAt, &info.CreatedAt,
+        &info.ReplyMode,
     )
     
     if err != nil {

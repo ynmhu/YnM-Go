@@ -69,6 +69,14 @@ func NewTopicUpdaterPlugin(bot *YnMIrC.Client, cfg *YnMConfig.Config, adminPlugi
         updateInProgress: make(map[string]bool),  // INICIALIZÁLVA
     }
 }
+// StartAutoInit késleltetve indítja az inicializálást (slave botokhoz).
+func (p *TopicUpdaterPlugin) StartAutoInit(delay time.Duration) {
+    go func() {
+        time.Sleep(delay)
+        p.Initialize()
+    }()
+}
+
 // Initialize - Csatlakozáskor indítjuk
 func (p *TopicUpdaterPlugin) Initialize() {
     go func() {

@@ -239,11 +239,18 @@ func (p *YnmAdminPlugin) HasAccessWithSession(hostmask, command string) bool {
         "auth":     "user",
         "adduser":  "admin",
         "deluser":  "admin",
-        "op":       "admin",
-        "halfop":   "admin",
-        "voice":    "admin",
+        "op":       "mod",
+        "o":        "mod",
+        "halfop":   "mod",
+        "h":        "mod",
+        "voice":    "vip",
+        "v":        "vip",
         "shutdown": "owner",
         "restart":  "owner",
+        "uptime":   "vip",
+        "cycle":    "owner",
+        "debugsessions": "admin",
+        "bot":      "owner",
     }
     requiredRole, exists := commandRoles[command]
     if !exists {

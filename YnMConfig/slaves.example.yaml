@@ -1,0 +1,63 @@
+# YnM-Go multi-bot: egy fő bot + child botok más IRC szervereken.
+# Éles fájl: YnMConfig/slaves.yaml (0600, titkokkal) — panelben is szerkeszthető.
+# Fő bot kapcsoló: YnMConfig/ynm.yaml -> enable_botmanager: true
+#                  botmanager.config_path: "YnMConfig/slaves.yaml"
+
+socket:
+  path: "data/ynm-go.sock"          # master <-> child Unix socket (0600)
+
+api:
+  bind: "127.0.0.1:4467"            # csak loopback, panel használja
+
+binary_path: "/home/ynm/YnM-Go/YnMModuls/slaves/slave"
+
+slaves:
+  undernet:
+    enabled: false                  # panelben/itt kapcsold be
+    auto_start: false               # fő bot induláskor automatikusan induljon?
+    network: "Undernet"
+    server: "eu.undernet.org"
+    port: 6667
+    ssl: false                      # TLS esetén port általában 6697
+    nickname: "YnM-Go"
+    username: "YnM"
+    realname: "YnM-Go multi-bot"
+    language: "hu"
+    remember_host: true             # login után host mentése a YnM fiókhoz
+    undernet_user: ""               # X account (opcionális)
+    undernet_pass: ""
+    undernet_modes: "+x"
+    plugins:                        # bot szintű kapcsolók (hiányzó = be)
+      admin: true                   # !o/!h/!v
+      media: false                  # !kell stb. ezen a szerveren ki
+      xp: true
+    commands:                       # parancs szintű kapcsoló erősebb
+      gpt: false
+    channels:
+      - "#Magyar"                   # régi egyszerű forma is működik
+      - name: "#YnM"
+        enabled: true
+        plugins: {xp: false}        # csak ebben a szobában ki
+        commands: {kell: false}
+      - name: "#titkos"
+        key: "CHANGE_ME_CHANNEL_KEY"
+      - name: "#kikapcsolt"
+        enabled: false
+
+  libera:
+    enabled: false
+    auto_start: false
+    network: "Libera"
+    server: "irc.libera.chat"
+    port: 6697
+    ssl: true
+    nickname: "YnM-Go"
+    username: "YnM"
+    realname: "YnM-Go multi-bot"
+    sasl_user: ""
+    sasl_pass: ""
+    nickserv_bot: "NickServ"
+    nickserv_nick: ""
+    nickserv_pass: ""
+    channels:
+      - "#magyar"

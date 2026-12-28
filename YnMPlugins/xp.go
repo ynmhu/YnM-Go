@@ -2,7 +2,7 @@
 //  Szerzői jog © 2025 Markus (markus@ynm.hu)
 //  https://ynm.hu   – főoldal
 //  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
+//  https://ynm-go.ynm.hu  – bot oldala és dokumentáció
 //
 //  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
 //  módosítani a szerző írásos engedélye nélkül.
@@ -15,16 +15,22 @@ package ynm
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMLang"
 	"gopkg.in/yaml.v3"
 )
 
@@ -52,6 +58,9 @@ type XPConfig struct {
 	Channels        map[string]XPChannelConfig `yaml:"channels"`
 }
 
+// XPStatsURL a webes statisztika oldal címe, az XP válaszok ezt linkelik.
+const XPStatsURL = "https://ynm-go.ynm.hu/stats"
+
 // XPData tárolja egy user XP adatait egy csatornán
 type XPData struct {
 	XP          int
@@ -59,6 +68,9 @@ type XPData struct {
 	MsgCount    int
 	Level       int
 	LastSeen    int64
+	// Hours: óránkénti aktivitás, 24 számláló (0-23 óra, helyi idő).
+	// Minden XP-re jogosult üzenet növeli, cooldown alatt is.
+	Hours       [24]int
 }
 
 // XPManager kezeli az XP adatokat és mentést
@@ -70,12 +82,17 @@ type XPManager struct {
 	backupDir     string
 	cooldown      time.Duration
 	backupTicker  *time.Ticker
+	statsTicker   *time.Ticker
 	excludedNicks map[string]bool
+	// social: ki kivel beszél (nick említés) + emoji használat, data/xp_social.json
+	socialLinks map[string]map[string]int // from -> to -> count
+	socialEmoji map[string]map[string]int // nick -> emoji -> count
 }
 
 // XPPlugin handles XP-related IRC commands
 type XPPlugin struct {
     Manager *XPManager
+    adminPlugin *owner.YnmAdminPlugin
 }
 
 // LoadXPConfig betölti a YAML konfigurációt
@@ -146,6 +163,8 @@ func NewXPManagerFromConfig(configFile string) (*XPManager, error) {
 		backupDir:     config.Database.BackupDir,
 		cooldown:      cooldown,
 		excludedNicks: make(map[string]bool),
+		socialLinks:   make(map[string]map[string]int),
+		socialEmoji:   make(map[string]map[string]int),
 	}
 
 	// Excluded nicks beállítása
@@ -169,6 +188,26 @@ func NewXPManagerFromConfig(configFile string) (*XPManager, error) {
 		//log.Printf("✅ XP database load completed")
 	}
 
+	xm.loadSocial()
+
+	// Webes statisztika export (data/xp_stats.json): induláskor azonnal,
+	// utána percenként, és minden XP-t adó üzenet után is frissül.
+	xm.Lock()
+	if err := xm.exportStatsUnsafe(); err != nil {
+		log.Printf("XP stats export hiba: %v", err)
+	}
+	xm.Unlock()
+	xm.statsTicker = time.NewTicker(time.Minute)
+	go func() {
+		for range xm.statsTicker.C {
+			xm.Lock()
+			if err := xm.exportStatsUnsafe(); err != nil {
+				log.Printf("XP stats export hiba: %v", err)
+			}
+			xm.Unlock()
+		}
+	}()
+
 	// Backup timer indítása
 	if backupInterval > 0 {
 		xm.backupTicker = time.NewTicker(backupInterval)
@@ -185,8 +224,17 @@ func NewXPManagerFromConfig(configFile string) (*XPManager, error) {
 }
 
 // NewXPPlugin creates a new XP plugin instance
-func NewXPPlugin(manager *XPManager) *XPPlugin {
-	return &XPPlugin{Manager: manager}
+func NewXPPlugin(manager *XPManager, adminPlugin *owner.YnmAdminPlugin) *XPPlugin {
+	return &XPPlugin{Manager: manager, adminPlugin: adminPlugin}
+}
+
+// isAdmin: admin+ (level 3) ellenőrzés a veszélyes XP parancsokhoz.
+func (xp *XPPlugin) isAdmin(msg YnMIrC.Message) bool {
+	if xp.adminPlugin == nil {
+		return false
+	}
+	nick, hostmask := YnMModule.GetEffectiveNickAndHost(xp.adminPlugin, msg.Sender)
+	return YnMModule.HasMinAdminLevelWithDB(xp.adminPlugin.Db, nick, hostmask, msg.Channel, 3)
 }
 
 // getChannelConfig visszaadja egy csatorna konfigurációját
@@ -235,6 +283,7 @@ func (xm *XPManager) load() error {
     xm.db = make(map[string]map[string]*XPData)
     
     scanner := bufio.NewScanner(file)
+    scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
     lineNum := 0
     entriesLoaded := 0
     skippedLines := 0
@@ -300,6 +349,19 @@ func (xm *XPManager) load() error {
                 lastSeen = ls
             }
         }
+        // Opcionális 8. mező: óránkénti aktivitás, 24 vesszős szám.
+        // Régi fájlokban nincs ilyen mező, akkor minden óra 0 marad.
+        var hours [24]int
+        if len(parts) >= 8 {
+            for i, h := range strings.Split(parts[7], ",") {
+                if i >= 24 {
+                    break
+                }
+                if v, err := strconv.Atoi(h); err == nil && v > 0 {
+                    hours[i] = v
+                }
+            }
+        }
         
         if xm.db[chanName] == nil {
             xm.db[chanName] = make(map[string]*XPData)
@@ -311,6 +373,7 @@ func (xm *XPManager) load() error {
             MsgCount:   msgCount,
             Level:      level,
             LastSeen:   lastSeen,
+            Hours:      hours,
         }
         
         entriesLoaded++
@@ -488,6 +551,7 @@ func (xm *XPManager) GetUserData(chanName, nick string) *XPData {
 				MsgCount:   data.MsgCount,
 				Level:      data.Level,
 				LastSeen:   data.LastSeen,
+				Hours:      data.Hours,
 			}
 		}
 	}
@@ -530,8 +594,16 @@ func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelU
 		xm.db[chanLower][nickLower] = userData
 	}
 	
+	// Óránkénti aktivitás: minden jogosult üzenet számít, cooldown alatt is.
+	userData.Hours[time.Now().Hour()]++
+	userData.LastSeen = now
+
 	// Cooldown check
 	if now-int64(xm.cooldown.Seconds()) < userData.LastXPGain {
+		if err := xm.saveUnsafe(); err != nil {
+			return userData.XP, false, err
+		}
+		_ = xm.exportStatsUnsafe()
 		return userData.XP, false, nil
 	}
 
@@ -550,6 +622,7 @@ func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelU
 	if err := xm.saveUnsafe(); err != nil {
 		return userData.XP, levelUp, err
 	}
+	_ = xm.exportStatsUnsafe()
 	
 	return userData.XP, levelUp, nil
 }
@@ -566,7 +639,7 @@ func (xm *XPManager) saveUnsafe() error {
     }
     
     // Header comment
-    if _, err := f.WriteString("# XP Database - Format: channel nick xp last_xp_gain msgcount level last_seen\n"); err != nil {
+    if _, err := f.WriteString("# XP Database - Format: channel nick xp last_xp_gain msgcount level last_seen hours24csv\n"); err != nil {
         f.Close()
         os.Remove(tempFile)
         log.Printf("Error writing header: %v", err)
@@ -576,8 +649,12 @@ func (xm *XPManager) saveUnsafe() error {
     entriesWritten := 0
     for chanName, users := range xm.db {
         for nick, data := range users {
-            line := fmt.Sprintf("%s %s %d %d %d %d %d\n",
-                chanName, nick, data.XP, data.LastXPGain, data.MsgCount, data.Level, data.LastSeen)
+            hourParts := make([]string, 24)
+            for i, h := range data.Hours {
+                hourParts[i] = strconv.Itoa(h)
+            }
+            line := fmt.Sprintf("%s %s %d %d %d %d %d %s\n",
+                chanName, nick, data.XP, data.LastXPGain, data.MsgCount, data.Level, data.LastSeen, strings.Join(hourParts, ","))
             if _, err := f.WriteString(line); err != nil {
                 f.Close()
                 os.Remove(tempFile)
@@ -627,8 +704,12 @@ func (xm *XPManager) SetXP(chanName, nick string, amount int) error {
 	
 	userData.XP = amount
 	userData.Level = xm.calculateLevel(chanName, amount)
-	
-	return xm.save()
+
+	// saveUnsafe: a Lock már nálunk van, a save() deadlockot okozna.
+	if err := xm.saveUnsafe(); err != nil {
+		return err
+	}
+	return xm.exportStatsUnsafe()
 }
 
 // XP törlése egy nicken
@@ -654,8 +735,11 @@ func (xm *XPManager) DeleteXP(nick string) error {
     if !found {
         return fmt.Errorf("user not found")
     }
-    
-    return xm.saveUnsafe()
+
+    if err := xm.saveUnsafe(); err != nil {
+        return err
+    }
+    return xm.exportStatsUnsafe()
 }
 
 // XP top lista egy csatornán
@@ -720,101 +804,571 @@ func (xm *XPManager) GetStats(chanName string) (totalUsers, totalXP, totalMessag
 	return totalUsers, totalXP, totalMessages
 }
 
+// GetPosition visszaadja a nick helyezését (1-től) a csatorna XP listáján,
+// 0-t ha nincs adata.
+func (xm *XPManager) GetPosition(chanName, nick string) int {
+	xm.RLock()
+	defer xm.RUnlock()
+	users, ok := xm.db[strings.ToLower(chanName)]
+	if !ok {
+		return 0
+	}
+	me, ok := users[strings.ToLower(nick)]
+	if !ok {
+		return 0
+	}
+	pos := 1
+	for otherNick, data := range users {
+		if otherNick == strings.ToLower(nick) {
+			continue
+		}
+		if data.XP > me.XP || (data.XP == me.XP && data.MsgCount > me.MsgCount) {
+			pos++
+		}
+	}
+	return pos
+}
+
+
+// --- Ki kivel beszél (pókháló) + emoji statisztika ---
+
+// xpStatsExcludedNick: szerverlista-szerű / szolgáltatás / bot bejegyzések,
+// amik nem valós felhasználók (pl. *.undernet.org, priv, x, mod).
+func xpStatsExcludedNick(nick string) bool {
+	n := strings.ToLower(strings.TrimSpace(nick))
+	if n == "" || strings.Contains(n, ".") || strings.Contains(n, "*") {
+		return true
+	}
+	switch n {
+	case "priv", "privat", "x", "w", "mod", "admin", "undernet", "services",
+		"chanserv", "nickserv", "operserv", "hostserv", "memoserv", "botserv",
+		"global", "irc", "server", "system", "root", "webirc":
+		return true
+	}
+	if strings.HasPrefix(n, "ynm-") || strings.HasPrefix(n, "ynm_") ||
+		strings.HasPrefix(n, "flooder") || strings.Contains(n, "bot") {
+		return true
+	}
+	// Csak számból álló nick: Discord ID / szerver bejegyzés.
+	onlyDigits := true
+	for _, r := range n {
+		if !unicode.IsDigit(r) {
+			onlyDigits = false
+			break
+		}
+	}
+	return onlyDigits
+}
+
+type xpSocialFile struct {
+	Links map[string]map[string]int `json:"links"`
+	Emoji map[string]map[string]int `json:"emoji"`
+}
+
+func (xm *XPManager) socialFilePath() string {
+	dir := filepath.Dir(xm.dbFile)
+	if dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "xp_social.json")
+}
+
+func (xm *XPManager) loadSocial() {
+	data, err := os.ReadFile(xm.socialFilePath())
+	if err != nil {
+		return
+	}
+	var f xpSocialFile
+	if json.Unmarshal(data, &f) != nil {
+		return
+	}
+	if f.Links != nil {
+		xm.socialLinks = f.Links
+	}
+	if f.Emoji != nil {
+		xm.socialEmoji = f.Emoji
+	}
+}
+
+// saveSocialUnsafe: a hívónak tartania kell az xm Lock-ot.
+func (xm *XPManager) saveSocialUnsafe() {
+	data, err := json.Marshal(xpSocialFile{Links: xm.socialLinks, Emoji: xm.socialEmoji})
+	if err != nil {
+		return
+	}
+	path := xm.socialFilePath()
+	if os.WriteFile(path+".tmp", data, 0644) == nil {
+		_ = os.Rename(path+".tmp", path)
+	}
+}
+
+var xpEmoticons = []string{":-)", ":-(", ":-D", ":-P", ";-)", ":-O", ":)", ":(", ":D", ":P", ";)", ":O", ":o", "<3", "xD", "XD", ":3", "^^"}
+
+// countEmoji megszámolja az emoji/emoticon előfordulásokat egy üzenetben.
+func countEmoji(text string) map[string]int {
+	out := make(map[string]int)
+	rest := text
+	for _, e := range xpEmoticons {
+		if c := strings.Count(rest, e); c > 0 {
+			out[e] = c
+			rest = strings.ReplaceAll(rest, e, " ")
+		}
+	}
+	for _, r := range rest {
+		if (r >= 0x1F300 && r <= 0x1FAFF) || (r >= 0x2600 && r <= 0x27BF) {
+			out[string(r)]++
+		}
+	}
+	return out
+}
+
+// RecordSocial rögzíti, kinek szólt az üzenet (ismert nick említése a
+// csatornán) és az emoji használatot. Csak valódi csatornaüzenetekre.
+func (xm *XPManager) RecordSocial(chanName, nick, text string) {
+	if !strings.HasPrefix(chanName, "#") || xpStatsExcludedNick(nick) {
+		return
+	}
+	from := strings.ToLower(nick)
+	emoji := countEmoji(text)
+
+	xm.Lock()
+	defer xm.Unlock()
+
+	changed := false
+	if len(emoji) > 0 {
+		if xm.socialEmoji[from] == nil {
+			xm.socialEmoji[from] = make(map[string]int)
+		}
+		for e, c := range emoji {
+			xm.socialEmoji[from][e] += c
+		}
+		changed = true
+	}
+
+	// Említés: a csatornán ismert nickek keresése a szövegben.
+	known := xm.db[strings.ToLower(chanName)]
+	if len(known) > 0 {
+		mentioned := make(map[string]bool)
+		for _, tok := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+			return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '[' || r == ']')
+		}) {
+			if tok == from || mentioned[tok] || xpStatsExcludedNick(tok) {
+				continue
+			}
+			if _, ok := known[tok]; ok {
+				mentioned[tok] = true
+			}
+		}
+		for to := range mentioned {
+			if xm.socialLinks[from] == nil {
+				xm.socialLinks[from] = make(map[string]int)
+			}
+			xm.socialLinks[from][to]++
+			changed = true
+		}
+	}
+
+	if changed {
+		xm.saveSocialUnsafe()
+		_ = xm.exportStatsUnsafe()
+	}
+}
+
+// --- Webes statisztika export: data/xp_stats.json ---
+
+type xpStatsUser struct {
+	Nick           string  `json:"nick"`
+	Channel        string  `json:"channel"`
+	XP             int     `json:"xp"`
+	Level          int     `json:"level"`
+	Rank           string  `json:"rank"`
+	Messages       int     `json:"messages"`
+	HourlyActivity [24]int `json:"hourly_activity"`
+	LastSeen       int64   `json:"last_seen"`
+}
+
+type xpStatsChannel struct {
+	Channel        string  `json:"channel"`
+	Users          int     `json:"users"`
+	TotalXP        int     `json:"total_xp"`
+	TotalMessages  int     `json:"total_messages"`
+	HourlyActivity [24]int `json:"hourly_activity"`
+}
+
+type xpStatsHour struct {
+	Hour     int `json:"hour"`
+	Messages int `json:"messages"`
+}
+
+type xpStatsLevel struct {
+	Level int `json:"level"`
+	Users int `json:"users"`
+}
+
+type xpStatsSocialNode struct {
+	Nick       string `json:"nick"`
+	Messages   int    `json:"messages"`
+	EmojiTotal int    `json:"emoji_total"`
+	TopEmoji   string `json:"top_emoji,omitempty"`
+}
+
+type xpStatsSocialLink struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Count int    `json:"count"`
+}
+
+type xpStatsSocial struct {
+	Nodes []xpStatsSocialNode `json:"nodes"`
+	Links []xpStatsSocialLink `json:"links"`
+}
+
+type xpStatsExport struct {
+	GeneratedAt       string           `json:"generated_at"`
+	StatsURL          string           `json:"stats_url"`
+	Totals            map[string]int   `json:"totals"`
+	TopWriters        []xpStatsUser    `json:"top_writers"`
+	TopXP             []xpStatsUser    `json:"top_xp"`
+	Channels          []xpStatsChannel `json:"channels"`
+	HourlyActivity    []xpStatsHour    `json:"hourly_activity"`
+	HourlyTotals      [24]int          `json:"hourly_totals"`
+	LevelDistribution []xpStatsLevel   `json:"level_distribution"`
+	Users             []xpStatsUser    `json:"users"`
+	Social            xpStatsSocial    `json:"social"`
+}
+
+// StatsFilePath az export JSON útvonala (az xp.db mellett: data/xp_stats.json).
+func (xm *XPManager) StatsFilePath() string {
+	dir := filepath.Dir(xm.dbFile)
+	if dir == "" {
+		dir = "."
+	}
+	return filepath.Join(dir, "xp_stats.json")
+}
+
+// ExportStats kiírja a data/xp_stats.json fájlt a weboldalnak.
+func (xm *XPManager) ExportStats() error {
+	xm.Lock()
+	defer xm.Unlock()
+	return xm.exportStatsUnsafe()
+}
+
+// exportStatsUnsafe: a hívónak tartania kell az xm Lock-ot.
+func (xm *XPManager) exportStatsUnsafe() error {
+	export := xpStatsExport{
+		GeneratedAt: time.Now().Format(time.RFC3339),
+		StatsURL:    XPStatsURL,
+		Totals:      map[string]int{},
+		TopWriters:  []xpStatsUser{},
+		TopXP:       []xpStatsUser{},
+		Channels:    []xpStatsChannel{},
+		Users:       []xpStatsUser{},
+	}
+
+	uniqueNicks := make(map[string]bool)
+	levelCounts := make(map[int]int)
+	totalXP, totalMessages := 0, 0
+
+	for chanName, users := range xm.db {
+		if !strings.HasPrefix(chanName, "#") {
+			continue // privát/Discord/szerver bejegyzések nem kerülnek a webstatisztikába
+		}
+		chanStats := xpStatsChannel{Channel: chanName}
+		for nick, data := range users {
+			if xpStatsExcludedNick(nick) {
+				continue
+			}
+			chanStats.Users++
+			uniqueNicks[nick] = true
+			levelCounts[data.Level]++
+			totalXP += data.XP
+			totalMessages += data.MsgCount
+			chanStats.TotalXP += data.XP
+			chanStats.TotalMessages += data.MsgCount
+			for h := 0; h < 24; h++ {
+				chanStats.HourlyActivity[h] += data.Hours[h]
+				export.HourlyTotals[h] += data.Hours[h]
+			}
+			export.Users = append(export.Users, xpStatsUser{
+				Nick:           nick,
+				Channel:        chanName,
+				XP:             data.XP,
+				Level:          data.Level,
+				Rank:           xm.GetRank(chanName, data.XP),
+				Messages:       data.MsgCount,
+				HourlyActivity: data.Hours,
+				LastSeen:       data.LastSeen,
+			})
+		}
+		if chanStats.Users > 0 {
+			export.Channels = append(export.Channels, chanStats)
+		}
+	}
+
+	sort.Slice(export.Users, func(i, j int) bool {
+		if export.Users[i].XP != export.Users[j].XP {
+			return export.Users[i].XP > export.Users[j].XP
+		}
+		if export.Users[i].Messages != export.Users[j].Messages {
+			return export.Users[i].Messages > export.Users[j].Messages
+		}
+		if export.Users[i].Nick != export.Users[j].Nick {
+			return export.Users[i].Nick < export.Users[j].Nick
+		}
+		return export.Users[i].Channel < export.Users[j].Channel
+	})
+	sort.Slice(export.Channels, func(i, j int) bool {
+		if export.Channels[i].TotalMessages != export.Channels[j].TotalMessages {
+			return export.Channels[i].TotalMessages > export.Channels[j].TotalMessages
+		}
+		return export.Channels[i].Channel < export.Channels[j].Channel
+	})
+
+	// Top írók: üzenetszám szerint; Top XP: XP szerint. Mindkettő max 20.
+	byMessages := make([]xpStatsUser, len(export.Users))
+	copy(byMessages, export.Users)
+	sort.Slice(byMessages, func(i, j int) bool {
+		if byMessages[i].Messages != byMessages[j].Messages {
+			return byMessages[i].Messages > byMessages[j].Messages
+		}
+		return byMessages[i].XP > byMessages[j].XP
+	})
+	if len(byMessages) > 20 {
+		byMessages = byMessages[:20]
+	}
+	export.TopWriters = byMessages
+	topXP := export.Users
+	if len(topXP) > 20 {
+		topXP = topXP[:20]
+	}
+	export.TopXP = topXP
+
+	for h := 0; h < 24; h++ {
+		export.HourlyActivity = append(export.HourlyActivity, xpStatsHour{Hour: h, Messages: export.HourlyTotals[h]})
+	}
+	var levels []int
+	for lvl := range levelCounts {
+		levels = append(levels, lvl)
+	}
+	sort.Ints(levels)
+	for _, lvl := range levels {
+		export.LevelDistribution = append(export.LevelDistribution, xpStatsLevel{Level: lvl, Users: levelCounts[lvl]})
+	}
+
+	// Pókháló: csomópontok (üzenetszám + emoji) és kapcsolatok.
+	{
+		msgByNick := make(map[string]int)
+		for _, u := range export.Users {
+			msgByNick[u.Nick] += u.Messages
+		}
+		nodeNicks := make(map[string]bool)
+		for from, tos := range xm.socialLinks {
+			if xpStatsExcludedNick(from) {
+				continue
+			}
+			for to, c := range tos {
+				if xpStatsExcludedNick(to) || c <= 0 {
+					continue
+				}
+				export.Social.Links = append(export.Social.Links, xpStatsSocialLink{From: from, To: to, Count: c})
+				nodeNicks[from] = true
+				nodeNicks[to] = true
+			}
+		}
+		sort.Slice(export.Social.Links, func(i, j int) bool {
+			return export.Social.Links[i].Count > export.Social.Links[j].Count
+		})
+		if len(export.Social.Links) > 200 {
+			export.Social.Links = export.Social.Links[:200]
+		}
+		// Kapcsolat nélküli top írók is látszódjanak a pókhálón.
+		for _, u := range export.TopWriters {
+			nodeNicks[u.Nick] = true
+		}
+		for nick := range nodeNicks {
+			node := xpStatsSocialNode{Nick: nick, Messages: msgByNick[nick]}
+			topCount := 0
+			for e, c := range xm.socialEmoji[nick] {
+				node.EmojiTotal += c
+				if c > topCount {
+					topCount = c
+					node.TopEmoji = e
+				}
+			}
+			export.Social.Nodes = append(export.Social.Nodes, node)
+		}
+		sort.Slice(export.Social.Nodes, func(i, j int) bool {
+			return export.Social.Nodes[i].Messages > export.Social.Nodes[j].Messages
+		})
+		if len(export.Social.Nodes) > 40 {
+			keep := make(map[string]bool)
+			export.Social.Nodes = export.Social.Nodes[:40]
+			for _, n := range export.Social.Nodes {
+				keep[n.Nick] = true
+			}
+			links := export.Social.Links[:0]
+			for _, l := range export.Social.Links {
+				if keep[l.From] && keep[l.To] {
+					links = append(links, l)
+				}
+			}
+			export.Social.Links = links
+		}
+		if export.Social.Nodes == nil {
+			export.Social.Nodes = []xpStatsSocialNode{}
+		}
+		if export.Social.Links == nil {
+			export.Social.Links = []xpStatsSocialLink{}
+		}
+	}
+
+	export.Totals["entries"] = len(export.Users)
+	export.Totals["users"] = len(uniqueNicks)
+	export.Totals["channels"] = len(export.Channels)
+	export.Totals["total_xp"] = totalXP
+	export.Totals["total_messages"] = totalMessages
+
+	data, err := json.MarshalIndent(export, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	path := xm.StatsFilePath()
+	tmpFile := path + ".tmp"
+	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmpFile, path)
+}
+
+// userLang feloldja a küldő nyelvét (!lang mentés, DB Hu/Ro, alap magyar).
+func (xp *XPPlugin) userLang(msg YnMIrC.Message) string {
+	nick := msg.Nick
+	dbLang := ""
+	if xp.adminPlugin != nil && xp.adminPlugin.Db != nil && msg.Sender != "" {
+		effNick, effHost := YnMModule.GetEffectiveNickAndHost(xp.adminPlugin, msg.Sender)
+		if nick == "" {
+			nick = effNick
+		}
+		if info, err := xp.adminPlugin.Db.GetUserInfoByHost(effHost); err == nil && info != nil {
+			dbLang = info.Lang
+		}
+	}
+	return YnMLang.ResolveUserLang(nick, dbLang)
+}
+
 // HandleMessage implements the Plugin interface
 func (xp *XPPlugin) HandleMessage(msg YnMIrC.Message) string {
 	text := strings.TrimSpace(msg.Text)
-	
-	// Handle XP commands first
-	if strings.HasPrefix(text, "!xp") || text == "!xptop" || text == "!ranks" {
-		return xp.HandleXPCommand(msg)
+	fields := strings.Fields(text)
+	if len(fields) > 0 {
+		switch strings.ToLower(fields[0]) {
+		case "!xp", "!xptop", "!topxp", "!ranks", "!rank":
+			return xp.HandleXPCommand(msg)
+		case "!stats":
+			// Sima !stats és !stats #csatorna: XP csatorna statisztika.
+			// A !stats global és más argumentum a status pluginé marad
+			// (VIP bot statisztika), ezért itt nem kezeljük.
+			if len(fields) == 1 || (len(fields) == 2 && strings.HasPrefix(fields[1], "#")) {
+				return xp.HandleXPCommand(msg)
+			}
+			return ""
+		}
 	}
-	
+
 	// Handle regular message XP gain
 	return xp.HandleXPGain(msg)
 }
 
-// HandleXPCommand handles IRC messages for XP commands
+// HandleXPCommand handles IRC messages for XP commands.
+// Parancsok: !xp [nick], !rank [nick], !xp top / !xptop / !topxp,
+// !xp stats / !stats [#csatorna], !xp ranks / !ranks.
+// A válasz nyelve a felhasználó !lang beállítása (alap: magyar).
 func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 	text := strings.TrimSpace(msg.Text)
-	
-	// XP lekérés
-	if text == "!xp" {
-		userData := xp.Manager.GetUserData(msg.Channel, msg.Nick)
-		if userData == nil {
-			return fmt.Sprintf("%s, még nincs XP-d. Írj egy kicsit a csatornán! https://bot.ynm.hu/xp", msg.Nick)
-		}
-		
-		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
-		nextLevelXP := xp.Manager.getXPForLevel(msg.Channel, userData.Level + 1)
-		progress := ""
-		
-		if nextLevelXP > 0 {
-			needed := nextLevelXP - userData.XP
-			progress = fmt.Sprintf(" (következő szintig: %d XP)", needed)
-		}
-		
-		return fmt.Sprintf("%s, XP: %d, Szint: %d, Rang: %s, Üzenetek: %d%s, https://bot.ynm.hu/xp", 
-			msg.Nick, userData.XP, userData.Level, rank, userData.MsgCount, progress)
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return ""
 	}
-	
-	// In your HandleXPCommand function, add:
-	if text == "!xp save" {
-		if err := xp.Manager.ForceSave(); err != nil {
-			return fmt.Sprintf("Save failed: %v", err)
-		}
-		return "XP database saved manually"
+	cmd := strings.ToLower(fields[0])
+	lang := xp.userLang(msg)
+	t := func(key YnMLang.MessageKey, args ...interface{}) string {
+		return YnMLang.T(lang, key, args...)
 	}
-	
-	// Debug command to check loaded data
-	if text == "!xp debug" {
-		xp.Manager.RLock()
-		totalChans := len(xp.Manager.db)
-		totalUsers := 0
-		for _, users := range xp.Manager.db {
-			totalUsers += len(users)
-		}
-		xp.Manager.RUnlock()
-		
-		// Check if file exists
-		fileExists := "NO"
-		fileSize := int64(0)
-		if info, err := os.Stat(xp.Manager.dbFile); err == nil {
-			fileExists = "YES"
-			fileSize = info.Size()
-		}
-		
-		return fmt.Sprintf("DEBUG: %d channels in memory, %d total users | File: %s exists=%s size=%d bytes", 
-			totalChans, totalUsers, xp.Manager.dbFile, fileExists, fileSize)
-	}
-	
-	// Show actual file content
-	if text == "!xp file" {
-		content, err := os.ReadFile(xp.Manager.dbFile)
-		if err != nil {
-			return fmt.Sprintf("Error reading file: %v", err)
-		}
-		lines := strings.Split(string(content), "\n")
-		preview := ""
-		count := 0
-		for _, line := range lines {
-			if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "#") {
-				preview += line + " | "
-				count++
-				if count >= 3 {
-					break
+
+	// Admin alparancsok (változatlan jogosultság: admin, 3-as szint)
+	if cmd == "!xp" && len(fields) >= 2 {
+		switch strings.ToLower(fields[1]) {
+		case "save":
+			if !xp.isAdmin(msg) {
+				return "⛔ Ehhez Admin jogosultság kell."
+			}
+			if err := xp.Manager.ForceSave(); err != nil {
+				return fmt.Sprintf("Save failed: %v", err)
+			}
+			return "XP database saved manually"
+		case "debug":
+			if !xp.isAdmin(msg) {
+				return "⛔ Ehhez Admin jogosultság kell."
+			}
+			xp.Manager.RLock()
+			totalChans := len(xp.Manager.db)
+			totalUsers := 0
+			for _, users := range xp.Manager.db {
+				totalUsers += len(users)
+			}
+			xp.Manager.RUnlock()
+			fileExists := "NO"
+			fileSize := int64(0)
+			if info, err := os.Stat(xp.Manager.dbFile); err == nil {
+				fileExists = "YES"
+				fileSize = info.Size()
+			}
+			return fmt.Sprintf("DEBUG: %d channels in memory, %d total users | File: %s exists=%s size=%d bytes | Stats: %s",
+				totalChans, totalUsers, xp.Manager.dbFile, fileExists, fileSize, xp.Manager.StatsFilePath())
+		case "file":
+			if !xp.isAdmin(msg) {
+				return "⛔ Ehhez Admin jogosultság kell."
+			}
+			content, err := os.ReadFile(xp.Manager.dbFile)
+			if err != nil {
+				return fmt.Sprintf("Error reading file: %v", err)
+			}
+			lines := strings.Split(string(content), "\n")
+			preview := ""
+			count := 0
+			for _, line := range lines {
+				if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "#") {
+					preview += line + " | "
+					count++
+					if count >= 3 {
+						break
+					}
 				}
 			}
+			return fmt.Sprintf("File has %d lines. First entries: %s", len(lines), preview)
+		case "del", "delete":
+			if !xp.isAdmin(msg) {
+				return "⛔ Az XP törléshez Admin jogosultság kell."
+			}
+			if len(fields) >= 3 {
+				targetNick := fields[2]
+				if err := xp.Manager.DeleteXP(targetNick); err != nil {
+					return fmt.Sprintf("Hiba %s törlésekor: %v", targetNick, err)
+				}
+				return fmt.Sprintf("%s XP adatai törölve lettek.", targetNick)
+			}
+			return ""
 		}
-		return fmt.Sprintf("File has %d lines. First entries: %s", len(lines), preview)
 	}
-	// Top lista
-	if text == "!xp top" || text == "!xptop" {
+
+	// Top lista: !xp top, !xptop, !topxp
+	if cmd == "!xptop" || cmd == "!topxp" || (cmd == "!xp" && len(fields) >= 2 && strings.EqualFold(fields[1], "top")) {
 		topList := xp.Manager.TopXP(msg.Channel, 10)
 		if len(topList) == 0 {
-			return "Még nincs XP adat ebben a csatornában."
+			return t(YnMLang.MsgXPNoData)
 		}
-		
-		response := "🏆 XP toplista: "
+		response := t(YnMLang.MsgXPTopTitle)
 		for i, entry := range topList {
 			medal := ""
 			switch i {
@@ -827,79 +1381,91 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 			default:
 				medal = fmt.Sprintf("%d.", i+1)
 			}
-			response += fmt.Sprintf("%s %s (%d XP, %d. szint) ", 
-				medal, entry.Nick, entry.XP, entry.Level)
+			response += t(YnMLang.MsgXPTopEntry, medal, entry.Nick, entry.XP, entry.Level)
 		}
-		return response
+		return strings.TrimSpace(response) + " " + XPStatsURL
 	}
-	
-	// Statisztikák
-	if text == "!xp stats" {
-		totalUsers, totalXP, totalMessages := xp.Manager.GetStats(msg.Channel)
+
+	// Statisztika: !xp stats, !stats, !stats #csatorna
+	if cmd == "!stats" || (cmd == "!xp" && len(fields) >= 2 && strings.EqualFold(fields[1], "stats")) {
+		channel := msg.Channel
+		if cmd == "!stats" && len(fields) == 2 && strings.HasPrefix(fields[1], "#") {
+			channel = fields[1]
+		}
+		totalUsers, totalXP, totalMessages := xp.Manager.GetStats(channel)
 		if totalUsers == 0 {
-			return "Még nincs XP adat ebben a csatornában."
+			return t(YnMLang.MsgXPNoData)
 		}
-		
-		avgXP := totalXP / totalUsers
-		avgMsg := totalMessages / totalUsers
-		
-		return fmt.Sprintf("📊 Csatorna stats: %d felhasználó, %d összes XP, %d üzenet | Átlag: %d XP/fő, %d üzenet/fő https://bot.ynm.hu/xp", 
-			totalUsers, totalXP, totalMessages, avgXP, avgMsg)
+		return t(YnMLang.MsgXPStats, channel, totalUsers, totalXP, totalMessages,
+			totalXP/totalUsers, totalMessages/totalUsers)
 	}
-	
-	// Rangok listája
-	if text == "!xp ranks" || text == "!ranks" {
+
+	// Rangok listája: !xp ranks, !ranks
+	if cmd == "!ranks" || (cmd == "!xp" && len(fields) >= 2 && strings.EqualFold(fields[1], "ranks")) {
 		chanConfig := xp.Manager.getChannelConfig(msg.Channel)
 		if len(chanConfig.Ranks) == 0 {
-			return "Nincsenek definiált rangok ebben a csatornában."
+			return t(YnMLang.MsgXPRanksNone)
 		}
-		
 		var ranks []string
 		var keys []int
 		for k := range chanConfig.Ranks {
 			keys = append(keys, k)
 		}
 		sort.Ints(keys)
-		
 		for _, xpReq := range keys {
 			ranks = append(ranks, fmt.Sprintf("%s (%d XP)", chanConfig.Ranks[xpReq], xpReq))
 		}
-		
-		return "📋 Elérhető rangok: " + strings.Join(ranks, ", ")
+		return t(YnMLang.MsgXPRanksTitle) + strings.Join(ranks, ", ") + " " + XPStatsURL
 	}
-	
-	
-	// Add this in the HandleXPCommand function, before the final return ""
-	if strings.HasPrefix(text, "!xp del ") || strings.HasPrefix(text, "!xp delete ") {
-		parts := strings.Fields(text)
-		if len(parts) >= 2 {
-			targetNick := parts[2]
-			// Add admin check here if needed
-			if err := xp.Manager.DeleteXP(targetNick); err != nil {
-				return fmt.Sprintf("Hiba %s törlésekor: %v", targetNick, err)
-			}
-			return fmt.Sprintf("%s XP adatai törölve lettek.", targetNick)
+
+	// Saját (vagy megadott nick) rang/szint: !rank [nick]
+	if cmd == "!rank" {
+		targetNick := msg.Nick
+		if len(fields) >= 2 {
+			targetNick = fields[1]
 		}
-	}
-	
-	
-	
-	// Más user XP-je
-	if strings.HasPrefix(text, "!xp ") {
-		parts := strings.Fields(text)
-		if len(parts) == 2 {
-			targetNick := parts[1]
-			userData := xp.Manager.GetUserData(msg.Channel, targetNick)
-			if userData == nil {
-				return fmt.Sprintf("%s felhasználónak nincs XP-je ebben a csatornában.", targetNick)
+		userData := xp.Manager.GetUserData(msg.Channel, targetNick)
+		if userData == nil {
+			if strings.EqualFold(targetNick, msg.Nick) {
+				return t(YnMLang.MsgXPNone, msg.Nick)
 			}
-			
-			rank := xp.Manager.GetRank(msg.Channel, userData.XP)
-			return fmt.Sprintf("%s XP-je: %d, Szint: %d, Rang: %s, Üzenetek: %d, https://bot.ynm.hu/xp", 
-				targetNick, userData.XP, userData.Level, rank, userData.MsgCount)
+			return t(YnMLang.MsgXPOtherNone, targetNick)
 		}
+		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
+		position := xp.Manager.GetPosition(msg.Channel, targetNick)
+		return t(YnMLang.MsgXPRank, targetNick, rank, userData.Level, userData.XP, userData.MsgCount, position)
 	}
-	
+
+	// Saját XP: !xp
+	if cmd == "!xp" && len(fields) == 1 {
+		userData := xp.Manager.GetUserData(msg.Channel, msg.Nick)
+		if userData == nil {
+			return t(YnMLang.MsgXPNone, msg.Nick)
+		}
+		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
+		nextLevelXP := xp.Manager.getXPForLevel(msg.Channel, userData.Level+1)
+		progress := ""
+		if nextLevelXP > 0 {
+			needed := nextLevelXP - userData.XP
+			if needed < 0 {
+				needed = 0
+			}
+			progress = t(YnMLang.MsgXPNextLevel, needed)
+		}
+		return t(YnMLang.MsgXPSelf, msg.Nick, userData.XP, userData.Level, rank, userData.MsgCount, progress)
+	}
+
+	// Más user XP-je: !xp <nick>
+	if cmd == "!xp" && len(fields) == 2 {
+		targetNick := fields[1]
+		userData := xp.Manager.GetUserData(msg.Channel, targetNick)
+		if userData == nil {
+			return t(YnMLang.MsgXPOtherNone, targetNick)
+		}
+		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
+		return t(YnMLang.MsgXPOther, targetNick, userData.XP, userData.Level, rank, userData.MsgCount)
+	}
+
 	return ""
 }
 
@@ -909,25 +1475,28 @@ func (xp *XPPlugin) HandleXPGain(msg YnMIrC.Message) string {
 	if strings.HasPrefix(msg.Text, "!") || len(strings.TrimSpace(msg.Text)) < 3 {
 		return ""
 	}
-	
+
+	// Ki kivel beszél + emoji gyűjtés a webes pókhálóhoz.
+	xp.Manager.RecordSocial(msg.Channel, msg.Nick, msg.Text)
+
 	// Csatorna specifikus XP mennyiség
 	chanConfig := xp.Manager.getChannelConfig(msg.Channel)
-	
+
 	newXP, levelUp, err := xp.Manager.AddXP(msg.Channel, msg.Nick, chanConfig.XPPerMsg)
 	if err != nil {
 		return ""
 	}
-	
-	// Level up üzenet
+
+	// Level up üzenet a felhasználó nyelvén
 	if levelUp {
 		userData := xp.Manager.GetUserData(msg.Channel, msg.Nick)
 		if userData != nil {
 			rank := xp.Manager.GetRank(msg.Channel, userData.XP)
-			return fmt.Sprintf("🎉 Gratulálok %s! Elérted a %d. szintet! (%d XP, %s rang) https://bot.ynm.hu/xp", 
+			return YnMLang.T(xp.userLang(msg), YnMLang.MsgXPLevelUp,
 				msg.Nick, userData.Level, newXP, rank)
 		}
 	}
-	
+
 	return ""
 }
 
@@ -941,10 +1510,16 @@ func (xm *XPManager) Shutdown() {
 	if xm.backupTicker != nil {
 		xm.backupTicker.Stop()
 	}
-	
+	if xm.statsTicker != nil {
+		xm.statsTicker.Stop()
+	}
+
 	// Final save with proper error handling
 	if err := xm.save(); err != nil {
 		log.Printf("XP final save error: %v", err)
+	}
+	if err := xm.ExportStats(); err != nil {
+		log.Printf("XP final stats export error: %v", err)
 	}
 }
 
@@ -966,5 +1541,5 @@ func (xm *XPManager) ForceSave() error {
 	if err := xm.save(); err != nil {
 		return err
 	}
-	return nil
+	return xm.ExportStats()
 }

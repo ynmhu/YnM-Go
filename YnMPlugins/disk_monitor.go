@@ -26,6 +26,7 @@ import (
 
 	"github.com/shirou/gopsutil/disk"
 
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 )
 
@@ -42,6 +43,15 @@ type DiskMonitorConfig struct {
 	CheckInterval int      `yaml:"check_interval"` // perc
 	ConfirmChecks int      `yaml:"confirm_checks"`
 	MChan         []string `yaml:"MChan"`
+	// Lemez telítettség (Radarr/Sonarr API health/root folder alapján)
+	CapacityWarnPercent  float64  `yaml:"capacity_warn_percent"`
+	CapacityCritPercent  float64  `yaml:"capacity_crit_percent"`
+	CapacityWarnFreeGB   float64  `yaml:"capacity_warn_free_gb"`
+	CapacityCritFreeGB   float64  `yaml:"capacity_crit_free_gb"`
+	CapacityChannels     []string `yaml:"capacity_channels"`
+	CapacityMention      string   `yaml:"capacity_mention"`
+	CapacityEveningStart int      `yaml:"capacity_evening_start"`
+	CapacityEveningEnd   int      `yaml:"capacity_evening_end"`
 }
 
 // --------------------------------------------------
@@ -60,6 +70,10 @@ type DiskMonitorPlugin struct {
 	stopChan      chan struct{}
 	stopOnce      sync.Once
 	checkInterval time.Duration
+	arr           YnMConfig.ArrConfig
+	trans         YnMConfig.TransmissionConfig
+	capacityState diskCapacityState
+	lastCapacity  map[string]diskCapacity
 }
 
 // --------------------------------------------------
@@ -100,6 +114,28 @@ func LoadDiskMonitorConfig() (*DiskMonitorConfig, error) {
 			config.SmartctlPath = "smartctl"
 		}
 	}
+	if config.CapacityWarnPercent <= 0 {
+		config.CapacityWarnPercent = 95
+	}
+	if config.CapacityCritPercent <= 0 {
+		config.CapacityCritPercent = 98
+	}
+	if config.CapacityWarnFreeGB <= 0 {
+		config.CapacityWarnFreeGB = 20
+	}
+	if config.CapacityCritFreeGB <= 0 {
+		config.CapacityCritFreeGB = 10
+	}
+	if len(config.CapacityChannels) == 0 {
+		config.CapacityChannels = []string{"#Magyar", "#YnM"}
+	}
+	if config.CapacityMention == "" {
+		config.CapacityMention = "@Márkus Lajos"
+	}
+	if config.CapacityEveningStart == 0 && config.CapacityEveningEnd == 0 {
+		config.CapacityEveningStart = 18
+		config.CapacityEveningEnd = 20
+	}
 	if config.LogFile == "" {
 		config.LogFile = "./data/diskmonitor.log"
 	}
@@ -111,7 +147,7 @@ func LoadDiskMonitorConfig() (*DiskMonitorConfig, error) {
 // PLUGIN LÉTREHOZÁS
 // --------------------------------------------------
 
-func NewDiskMonitorPlugin(bot *YnMIrC.Client, channels []string) (*DiskMonitorPlugin, error) {
+func NewDiskMonitorPlugin(bot *YnMIrC.Client, channels []string, arr YnMConfig.ArrConfig, trans YnMConfig.TransmissionConfig) (*DiskMonitorPlugin, error) {
 	config, err := LoadDiskMonitorConfig()
 	if err != nil {
 		return nil, err
@@ -126,7 +162,11 @@ func NewDiskMonitorPlugin(bot *YnMIrC.Client, channels []string) (*DiskMonitorPl
 		lastStatus:    make(map[string]bool),
 		stopChan:      make(chan struct{}),
 		checkInterval: time.Duration(config.CheckInterval) * time.Minute,
+		arr:           arr,
+		trans:         trans,
+		lastCapacity:  make(map[string]diskCapacity),
 	}
+	p.loadCapacityState()
 
 	p.clearLogFile()
 
@@ -187,6 +227,8 @@ func (p *DiskMonitorPlugin) checkDisks() {
 		ok := p.checkSmart(device)
 		p.evaluate("smart:"+device, fmt.Sprintf("SMART %s", device), ok)
 	}
+
+	p.checkCapacity()
 }
 
 // checkMount ellenőrzi, hogy a mountpoint fel van-e csatolva és olvasható-e.
@@ -350,6 +392,11 @@ func (p *DiskMonitorPlugin) HandleMessage(msg YnMIrC.Message) string {
 		lines = append(lines, fmt.Sprintf("%s %s(SMART)", icon, device))
 	}
 
+	for _, mount := range p.config.Mounts {
+		if c, ok := p.lastCapacity[mount]; ok {
+			lines = append(lines, formatDiskCapacity(c))
+		}
+	}
 	if len(lines) == 0 {
 		return "Nincs beállított lemez a figyeléshez."
 	}

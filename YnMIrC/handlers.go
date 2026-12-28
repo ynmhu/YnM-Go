@@ -204,13 +204,11 @@ func (c *Client) readLoop() {
 			continue
 		}
 
-		line = stripIRCTags(line)
-
 		receivedTime := time.Now()
 
-		// Ping-Pong
-		if strings.HasPrefix(line, "PING ") {
-			pong := strings.Replace(line, "PING", "PONG", 1)
+		// Ping-Pong (taggel érkező PING esetén is)
+		if stripped := stripIRCTags(line); strings.HasPrefix(stripped, "PING ") {
+			pong := strings.Replace(stripped, "PING", "PONG", 1)
 
 			if err := c.SendRaw(pong); err != nil {
 				log.Printf("❌ PONG küldési hiba [%s]: %v", c.config.Server, err)
@@ -235,13 +233,197 @@ func (c *Client) readLoop() {
 
 
 func stripIRCTags(line string) string {
-    if strings.HasPrefix(line, "@") {
-        if i := strings.IndexByte(line, ' '); i != -1 {
-            return line[i+1:]
-        }
-    }
-    return line
+    _, rest := parseIRCTags(line)
+    return rest
 }
+
+// ─────────────────────── IRCv3 tagek / history replay ─────────────────────────
+
+// parseIRCTags leválasztja a sor eleji @tag=value;tag2=value2 részt.
+// A tageket NEM dobjuk el: a batch/time tag jelöli a history
+// visszajátszást, amit parancsként tilos újra lefuttatni.
+func parseIRCTags(line string) (map[string]string, string) {
+	if !strings.HasPrefix(line, "@") {
+		return nil, line
+	}
+	i := strings.IndexByte(line, ' ')
+	if i == -1 {
+		return nil, line
+	}
+	tags := make(map[string]string)
+	for _, part := range strings.Split(line[1:i], ";") {
+		if part == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(part, "=")
+		tags[strings.ToLower(k)] = unescapeTagValue(v)
+	}
+	return tags, line[i+1:]
+}
+
+func unescapeTagValue(v string) string {
+	if !strings.Contains(v, "\\") {
+		return v
+	}
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		if v[i] == '\\' && i+1 < len(v) {
+			i++
+			switch v[i] {
+			case ':':
+				b.WriteByte(';')
+			case 's':
+				b.WriteByte(' ')
+			case '\\':
+				b.WriteByte('\\')
+			case 'r':
+				b.WriteByte('\r')
+			case 'n':
+				b.WriteByte('\n')
+			default:
+				b.WriteByte(v[i])
+			}
+			continue
+		}
+		b.WriteByte(v[i])
+	}
+	return b.String()
+}
+
+// isCommandLike: parancsnak látszó szöveg (!-vel kezdődik, vagy a
+// "kapu ..." alak, ami ! nélkül is kaput nyitna).
+func isCommandLike(text string) bool {
+	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "!") {
+		return true
+	}
+	fields := strings.Fields(strings.ToLower(t))
+	return len(fields) > 0 && fields[0] == "kapu"
+}
+
+// isReplayMessage eldönti, hogy az üzenet régi, visszajátszott
+// history-e, amit nem szabad parancsként feldolgozni.
+func (c *Client) isReplayMessage(msg *Message, receivedTime time.Time) bool {
+	// 1) CHATHISTORY batch tag: egyértelmű visszajátszás.
+	if id := msg.Tags["batch"]; id != "" {
+		c.mu.RLock()
+		batchType := c.activeBatches[id]
+		c.mu.RUnlock()
+		if strings.Contains(strings.ToLower(batchType), "chathistory") {
+			return true
+		}
+	}
+
+	// 2) server-time tag: belépés/csatlakozás előtti időbélyeg, vagy
+	//    jóval a megérkezés előtti üzenet = régi, nem élő parancs.
+	if !msg.ServerTime.IsZero() {
+		c.mu.RLock()
+		cutoff := c.connectedAt
+		if joined, ok := c.channelJoinedAt[strings.ToLower(msg.Channel)]; ok {
+			cutoff = joined
+		}
+		c.mu.RUnlock()
+		if !cutoff.IsZero() && msg.ServerTime.Before(cutoff.Add(-2*time.Second)) {
+			return true
+		}
+		if msg.ServerTime.Before(receivedTime.Add(-2 * time.Minute)) {
+			return true
+		}
+		return false
+	}
+
+	// 3) Tag nélküli szerver (nem támogatja a batch/server-time CAP-et):
+	//    saját belépés után rövid ideig a parancsnak látszó csatorna-
+	//    üzeneteket history visszajátszásnak vesszük, hogy pl. egy régi
+	//    "!kapu nyit" ne nyissa ki újra a kaput minden restartnál.
+	if len(msg.Tags) == 0 && c.IsChannel(msg.Channel) && isCommandLike(msg.Text) {
+		c.mu.RLock()
+		joined, ok := c.channelJoinedAt[strings.ToLower(msg.Channel)]
+		c.mu.RUnlock()
+		if ok && receivedTime.Sub(joined) < 10*time.Second {
+			return true
+		}
+	}
+	return false
+}
+
+// handleBatchLine a BATCH +id/-id sorokat kezeli (chathistory jelölés).
+func (c *Client) handleBatchLine(line string) bool {
+	parts := strings.Fields(line)
+	if len(parts) < 3 || parts[1] != "BATCH" {
+		return false
+	}
+	ref := parts[2]
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.activeBatches == nil {
+		c.activeBatches = make(map[string]string)
+	}
+	switch {
+	case strings.HasPrefix(ref, "+"):
+		batchType := ""
+		if len(parts) >= 4 {
+			batchType = parts[3]
+		}
+		c.activeBatches[strings.TrimPrefix(ref, "+")] = batchType
+	case strings.HasPrefix(ref, "-"):
+		delete(c.activeBatches, strings.TrimPrefix(ref, "-"))
+	}
+	return true
+}
+
+// handleCAPLine a CAP ACK/NAK válaszokat kezeli. A batch+server-time
+// kérés NAK-ja esetén csak-sasl kéréssel próbálkozunk újra, különben
+// CAP END-del zárjuk az egyeztetést, hogy a regisztráció haladjon.
+func (c *Client) handleCAPLine(line string) bool {
+	parts := strings.Fields(line)
+	capIdx := -1
+	for i, p := range parts {
+		if p == "CAP" {
+			capIdx = i
+			break
+		}
+	}
+	if capIdx == -1 || capIdx+2 >= len(parts) {
+		return false
+	}
+	sub := strings.ToUpper(parts[capIdx+2])
+	if sub != "ACK" && sub != "NAK" {
+		// LS/NEW/DEL stb.: nem kérünk ilyet, csak nyugtázzuk.
+		return true
+	}
+	caps := make(map[string]bool)
+	for _, p := range parts[capIdx+3:] {
+		caps[strings.ToLower(strings.TrimPrefix(p, ":"))] = true
+	}
+	if sub == "ACK" {
+		if c.useSASL && caps["sasl"] {
+			c.SendRaw("AUTHENTICATE PLAIN")
+		} else {
+			if c.useSASL {
+				log.Println("⚠️ SASL CAP nem elérhető, CAP END, NickServ fallback marad")
+			}
+			c.SendRaw("CAP END")
+		}
+		return true
+	}
+	// NAK
+	c.mu.Lock()
+	fallback := c.capHistoryRequested && !c.capFallbackTried && c.useSASL
+	if fallback {
+		c.capFallbackTried = true
+		c.capHistoryRequested = false
+	}
+	c.mu.Unlock()
+	if fallback {
+		log.Println("⚠️ batch/server-time CAP elutasítva, újra csak sasl kéréssel")
+		c.SendRaw("CAP REQ :sasl")
+	} else {
+		c.SendRaw("CAP END")
+	}
+	return true
+}
+
 // ─────────────────────── Message Handling ─────────────────────────
 
 func extractNickFromPrefix(prefix string) string {
@@ -253,6 +435,13 @@ func extractNickFromPrefix(prefix string) string {
 
 
 func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
+    tags, line := parseIRCTags(line)
+    if c.handleBatchLine(line) {
+        return
+    }
+    if c.handleCAPLine(line) {
+        return
+    }
     // DEBUG: MODE üzenetek detektálása
     if strings.Contains(line, " MODE ") {
      //   fmt.Printf("[DEBUG] MODE üzenet érkezett: %s\n", line)
@@ -437,8 +626,23 @@ func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
 // ========== PRIVMSG FELDOLGOZÁS ==========
 if msg := parseMessage(line); msg != nil {
     msg.Time = receivedTime
+    msg.Tags = tags
+    if ts := tags["time"]; ts != "" {
+        if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+            msg.ServerTime = parsed
+        }
+    }
 
     if msg.Command == "PRIVMSG" {
+        // History visszajátszás (belépés előtti régi üzenet) soha nem
+        // futhat le parancsként: pl. régi "!kapu nyit" restart után.
+        msg.Replay = c.isReplayMessage(msg, receivedTime)
+        if msg.Replay {
+            if isCommandLike(msg.Text) {
+                log.Printf("[IRC HISTORY] Régi parancs figyelmen kívül hagyva: %s %s %q", msg.Nick, msg.Channel, msg.Text)
+            }
+            return
+        }
         target := msg.Params[0]
         message := msg.Params[1]
         isPrivate := !c.IsChannel(target)
@@ -694,7 +898,11 @@ func (c *Client) handleJoin(line string) {
     ch.AddUser(nick, hostmask, "")
 
     // If it's us joining, mark the channel as joined
-    if nick == c.nick {
+    if strings.EqualFold(nick, c.nick) {
+        if c.channelJoinedAt == nil {
+            c.channelJoinedAt = make(map[string]time.Time)
+        }
+        c.channelJoinedAt[strings.ToLower(channel)] = time.Now()
         if c.OnChannelJoined != nil {
             c.OnChannelJoined(channel)
         }
@@ -846,10 +1054,13 @@ func (c *Client) handlePart(line string) {
 
 	prefix := strings.TrimPrefix(parts[0], ":")
 	nick, _ := parseNickHostmask(prefix)
-	if strings.EqualFold(nick, c.nick) {
-    return
-	}
 	channel := parts[2]
+	if strings.EqualFold(nick, c.nick) {
+		c.mu.Lock()
+		delete(c.channelJoinedAt, strings.ToLower(channel))
+		c.mu.Unlock()
+		return
+	}
 	
 	reason := ""
 	if len(parts) == 4 {
@@ -1397,13 +1608,7 @@ func (c *Client) handleSASL(line string) bool {
 		return false
 	}
 	
-	// Handle CAP ACK for SASL
-	if strings.Contains(line, "CAP * ACK") && strings.Contains(line, "sasl") {
-		//fmt.Println("🔑 SASL capability acknowledged, starting authentication...")
-		c.SendRaw("AUTHENTICATE PLAIN")
-		return true
-	}
-	
+	// CAP ACK/NAK: handleCAPLine kezeli (batch/server-time/sasl).
 	// Handle AUTHENTICATE + response
 	if strings.Contains(line, "AUTHENTICATE +") {
 		//fmt.Println("🔑 Sending SASL credentials...")
@@ -1417,10 +1622,7 @@ func (c *Client) handleSASL(line string) bool {
 	if strings.Contains(line, " 903 ") {
 		//log.Println("✔️ SASL autentikáció sikeres")
 		c.SendRaw("CAP END")
-		
-		c.SendRaw(fmt.Sprintf("NICK %s", c.config.NickName))
-		c.SendRaw(fmt.Sprintf("USER %s 0 * :%s", c.config.UserName, c.config.RealName))
-		
+
 		c.mu.Lock()
 		c.loggedIn = true
 		c.mu.Unlock()
@@ -1461,9 +1663,8 @@ func (c *Client) handleSASL(line string) bool {
 			c.OnLoginFailed("SASL authentication failed")  
 		}
 		
-		// Fallback to normal registration
-		c.SendRaw(fmt.Sprintf("NICK %s", c.config.NickName))
-		c.SendRaw(fmt.Sprintf("USER %s 0 * :%s", c.config.UserName, c.config.RealName))
+		// NICK/USER már elment a Connect()-ben, CAP END után a
+		// regisztráció SASL nélkül folytatódik (NickServ fallback).
 		return true
 	}
 	

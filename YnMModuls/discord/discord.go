@@ -15,6 +15,8 @@ package discord
 import (
   //  "log"
 	"strings"
+	"sync"
+	"log"
     "github.com/bwmarrin/discordgo"
     "git.ynm.hu/markus/YnM-Go/YnMIrC" 
 )
@@ -25,6 +27,8 @@ type DiscordAdapter struct {
     Token          string
     Session        *discordgo.Session
     MessageHandler func(channelID, authorID, content string)
+    mu             sync.Mutex
+    disabled       bool
 }
 
 func (d *DiscordAdapter) Start() error {
@@ -68,8 +72,24 @@ func (d *DiscordAdapter) Start() error {
 }
 
 func (d *DiscordAdapter) SendMessage(channelID, message string) error {
+    d.mu.Lock()
+    if d.disabled {
+        d.mu.Unlock()
+        return nil
+    }
+    d.mu.Unlock()
     if d.Session != nil {
         _, err := d.Session.ChannelMessageSend(channelID, message)
+        if err != nil && strings.Contains(err.Error(), "401") {
+            d.mu.Lock()
+            first := !d.disabled
+            d.disabled = true
+            d.mu.Unlock()
+            if first {
+                log.Printf("⚠️ Discord token érvénytelen (401), Discord küldés kikapcsolva újraindításig. Új Discord bot token kell a configba.")
+            }
+            return nil
+        }
         return err
     }
     return nil

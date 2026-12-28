@@ -16,67 +16,79 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"os"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
-	 "sync"
-	"path/filepath"
 
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-		"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
 var modeStates = make(map[string]map[string]map[string]bool)
 var modeStatesMutex sync.RWMutex
 
-
 func (bm *BotManagerPlugin) HandleMessage(msg YnMIrC.Message) string {
-    text := msg.Text
+	text := msg.Text
 
-    // ✅ SZERVER ÜZENETEK SZŰRÉSE
-    if msg.Nick == "irc.ynm.hu" || strings.Contains(msg.Sender, "irc.ynm.hu") {
-        return ""
-    }
+	// ✅ SZERVER ÜZENETEK SZŰRÉSE
+	if msg.Nick == "irc.ynm.hu" || strings.Contains(msg.Sender, "irc.ynm.hu") {
+		return ""
+	}
 
-    // ✅ CSAK CSATORNA ÜZENETEKET KEZELJÜK A BOTMANAGERBEN!
- //   isPrivate := !strings.HasPrefix(msg.Channel, "#")
- //   if isPrivate {
-  //      log.Printf("🔇 [BOTMANAGER] Privát üzenet ignorálva (socket handler dolga): %s -> %s", msg.Nick, text)
-  //      return ""
-  //  }
+	// ✅ CSAK CSATORNA ÜZENETEKET KEZELJÜK A BOTMANAGERBEN!
+	//   isPrivate := !strings.HasPrefix(msg.Channel, "#")
+	//   if isPrivate {
+	//      log.Printf("🔇 [BOTMANAGER] Privát üzenet ignorálva (socket handler dolga): %s -> %s", msg.Nick, text)
+	//      return ""
+	//  }
 
+	// ✅ CSAK "!bot" PARANCSOKAT KEZELJÜK TOVÁBB
+	if !strings.HasPrefix(text, "!bot") {
+		return "" // ⬅️ Más parancsokat továbbengedjük
+	}
 
-    // ✅ CSAK "!bot" PARANCSOKAT KEZELJÜK TOVÁBB
-    if !strings.HasPrefix(text, "!bot") {
-        return "" // ⬅️ Más parancsokat továbbengedjük
-    }
+	// Jogosultság: list/status admin+ (3), start/stop/restart/kill owner (4)
+	if bm.adminPlugin == nil {
+		return ""
+	}
+	nick, hostmask := YnMModule.GetEffectiveNickAndHost(bm.adminPlugin, msg.Sender)
+	sub := ""
+	if f := strings.Fields(text); len(f) > 1 {
+		sub = f[1]
+	}
+	minLevel := 4
+	if sub == "list" || sub == "status" {
+		minLevel = 3
+	}
+	if !YnMModule.HasMinAdminLevelWithDB(bm.adminPlugin.Db, nick, hostmask, msg.Channel, minLevel) {
+		return "⛔ A !bot parancshoz " + map[int]string{3: "Admin", 4: "Owner"}[minLevel] + " jogosultság kell."
+	}
 
-    raw := strings.TrimPrefix(text, "!")
-    parts := strings.Split(raw, " ")
+	raw := strings.TrimPrefix(text, "!")
+	parts := strings.Split(raw, " ")
 
-    if len(parts) == 0 {
-        return ""
-    }
+	if len(parts) == 0 {
+		return ""
+	}
 
-    cmd := parts[0]
-    args := []string{}
-    if len(parts) > 1 {
-        args = parts[1:]
-    }
+	cmd := parts[0]
+	args := []string{}
+	if len(parts) > 1 {
+		args = parts[1:]
+	}
 
-    // Aszinkron kezelés
-    go func() {
-        bm.HandleCommand(msg.Channel, msg.Nick, cmd, args)
-    }()
+	// Aszinkron kezelés
+	go func() {
+		bm.HandleCommand(msg.Channel, msg.Nick, cmd, args)
+	}()
 
-    return ""
+	return ""
 }
-
-
-
 
 func (bm *BotManagerPlugin) HandleCommand(channel, nick, cmd string, args []string) {
 	if cmd != "bot" {
@@ -113,21 +125,21 @@ func (bm *BotManagerPlugin) HandleCommand(channel, nick, cmd string, args []stri
 			return
 		}
 		bm.cmdRestart(channel, args[1])
-		
+
 	// ✅ ÚJ: KILL PARANCS
 	case "kill":
 		if len(args) < 2 {
 			bm.bot.SendMessage(channel, "Használat: !bot kill <név|all>")
 			return
 		}
-		
+
 		target := args[1]
 		if target == "all" {
 			bm.cmdKillAll(channel)
 		} else {
 			bm.cmdKill(channel, target)
 		}
-		
+
 	default:
 		bm.bot.SendMessage(channel, "Ismeretlen parancs. Használat: !bot <list|status|start|stop|restart|kill>")
 	}
@@ -138,14 +150,14 @@ func (bm *BotManagerPlugin) cmdKill(channel, name string) {
 	bm.mutex.RLock()
 	slave, exists := bm.slaves[name]
 	bm.mutex.RUnlock()
-	
+
 	if !exists {
 		bm.bot.SendMessage(channel, fmt.Sprintf("❌ Slave bot '%s' nem található.", name))
 		return
 	}
-	
+
 	bm.bot.SendMessage(channel, fmt.Sprintf("💀 Slave bot '%s' erőszakos leállítása...", name))
-	
+
 	go func() {
 		err := bm.forceKillSlave(name, slave)
 		if err != nil {
@@ -160,24 +172,24 @@ func (bm *BotManagerPlugin) cmdKill(channel, name string) {
 // ✅ ÚJ FÜGGVÉNY: Minden slave erőszakos leállítása
 func (bm *BotManagerPlugin) cmdKillAll(channel string) {
 
-    bm.bot.SendMessage(channel, "💀 ÖSSZES SLAVE LEÁLLÍTÁSA (pkill -9 slave)...")
+	bm.bot.SendMessage(channel, "💀 ÖSSZES SLAVE LEÁLLÍTÁSA (pkill -9 slave)...")
 
-    go func() {
-        cmd := exec.Command("pkill", "-9", "slave")
+	go func() {
+		cmd := exec.Command("pkill", "-9", "slave")
 
-        if err := cmd.Run(); err != nil {
-            bm.bot.SendMessage(channel, "❌ Hiba a slave kilövésénél: " + err.Error())
-            return
-        }
+		if err := cmd.Run(); err != nil {
+			bm.bot.SendMessage(channel, "❌ Hiba a slave kilövésénél: "+err.Error())
+			return
+		}
 
-        bm.bot.SendMessage(channel, "✅ Minden slave kilőve (pkill -9 slave).")
-    }()
+		bm.bot.SendMessage(channel, "✅ Minden slave kilőve (pkill -9 slave).")
+	}()
 }
 
 // ✅ ÚJ FÜGGVÉNY: Erőszakos kill megvalósítás
 func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) error {
 	log.Printf("💀 Force killing slave: %s (PID: %d)", name, slave.PID)
-	
+
 	// 1. Socket kapcsolat bezárása
 	bm.mutex.Lock()
 	if slave.Conn != nil {
@@ -186,10 +198,10 @@ func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) err
 		log.Printf("🔌 Socket closed: %s", name)
 	}
 	bm.mutex.Unlock()
-	
+
 	// 2. Process kill
 	killed := false
-	
+
 	// 2a. Process object használata
 	if slave.Process != nil {
 		log.Printf("💀 Killing via Process object: %s (PID: %d)", name, slave.PID)
@@ -200,7 +212,7 @@ func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) err
 			log.Printf("✅ Process killed via object: %s", name)
 		}
 	}
-	
+
 	// 2b. PID alapú kill (ha Process object nem működött)
 	if !killed && slave.PID > 0 {
 		log.Printf("💀 Killing via PID: %s (PID: %d)", name, slave.PID)
@@ -217,7 +229,7 @@ func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) err
 			}
 		}
 	}
-	
+
 	// 2c. pkill fallback (ha minden más sikertelen)
 	if !killed && slave.PID > 0 {
 		log.Printf("💀 Using pkill fallback: %s", name)
@@ -229,12 +241,12 @@ func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) err
 			log.Printf("✅ Process killed via pkill: %s", name)
 		}
 	}
-	
+
 	// 3. Slave törlése a nyilvántartásból
 	bm.mutex.Lock()
 	delete(bm.slaves, name)
 	bm.mutex.Unlock()
-	
+
 	if killed {
 		log.Printf("✅ Slave '%s' sikeresen kilőve", name)
 		return nil
@@ -242,37 +254,10 @@ func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) err
 		return fmt.Errorf("nem sikerült kilőni a slave bot-ot (PID: %d)", slave.PID)
 	}
 }
+// sendReplyToSlave is the legacy channel announcement path. User command
+// replies use sendReplyToSlaveMode with the profile reply mode instead.
 func (bm *BotManagerPlugin) sendReplyToSlave(botName, channel, reply string) {
-	bm.mutex.RLock()
-	slave, exists := bm.slaves[botName]
-	bm.mutex.RUnlock()
-	
-	if !exists || slave.Conn == nil {
-		log.Printf("⚠️ Nem lehet válaszolni: %s (nincs kapcsolat)", botName)
-		return
-	}
-	
-	replyMsg := map[string]string{
-		"type":    "reply",
-		"channel": channel,
-		"reply":   reply,
-		"user":    "",
-	}
-	
-	data, err := json.Marshal(replyMsg)
-	if err != nil {
-		log.Printf("❌ Reply JSON marshal hiba: %v", err)
-		return
-	}
-	
-	_, err = slave.Conn.Write(append(data, '\n'))
-	if err != nil {
-		log.Printf("❌ Reply küldési hiba (%s): %v", botName, err)
-		slave.Conn.Close()
-		slave.Conn = nil
-	} else {
-		log.Printf("📤 Válasz elküldve slave-nek [%s/%s]: %s", botName, channel, reply)
-	}
+	bm.sendReplyToSlaveMode(botName, channel, "", "channel", reply)
 }
 
 func (bm *BotManagerPlugin) registerSlaveConnection(botName string, conn net.Conn) {
@@ -305,7 +290,7 @@ func (bm *BotManagerPlugin) registerSlaveConnection(botName string, conn net.Con
 			return
 		}
 	}
-	
+
 	go bm.saveState()
 }
 
@@ -323,89 +308,105 @@ func (bm *BotManagerPlugin) handleStatusUpdate(botName string, data interface{})
 }
 
 func (bm *BotManagerPlugin) handleLoginCommand(botName, channel, user, hostmask, message string) {
-    log.Printf("🔐 Login attempt - bot: %s, sender: %s, hostmask: %s, message: %s", 
-        botName, user, hostmask, message)
-    
-    parts := strings.Fields(message)
-    
-    if len(parts) < 3 {
-        bm.sendLoginResponse(botName, channel, user, false, "Használat: login <felhasználónév> <jelszó>")
-        return
-    }
-    
-    targetUsername := parts[1]
-    password := strings.Join(parts[2:], " ")
-    
-    log.Printf("🔐 Login details - username: %s, password: %s", targetUsername, password)
-    
-    // ✅ owner PLUGIN SESSION LÉTREHOZÁSA (de NE küldje a bot az üzenetet!)
-    if bm.adminPlugin != nil {
-        // Jelszó ellenőrzés
-        valid, err := bm.adminPlugin.Db.VerifyPassword(targetUsername, password)
-        if err != nil || !valid {
-            log.Printf("🔐 ❌ Sikertelen login: %s as %s", user, targetUsername)
-            bm.sendLoginResponse(botName, channel, user, false, "Hibás jelszó!")
-            return
-        }
-        
-        // Session létrehozása
-        simplifiedHostmask := YnMModule.SimplifyHostmask(hostmask)
-        sessionID, sessionKey := bm.adminPlugin.CreateSession(simplifiedHostmask, targetUsername)
-        _ = sessionID // használatlan
-        
-        log.Printf("🔐 ✅ Sikeres login: %s as %s (session: %s)", user, targetUsername, sessionKey)
-        
-        // ✅ VÁLASZ KÜLDÉSE A SLAVE BOTNAK (nem a master botnak!)
-        successMsg := fmt.Sprintf("✅ Sikeres bejelentkezés %s felhasználóként!\nSession Key: %s (24 óráig érvényes)", 
-            targetUsername, sessionKey)
-        bm.sendLoginResponse(botName, channel, user, true, successMsg)
-        
-    } else {
-        log.Printf("🔐 ❌ owner plugin nincs inicializálva!")
-        bm.sendLoginResponse(botName, channel, user, false, "Login rendszer nem elérhető!")
-    }
+	log.Printf("🔐 Login attempt - bot: %s, sender: %s, hostmask: %s, message: %s",
+		botName, user, hostmask, redactLogin(message))
+
+	parts := strings.Fields(message)
+
+	if len(parts) < 3 {
+		bm.sendLoginResponse(botName, channel, user, false, "Használat: login <felhasználónév> <jelszó>")
+		return
+	}
+
+	targetUsername := parts[1]
+	password := strings.Join(parts[2:], " ")
+
+	log.Printf("🔐 Login details - username: %s (password not logged)", targetUsername)
+
+	if bm.loginRateLimited(botName, hostmask) {
+		bm.sendLoginResponse(botName, channel, user, false, "Túl sok sikertelen próbálkozás, várj 10 percet.")
+		return
+	}
+	if bm.adminPlugin != nil {
+		// Canonical account name (markus -> Markus), password check on it.
+		canonical := targetUsername
+		if info, err := bm.adminPlugin.Db.GetUserInfoByNick(targetUsername); err == nil && info != nil {
+			canonical = info.Nick
+		}
+		valid, err := bm.adminPlugin.Db.VerifyPassword(canonical, password)
+		if err != nil || !valid {
+			bm.recordLoginFail(botName, hostmask)
+			log.Printf("🔐 ❌ Sikertelen login: %s as %s on %s", user, canonical, botName)
+			bm.sendLoginResponse(botName, channel, user, false, "Hibás felhasználónév vagy jelszó!")
+			return
+		}
+		bm.clearLoginFails(botName, hostmask)
+		bm.mutex.RLock()
+		cfg := bm.config.Slaves[botName]
+		bm.mutex.RUnlock()
+		network := cfg.NetworkName(botName)
+		bm.setSession(botName, network, canonical, user, hostmask)
+		bm.clearDenialNotice(botName, user, hostmask)
+		hostSaved := false
+		if cfg.RememberHostEnabled() {
+			// Márkus kérése: bejelentkezés után mentse a hostot a fiókhoz,
+			// így legközelebb host alapján is ugyanaz a (globális) jog jár.
+			if err := bm.adminPlugin.Db.AddUserHost(canonical, YnMModule.SimplifyHostmask(hostmask)); err == nil {
+				hostSaved = true
+			} else if strings.Contains(err.Error(), "már hozzá van adva") {
+				hostSaved = true
+			} else {
+				log.Printf("⚠️ Host mentés sikertelen (%s/%s): %v", botName, canonical, err)
+			}
+		}
+		_, role, _ := bm.effectiveRole(botName, user, hostmask, "")
+		if role == "" {
+			role = "user"
+		}
+		msg := fmt.Sprintf("✅ Sikeres bejelentkezés %s felhasználóként ezen a hálózaton (%s), jog: %s.", canonical, network, role)
+		if hostSaved {
+			msg += " Hostod mentve a fiókodhoz."
+		}
+		bm.sendLoginResponse(botName, channel, user, true, msg)
+	} else {
+		bm.sendLoginResponse(botName, channel, user, false, "Login rendszer nem elérhető!")
+	}
 }
+
 // handleLogoutCommand - Logout parancs kezelése
 func (bm *BotManagerPlugin) handleLogoutCommand(botName, channel, user, hostmask string) {
-    log.Printf("🔐 Logout request from %s (%s)", user, botName)
-    
-    // ✅ owner PLUGIN SESSION TÖRLÉSE
-    if bm.adminPlugin != nil {
-        simplifiedHostmask := YnMModule.SimplifyHostmask(hostmask)
-        
-        // Ellenőrizzük, hogy van-e session
-        if session, exists := bm.adminPlugin.GetSessionByHost(simplifiedHostmask); exists {
-            // Session törlése
-            bm.adminPlugin.DeleteSessionByHost(simplifiedHostmask)
-            
-            log.Printf("🔐 ✅ Logout successful for %s (was logged in as %s)", user, session.LoggedInAs)
-            bm.sendLogoutResponse(botName, channel, user, true, "Sikeres kijelentkezés!")
-        } else {
-            log.Printf("🔐 ❌ No active session for %s", user)
-            bm.sendLogoutResponse(botName, channel, user, false, "Nincs aktív session!")
-        }
-    } else {
-        log.Printf("🔐 ❌ owner plugin nincs inicializálva!")
-        bm.sendLogoutResponse(botName, channel, user, false, "Logout rendszer nem elérhető!")
-    }
+	log.Printf("🔐 Logout request from %s (%s)", user, botName)
+
+	// ✅ owner PLUGIN SESSION TÖRLÉSE
+	if bm.adminPlugin != nil {
+		if session, exists := bm.getSession(botName, hostmask); exists {
+			bm.deleteSession(botName, hostmask)
+			log.Printf("🔐 ✅ Logout successful for %s on %s (was %s)", user, botName, session.Username)
+			bm.sendLogoutResponse(botName, channel, user, true, "Sikeres kijelentkezés!")
+		} else {
+			log.Printf("🔐 ❌ No active session for %s", user)
+			bm.sendLogoutResponse(botName, channel, user, false, "Nincs aktív session!")
+		}
+	} else {
+		log.Printf("🔐 ❌ owner plugin nincs inicializálva!")
+		bm.sendLogoutResponse(botName, channel, user, false, "Logout rendszer nem elérhető!")
+	}
 }
-
-
 
 // sendLoginResponse - Login válasz küldése
 func (bm *BotManagerPlugin) sendLoginResponse(botName, channel, user string, success bool, message string) {
 	bm.mutex.RLock()
 	slave, exists := bm.slaves[botName]
 	bm.mutex.RUnlock()
-	
+
 	if !exists || slave.Conn == nil {
 		log.Printf("⚠️ Nem lehet login választ küldeni: %s (nincs kapcsolat)", botName)
 		return
 	}
-	
+
 	responseMsg := map[string]interface{}{
 		"type":     "session",
-		"action":   "login_response", 
+		"action":   "login_response",
 		"bot_name": botName,
 		"user":     user,
 		"channel":  channel,
@@ -414,17 +415,17 @@ func (bm *BotManagerPlugin) sendLoginResponse(botName, channel, user string, suc
 			"message": message,
 		},
 	}
-	
+
 	log.Printf("📤 Sending login response - success: %v, message: %s", success, message)
-	
+
 	data, err := json.Marshal(responseMsg)
 	if err != nil {
 		log.Printf("❌ Login response JSON marshal hiba: %v", err)
 		return
 	}
-	
+
 	data = append(data, '\n')
-	_, err = slave.Conn.Write(data)
+	_, err = bm.writeConn(slave.Conn, data)
 	if err != nil {
 		log.Printf("❌ Login response küldési hiba (%s): %v", botName, err)
 		slave.Conn.Close()
@@ -439,15 +440,15 @@ func (bm *BotManagerPlugin) sendLogoutResponse(botName, channel, user string, su
 	bm.mutex.RLock()
 	slave, exists := bm.slaves[botName]
 	bm.mutex.RUnlock()
-	
+
 	if !exists || slave.Conn == nil {
 		log.Printf("⚠️ Nem lehet logout választ küldeni: %s (nincs kapcsolat)", botName)
 		return
 	}
-	
+
 	responseMsg := map[string]interface{}{
 		"type":     "session",
-		"action":   "logout_response", 
+		"action":   "logout_response",
 		"bot_name": botName,
 		"user":     user,
 		"channel":  channel,
@@ -456,17 +457,17 @@ func (bm *BotManagerPlugin) sendLogoutResponse(botName, channel, user string, su
 			"message": message,
 		},
 	}
-	
+
 	log.Printf("📤 Sending logout response - success: %v, message: %s", success, message)
-	
+
 	data, err := json.Marshal(responseMsg)
 	if err != nil {
 		log.Printf("❌ Logout response JSON marshal hiba: %v", err)
 		return
 	}
-	
+
 	data = append(data, '\n')
-	_, err = slave.Conn.Write(data)
+	_, err = bm.writeConn(slave.Conn, data)
 	if err != nil {
 		log.Printf("❌ Logout response küldési hiba (%s): %v", botName, err)
 		slave.Conn.Close()
@@ -491,7 +492,7 @@ func (bm *BotManagerPlugin) cmdList(channel string) {
 	for name, cfg := range bm.config.Slaves {
 		status := "🔴 offline"
 		socketStatus := "❌"
-		
+
 		if slave, ok := bm.slaves[name]; ok {
 			if slave.Status == "running" {
 				status = "🟢 online"
@@ -500,8 +501,8 @@ func (bm *BotManagerPlugin) cmdList(channel string) {
 				}
 			}
 		}
-		
-		lines = append(lines, fmt.Sprintf("  • %s (%s:%d) - %s | Socket: %s", 
+
+		lines = append(lines, fmt.Sprintf("  • %s (%s:%d) - %s | Socket: %s",
 			name, cfg.Server, cfg.Port, status, socketStatus))
 	}
 
@@ -525,7 +526,7 @@ func (bm *BotManagerPlugin) cmdStatus(channel string) {
 		if slave.Conn != nil {
 			socketStatus = "✅"
 		}
-		
+
 		pidInfo := "PID: ismeretlen"
 		if slave.PID > 0 {
 			isAlive := "🔴"
@@ -539,7 +540,7 @@ func (bm *BotManagerPlugin) cmdStatus(channel string) {
 			}
 			pidInfo = fmt.Sprintf("PID: %d %s", slave.PID, isAlive)
 		}
-		
+
 		msg := fmt.Sprintf("🤖 %s: %s | Socket: %s | Uptime: %v | %s",
 			name, slave.Status, socketStatus, uptime, pidInfo)
 		bm.bot.SendMessage(channel, msg)
@@ -548,11 +549,16 @@ func (bm *BotManagerPlugin) cmdStatus(channel string) {
 
 func (bm *BotManagerPlugin) cmdStart(channel, name string) {
 	bm.mutex.Lock()
-	
+
 	cfg, exists := bm.config.Slaves[name]
 	if !exists {
 		bm.mutex.Unlock()
 		bm.bot.SendMessage(channel, fmt.Sprintf("❌ Slave bot '%s' nem található a konfigban.", name))
+		return
+	}
+	if !cfg.IsEnabled() {
+		bm.mutex.Unlock()
+		bm.bot.SendMessage(channel, fmt.Sprintf("⛔ Slave bot '%s' ki van kapcsolva (enabled: false).", name))
 		return
 	}
 
@@ -561,7 +567,7 @@ func (bm *BotManagerPlugin) cmdStart(channel, name string) {
 		bm.bot.SendMessage(channel, fmt.Sprintf("⚠️ Slave bot '%s' már fut.", name))
 		return
 	}
-	
+
 	bm.mutex.Unlock()
 
 	go func() {
@@ -574,12 +580,20 @@ func (bm *BotManagerPlugin) cmdStart(channel, name string) {
 		bm.bot.SendMessage(channel, fmt.Sprintf("✅ Slave bot '%s' sikeresen elindult.", name))
 		bm.saveState()
 	}()
-	
+
 	bm.bot.SendMessage(channel, fmt.Sprintf("🔄 Slave bot '%s' indítása folyamatban...", name))
 }
 
 func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error {
-	slaveBinary := "/home/bot/YnM-Go/YnMModuls/slaves/slave"
+	slaveBinary := bm.config.BinaryPath
+	if slaveBinary == "" {
+		if exe, err := os.Executable(); err == nil {
+			slaveBinary = filepath.Join(filepath.Dir(exe), "YnMModuls", "slaves", "slave")
+		}
+	}
+	if _, err := os.Stat(slaveBinary); err != nil {
+		slaveBinary = "YnMModuls/slaves/slave"
+	}
 
 	log.Printf("🔍 [DEBUG] Starting slave process check...")
 	log.Printf("   Slave binary path: %s", slaveBinary)
@@ -600,11 +614,6 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 	log.Printf("   Permissions: %s", fileInfo.Mode().String())
 	log.Printf("   ModTime: %s", fileInfo.ModTime())
 
-	testCmd := exec.Command(slaveBinary, "-help")
-	if testErr := testCmd.Run(); testErr != nil {
-		log.Printf("⚠️ [DEBUG] Binary test run failed: %v", testErr)
-	}
-
 	absSocketPath, err := filepath.Abs(bm.socketPath)
 	if err != nil {
 		return fmt.Errorf("socket path abs hiba: %v", err)
@@ -612,35 +621,29 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 
 	log.Printf("✅ [DEBUG] Socket path: %s", absSocketPath)
 
-	// ✅ JAVÍTOTT CONFIG STRUKTÚRA - TOPIC MEZŐKKEL
-	configWithName := struct {
-		Name     string   `json:"name"`
-		Server   string   `json:"server"`
-		Port     int      `json:"port"`
-		SSL      bool     `json:"ssl"`
-		Nickname string   `json:"nickname"`
-		Username string   `json:"username"`
-		Realname string   `json:"realname"`
-		Channels []string `json:"channels"`
-		
-		// ✅ ÚJ: Topic mezők
-		TopicChannel        string `json:"topic_channel"`
-		TopicUpdateInterval string `json:"topic_update_interval"`
-	}{
-		Name:     name,
-		Server:   cfg.Server,
-		Port:     cfg.Port,
-		SSL:      cfg.SSL,
-		Nickname: cfg.Nickname,
-		Username: cfg.Username,
-		Realname: cfg.Realname,
-		Channels: cfg.Channels,
-		
-		// ✅ ÚJ: Topic értékek átadása
-		TopicChannel:        cfg.TopicChannel,
-		TopicUpdateInterval: cfg.TopicUpdateInterval,
+	// Child config: only enabled channels (with keys), auth fields included.
+	// Written 0600 below and removed after start; secrets never logged.
+	type childChannel struct {
+		Name string `json:"name"`
+		Key  string `json:"key,omitempty"`
 	}
-
+	var childChannels []childChannel
+	for _, ch := range cfg.Channels {
+		if ch.IsEnabled() {
+			childChannels = append(childChannels, childChannel{Name: ch.Name, Key: ch.Key})
+		}
+	}
+	configWithName := map[string]interface{}{
+		"name": name, "network": cfg.NetworkName(name),
+		"server": cfg.Server, "port": cfg.Port, "ssl": cfg.UseTLS(), "tls": cfg.UseTLS(),
+		"nickname": cfg.Nickname, "username": cfg.Username, "realname": cfg.Realname,
+		"channels": childChannels, "language": cfg.Language,
+		"server_password": cfg.ServerPassword,
+		"sasl_user":       cfg.SASLUser, "sasl_pass": cfg.SASLPass,
+		"nickserv_bot": cfg.NickServBot, "nickserv_nick": cfg.NickServNick, "nickserv_pass": cfg.NickServPass,
+		"undernet_user": cfg.UndernetUser, "undernet_pass": cfg.UndernetPass, "undernet_modes": cfg.UndernetModes,
+		"topic_channel": cfg.TopicChannel, "topic_update_interval": cfg.TopicUpdateInterval,
+	}
 	configData, err := json.Marshal(configWithName)
 	if err != nil {
 		return fmt.Errorf("config JSON hiba: %v", err)
@@ -648,30 +651,27 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 
 	// ✅ Config fájl a data/ mappába
 	configFile := filepath.Join(bm.dataDir, fmt.Sprintf("slave_%s_config.json", name))
-	if err := os.WriteFile(configFile, configData, 0644); err != nil {
+	if err := os.WriteFile(configFile, configData, 0600); err != nil {
 		return fmt.Errorf("config fájl írási hiba: %v", err)
 	}
 
 	log.Printf("📝 [DEBUG] Config file created: %s", configFile)
-	
+
 	// ✅ DEBUG: Logoljuk ki a config tartalmat
 	log.Printf("📋 [DEBUG] Config content:")
 	log.Printf("   TopicChannel: '%s'", cfg.TopicChannel)
 	log.Printf("   TopicUpdateInterval: '%s'", cfg.TopicUpdateInterval)
 
-	cmd := exec.Command(slaveBinary, 
-		"-config", configFile, 
+	cmd := exec.Command(slaveBinary,
+		"-config", configFile,
 		"-socket", absSocketPath,
 		"-name", name)
-	
-	cmd.Dir = "/home/bot/YnM-Go"
-	
-	cmd.Env = append(os.Environ(),
-		"HOME=/home/bot",
-		"USER=bot",
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-	)
-	
+
+	if wd, err := os.Getwd(); err == nil {
+		cmd.Dir = wd
+	}
+	cmd.Env = os.Environ()
+
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
@@ -684,12 +684,12 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 	if err != nil {
 		log.Printf("❌ [DEBUG] Command start failed: %v", err)
 		log.Printf("❌ [DEBUG] Error type: %T", err)
-		
+
 		if pathErr, ok := err.(*os.PathError); ok {
-			log.Printf("❌ [DEBUG] PathError details: Op=%s, Path=%s, Err=%v", 
+			log.Printf("❌ [DEBUG] PathError details: Op=%s, Path=%s, Err=%v",
 				pathErr.Op, pathErr.Path, pathErr.Err)
 		}
-		
+
 		os.Remove(configFile)
 		return fmt.Errorf("process indítási hiba: %v", err)
 	}
@@ -721,17 +721,16 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 	return nil
 }
 
-
 func (bm *BotManagerPlugin) cmdStop(channel, name string) {
 	bm.mutex.RLock()
-	
+
 	_, exists := bm.slaves[name]
 	if !exists {
 		bm.mutex.RUnlock()
 		bm.bot.SendMessage(channel, fmt.Sprintf("❌ Slave bot '%s' nem fut.", name))
 		return
 	}
-	
+
 	bm.mutex.RUnlock()
 
 	go func() {
@@ -744,7 +743,7 @@ func (bm *BotManagerPlugin) cmdStop(channel, name string) {
 		bm.bot.SendMessage(channel, fmt.Sprintf("✅ Slave bot '%s' sikeresen leállt.", name))
 		bm.saveState()
 	}()
-	
+
 	bm.bot.SendMessage(channel, fmt.Sprintf("🔄 Slave bot '%s' leállítása folyamatban...", name))
 }
 
@@ -758,12 +757,12 @@ func (bm *BotManagerPlugin) stopSlaveAsync(name string) error {
 	}
 
 	log.Printf("🛑 Stopping slave bot '%s'", name)
-	
+
 	if slave.Conn != nil {
 		slave.Conn.Close()
 		slave.Conn = nil
 	}
-	
+
 	if slave.Process != nil {
 		log.Printf("   Killing process via Process object (PID: %d)", slave.PID)
 		if err := slave.Process.Kill(); err != nil {
@@ -786,33 +785,33 @@ func (bm *BotManagerPlugin) stopSlaveAsync(name string) error {
 	}
 
 	delete(bm.slaves, name)
-	
+
 	go bm.saveState()
-	
+
 	log.Printf("✅ Slave bot '%s' stopped", name)
 	return nil
 }
 
 func (bm *BotManagerPlugin) cmdRestart(channel, name string) {
 	bm.bot.SendMessage(channel, fmt.Sprintf("🔄 Slave bot '%s' újraindítása...", name))
-	
+
 	err := bm.stopSlaveAsync(name)
 	if err != nil {
 		bm.bot.SendMessage(channel, fmt.Sprintf("❌ Leállítási hiba: %v", err))
 		return
 	}
-	
+
 	time.Sleep(2 * time.Second)
-	
+
 	bm.mutex.RLock()
 	cfg, exists := bm.config.Slaves[name]
 	bm.mutex.RUnlock()
-	
+
 	if !exists {
 		bm.bot.SendMessage(channel, fmt.Sprintf("❌ Slave bot '%s' config nem található.", name))
 		return
 	}
-	
+
 	go func() {
 		err := bm.startSlaveAsync(name, cfg)
 		if err != nil {
@@ -826,12 +825,12 @@ func (bm *BotManagerPlugin) cmdRestart(channel, name string) {
 
 func (bm *BotManagerPlugin) autoStartSlaves() {
 	for name, cfg := range bm.config.Slaves {
-		if cfg.AutoStart {
+		if cfg.AutoStart && cfg.IsEnabled() {
 			bm.mutex.RLock()
 			slave, exists := bm.slaves[name]
 			alreadyRunning := exists && slave.Status == "running"
 			bm.mutex.RUnlock()
-			
+
 			if !alreadyRunning {
 				log.Printf("🚀 Auto-start: %s", name)
 				go func(n string, c SlaveConfig) {
@@ -930,90 +929,78 @@ func (bm *BotManagerPlugin) saveState() {
 }
 
 func (bm *BotManagerPlugin) handleModeCommand(botName, channel, user, hostmask, message, modeType string) {
-    log.Printf("🔧 Mode command: %s (type: %s)", message, modeType)
-    
-    parts := strings.Fields(message)
-    targetUser := user
-    
-    if len(parts) >= 2 {
-        targetUser = parts[1]
-    }
-    
-    log.Printf("🔧 Mode toggle: %s -> %s on %s", user, targetUser, channel)
-    
-    // ✅ Simplify hostmask BEFORE permission check
-    simplifiedHostmask := YnMModule.SimplifyHostmask(hostmask)
-    log.Printf("🔍 Permission check - Original: %s, Simplified: %s", hostmask, simplifiedHostmask)
-    
-    if bm.adminPlugin != nil {
-        // ✅ Map mode type to command name for permission check
-        commandName := modeType
-        switch modeType {
-        case "o":
-            commandName = "op"
-        case "h":
-            commandName = "halfop"
-        case "v":
-            commandName = "voice"
-        }
-        
-        log.Printf("🔍 Checking permission for command: %s (modeType: %s)", commandName, modeType)
-        
-        // ✅ Először ellenőrizzük az alap HasAccess-t (owner, admin, stb.)
-        hasAccess := bm.adminPlugin.HasAccess(simplifiedHostmask, commandName)
-        
-        // ✅ Ha nincs alap hozzáférése, ellenőrizzük a session-t
-        if !hasAccess {
-            hasAccess = bm.adminPlugin.HasAccessWithSession(simplifiedHostmask, commandName)
-        }
-        
-        if !hasAccess {
-            log.Printf("❌ No permission for mode %s: %s (simplified: %s)", modeType, hostmask, simplifiedHostmask)
-            return
-        }
-        log.Printf("✅ Permission granted for mode %s: %s", modeType, user)
-    }
-    
-    // ✅ CHECK CURRENT STATE
-    modeStatesMutex.Lock()
-    
-    // Initialize maps if needed
-    if modeStates[channel] == nil {
-        modeStates[channel] = make(map[string]map[string]bool)
-    }
-    if modeStates[channel][targetUser] == nil {
-        modeStates[channel][targetUser] = make(map[string]bool)
-    }
-    
-    // Toggle state
-    currentState := modeStates[channel][targetUser][modeType]
-    
-    // ✅ FIX: Ha még nincs beállítva (első használat), akkor az első legyen +mode
-    newState := true
-    if currentState {
-        newState = false
-    }
-    
-    modeStates[channel][targetUser][modeType] = newState
-    
-    modeStatesMutex.Unlock()
-    
-    // ✅ SEND ONLY ONE MODE COMMAND
-    modePrefix := "+"
-    if !newState {
-        modePrefix = "-"
-    }
-    
-    commandMsg := map[string]interface{}{
-        "type":     "command",
-        "action":   "mode",
-        "bot_name": botName,
-        "channel":  channel,
-        "user":     targetUser,
-        "message":  fmt.Sprintf("%s%s", modePrefix, modeType),
-    }
-    
-    bm.sendCommandToSlave(botName, commandMsg)
-    log.Printf("📤 Mode toggle sent: %s%s for %s on %s (new state: %v)", 
-        modePrefix, modeType, targetUser, channel, newState)
+	log.Printf("🔧 Mode command: %s (type: %s)", message, modeType)
+
+	parts := strings.Fields(message)
+	targetUser := user
+
+	if len(parts) >= 2 {
+		targetUser = parts[1]
+	}
+
+	log.Printf("🔧 Mode toggle: %s -> %s on %s", user, targetUser, channel)
+
+	// ✅ Simplify hostmask BEFORE permission check
+	simplifiedHostmask := YnMModule.SimplifyHostmask(hostmask)
+	log.Printf("🔍 Permission check - Original: %s, Simplified: %s", hostmask, simplifiedHostmask)
+
+	// Scoped rights: global OR server-global (this bot, any channel) OR
+	// channel grant (this bot+channel). !o/!h = mod+, !v = vip+.
+	minLevel := 2
+	if modeType == "v" {
+		minLevel = 1
+	}
+	username, role, level := bm.effectiveRole(botName, user, hostmask, channel)
+	if level < minLevel {
+		log.Printf("❌ No permission for mode %s on %s/%s: %s (user=%s role=%s)", modeType, botName, channel, simplifiedHostmask, username, role)
+		if bm.markDenialNotice(botName, user, hostmask) {
+			bm.sendUserReply(botName, channel, user, hostmask, fmt.Sprintf("%s: ⛔ Ehhez %s jog kell ezen a szerveren/csatornában. Privátban jelentkezz be: login <felhasználónév> <jelszó>", user, map[int]string{1: "VIP", 2: "MOD"}[minLevel]))
+		}
+		return
+	}
+	log.Printf("✅ Permission granted for mode %s on %s/%s: %s (%s/%s)", modeType, botName, channel, user, username, role)
+
+	// ✅ CHECK CURRENT STATE
+	modeStatesMutex.Lock()
+
+	// Initialize maps if needed
+	stateKey := strings.ToLower(botName) + "|" + strings.ToLower(channel)
+	if modeStates[stateKey] == nil {
+		modeStates[stateKey] = make(map[string]map[string]bool)
+	}
+	if modeStates[stateKey][targetUser] == nil {
+		modeStates[stateKey][targetUser] = make(map[string]bool)
+	}
+
+	// Toggle state
+	currentState := modeStates[stateKey][targetUser][modeType]
+
+	// ✅ FIX: Ha még nincs beállítva (első használat), akkor az első legyen +mode
+	newState := true
+	if currentState {
+		newState = false
+	}
+
+	modeStates[stateKey][targetUser][modeType] = newState
+
+	modeStatesMutex.Unlock()
+
+	// ✅ SEND ONLY ONE MODE COMMAND
+	modePrefix := "+"
+	if !newState {
+		modePrefix = "-"
+	}
+
+	commandMsg := map[string]interface{}{
+		"type":     "command",
+		"action":   "mode",
+		"bot_name": botName,
+		"channel":  channel,
+		"user":     targetUser,
+		"message":  fmt.Sprintf("%s%s", modePrefix, modeType),
+	}
+
+	bm.sendCommandToSlave(botName, commandMsg)
+	log.Printf("📤 Mode toggle sent: %s%s for %s on %s (new state: %v)",
+		modePrefix, modeType, targetUser, channel, newState)
 }

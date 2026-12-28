@@ -104,7 +104,9 @@ func init() {
 }
 
 func isAdultContent(title, overview, genres, path string) bool {
-	content := strings.ToLower(title + " " + overview + " " + genres + " " + path)
+	// A leírásban (overview) nem keresünk: téves találatokat adott
+	// (pl. "Dickens" -> "dick"). Csak cím/műfaj/útvonal, szóhatárral.
+	content := strings.ToLower(title + " " + genres + " " + path)
 
 	blockedWords := []string{
 		"xxx", "porn", "pussy", "cunt", "hardcore", "blowjob",
@@ -117,7 +119,7 @@ func isAdultContent(title, overview, genres, path string) bool {
 	}
 
 	for _, word := range blockedWords {
-		if strings.Contains(content, word) {
+		if regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(word) + `\b`).MatchString(content) {
 			return true
 		}
 	}
@@ -228,6 +230,10 @@ func (p *MediaUploadPlugin) Start() error {
 
 	p.ticker = time.NewTicker(time.Duration(p.cfg.MediaUpload.IntervalMinutes) * time.Minute)
 	go func() {
+		time.Sleep(20 * time.Second)
+		p.checkAndSendMedia()
+	}()
+	go func() {
 		for {
 			select {
 			case <-p.ticker.C:
@@ -313,38 +319,86 @@ func (p *MediaUploadPlugin) isSent(path string) bool {
 
 // ─── Core logic ─────────────────────────────────────────────────────────────
 
+const mediaWatermarkFile = "data/media_upload_lastcheck.txt"
+
+func (p *MediaUploadPlugin) loadWatermark() time.Time {
+	data, err := os.ReadFile(mediaWatermarkFile)
+	if err == nil {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(data))); err == nil {
+			return t
+		}
+	}
+	// Első futás: csak az elmúlt 2 óra új elemei, régi backlog nem árad.
+	return time.Now().Add(-2 * time.Hour)
+}
+
+func (p *MediaUploadPlugin) saveWatermark(t time.Time) {
+	_ = os.MkdirAll("data", 0755)
+	_ = os.WriteFile(mediaWatermarkFile, []byte(t.UTC().Format(time.RFC3339)), 0644)
+}
+
+func parseItemDate(s string) time.Time {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
 func (p *MediaUploadPlugin) checkAndSendMedia() {
-	m, err := p.getLatestMedia()
-	if err != nil || m == nil {
+	// A függő !kell kéréseket a MoviePlugin Jellyfin-figyelője teljesíti
+	// és értesíti a kérőt az eredeti csatornán (media_kell_notify.go),
+	// ezért itt nem teljesítünk külön, hogy csak egyszer jelezzünk.
+
+	items, err := p.jellyfin.LatestItems(50, "Movie", "Series", "Episode")
+	if err != nil {
 		return
 	}
+	watermark := p.loadWatermark()
+	cycleStart := time.Now()
+	announced := 0
+	var oldestPending time.Time
+	capped := false
 
-	// Automatikus filmkérés teljesítés címegyezés alapján a legutóbbi
-	// elemekre (akkor is, ha a bejelentés már korábban kiment).
-	p.autoCompleteRecent()
-
-	// Fast exit: already sent.
-	if p.isSent(m.Path) {
-		return
+	// Legrégebbi új elemtől a legújabbig, minden új bejelentődik,
+	// amit már kiírtunk (sentPaths), azt soha nem írjuk ki újból.
+	for i := len(items) - 1; i >= 0; i-- {
+		m := toMediaItem(&items[i])
+		created := parseItemDate(items[i].DateCreated)
+		if !created.After(watermark) || p.isSent(m.Path) {
+			continue
+		}
+		if isAdultContent(m.Title, m.Overview, m.Genres, m.Path) || p.isPathBlacklisted(m.Path) {
+			continue
+		}
+		if announced >= 20 {
+			capped = true
+			break
+		}
+		if m.Overview != "" {
+			p.sendMedia(m)
+			announced++
+			p.mu.Lock()
+			delete(p.pending, m.Path)
+			p.mu.Unlock()
+		} else {
+			p.mu.Lock()
+			if _, exists := p.pending[m.Path]; !exists {
+				p.pending[m.Path] = &pendingMedia{item: m, timestamp: time.Now()}
+			}
+			p.mu.Unlock()
+			if oldestPending.IsZero() || created.Before(oldestPending) {
+				oldestPending = created
+			}
+		}
+	}
+	if announced > 0 {
+		log.Printf("📢 MediaUpload: %d új elem bejelentve", announced)
 	}
 
-	// Blacklist / adult content filter.
-	if isAdultContent(m.Title, m.Overview, m.Genres, m.Path) || p.isPathBlacklisted(m.Path) {
-		return
-	}
-
-	// Has description → send immediately.
-	if m.Overview != "" {
-		p.sendMedia(m)
-		return
-	}
-
-	// No description yet → add to pending queue.
+	// Pending elemek: leírás megjelenésére várunk, max 3 percig.
 	p.mu.Lock()
-	if _, exists := p.pending[m.Path]; !exists {
-		p.pending[m.Path] = &pendingMedia{item: m, timestamp: time.Now()}
-	}
-	// Snapshot pending entries so we can process them without holding the lock.
 	type snap struct {
 		key string
 		pm  *pendingMedia
@@ -355,37 +409,31 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 	}
 	p.mu.Unlock()
 
-	for _, s := range snapshots {
-		// Already sent in a previous iteration?
-		if p.isSent(s.pm.item.Path) {
+	for _, sn := range snapshots {
+		if p.isSent(sn.pm.item.Path) {
 			p.mu.Lock()
-			delete(p.pending, s.key)
+			delete(p.pending, sn.key)
 			p.mu.Unlock()
 			continue
 		}
-
-		// Re-query the API to see if description has appeared.
-		latest, err := p.getLatestMediaByPath(s.pm.item.Path)
+		latest, err := p.getLatestMediaByPath(sn.pm.item.Path)
 		if err != nil || latest == nil {
 			continue
 		}
-
 		if isAdultContent(latest.Title, latest.Overview, latest.Genres, latest.Path) {
 			p.mu.Lock()
-			delete(p.pending, s.key)
+			delete(p.pending, sn.key)
 			p.mu.Unlock()
 			continue
 		}
 		if latest.Overview != "" {
 			p.sendMedia(latest)
 			p.mu.Lock()
-			delete(p.pending, s.key)
+			delete(p.pending, sn.key)
 			p.mu.Unlock()
 			continue
 		}
-
-		// Timeout: próbáljuk a sorozat leírásával feltölteni, különben placeholder.
-		if time.Since(s.pm.timestamp) > 3*time.Minute {
+		if time.Since(sn.pm.timestamp) > 3*time.Minute {
 			if latest.MediaType == "Episode" && latest.SeriesName != "" {
 				if seriesOverview := p.getSeriesOverview(latest.SeriesName); seriesOverview != "" {
 					latest.Overview = seriesOverview
@@ -397,9 +445,18 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 			}
 			p.sendMedia(latest)
 			p.mu.Lock()
-			delete(p.pending, s.key)
+			delete(p.pending, sn.key)
 			p.mu.Unlock()
 		}
+	}
+
+	// Watermark: pending/cap esetén nem lépünk túl a feldolgozatlanon.
+	if capped {
+		// marad a régi watermark, következő ciklus folytatja (dedup véd)
+	} else if !oldestPending.IsZero() && len(snapshots) > 0 {
+		p.saveWatermark(oldestPending.Add(-time.Second))
+	} else {
+		p.saveWatermark(cycleStart)
 	}
 }
 

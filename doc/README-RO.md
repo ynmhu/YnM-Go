@@ -22,6 +22,116 @@ Un bot IRC puternic și modular scris în Go cu sistem de plugin. Conceput pentr
 
 ---
 
+## 🆕 Noutăți (2026-12-27 – 2026-12-28)
+
+O rundă mare de dezvoltare de două zile, totul live în producție pe rețeaua YnM:
+
+### 🤖 Rețea multi-bot / slave — integrată complet în bot
+
+Un bot principal YnM-Go gestionează **boți child (slave) pe alte rețele
+IRC** (Undernet, Dalnet, Libera, … până la 10–20 de rețele). Child-ul doar
+se conectează și redirecționează printr-un socket Unix local (`0600`);
+botul principal verifică permisiunile și comutatoarele de pluginuri și
+procesează fiecare comandă, iar răspunsul se întoarce prin child pe rețeaua
+lui — botul principal nu vorbește niciodată direct cu utilizatorii de pe o
+rețea slave. Ghid complet: [MULTIBOT.md](../MULTIBOT.md), config exemplu:
+`YnMConfig/slaves.example.yaml`.
+
+- **Permisiuni scoped** — rol efectiv = max(global, server-global,
+  channel). Un drept MOD în `#Magyar` pe Undernet nu valorează nimic pe
+  Dalnet, iar drepturile YnM-IRC nu se scurg într-un canal cu același nume
+  pe altă rețea. Drepturile scoped VIP/MOD/ADMIN/OWNER se dau din panou
+  (🤖 Multi-bot) per utilizator YnM sau hostmask. `!o`/`!h` MOD+, `!v` VIP+.
+- **Login pe alte rețele** — privat `login <user> <parolă>` către child;
+  sesiunea e legată de acel bot/rețea + host, cu `remember_host: true`
+  hostul se leagă de cont. Nick-ul singur nu identifică pe nimeni. Login în
+  canal refuzat, parola nu se loghează, rate limit 5 eșecuri / 10 min.
+  `!whoami`, `logout`.
+- **Away + silence la master offline** — dacă botul principal cade,
+  slave-urile rămân online cu nick neschimbat, setează AWAY
+  `YnM-Go is OFFLINE - Can't get any commands` și nu procesează **nicio**
+  comandă până revine masterul (detectare prin ruperea socketului, zero
+  polling; AWAY se șterge automat la reconectare).
+- **Comutatoare per bot / per canal** — pluginuri și comenzi activabile per
+  slave și per canal (comutatorul de canal câștigă față de cel de bot, cel
+  de comandă față de plugin). SASL, NickServ, server password, Undernet X,
+  TLS și limbă per bot.
+- API-ul de panou multi-bot e doar loopback (`127.0.0.1:4467`); secretele
+  nu se întorc niciodată în panou, doar indicatoare `has_*_password`.
+
+### 💬 Reply mode, denial-once, protecție history
+
+- **Reply mode** — fiecare utilizator alege cum răspunde botul:
+  `!replymode private|notice|channel` (alias `!reply`, `!valaszmod`), și
+  din panou: **Profil → Bot Reply Mode**. Implicit mesaj privat. Comenzile
+  sensibile (login, schimbare parolă) răspund mereu privat; chatul/XP/
+  saluturile rămân în canal. Pe rețele slave child-ul livrează răspunsul.
+- **Denial once** — utilizatorul fără rol primește **o singură dată**
+  răspunsul „ai nevoie de rol VIP/MOD”, după aceea botul ignoră toate
+  comenzile lui. Doar **hostul** (`*!*@host`) se salvează în baza de date
+  (`denial_notices`, scope per bot/rețea), niciodată nick-ul. Acordarea
+  unui rol sau un `login` privat reușit șterge intrarea imediat; expiră
+  după 24 de ore. Funcționează pe botul principal și pe slave-uri.
+- **Protecție history-replay** — mesajele vechi retrimise de server la
+  join (batch CHATHISTORY / `server-time` vechi) sunt aruncate înainte de
+  orice plugin, deci un vechi `!kapu nyit` nu se mai execută după restart.
+  Pe servere fără taguri IRCv3 există o fereastră de protecție de 10 secunde.
+
+### 🖥️ Panou, limbă, pluginuri
+
+- **Comutatoare plugin on/off în panou** (🔌 Pluginuri, admin/owner): 68 de
+  comutatoare, salvate în config, active după restartul botului. Pluginurile
+  de bază (API, control, help) sunt protejate.
+- **Sincronizare limbă panou ↔ bot** — alegerea HU/RO/EN în panou schimbă
+  instant limba implicită a botului prin API, fără restart; `!lang hu|ro|en`
+  personal o suprascrie. Implicit engleză.
+- **`!help` după rol** — generat din pluginuri, doar comenzile nivelului
+  tău, privat, `!help <comandă>` cu detalii; 83 comenzi + 15 aliasuri.
+- **Audit permisiuni** — `!kell`/`!info`/`!jf` minim VIP; comenzi
+  periculoase (`!restart`, `!die`, `!ssh`, `!service`) doar owner/admin,
+  impus și pentru comenzi venite de pe slave.
+
+### 🎬 Cereri de filme și automatizare media
+
+- **`!kell <titlu> <an>`** — căutare după titlu maghiar prin Seerr/TMDB +
+  Radarr cu scoruri; un singur rezultat clar = cerere + descărcare automată
+  (doar dublaj/subtitrare maghiară, max 1080p, max 3 GB, niciodată conținut
+  adult), rezultate multiple = listă top 3. Descărcarea ajunge în folderul
+  de categorie potrivit, pe discul cu cel mai mult spațiu liber.
+- **Finalizare automată** — cererile în așteptare verificate la fiecare
+  minut; când filmul apare în bibliotecă cererea se finalizează singură și
+  solicitantul e notificat o dată în canalul original. PIN-ul e vizibil
+  doar cât cererea e în așteptare; `!ok <PIN>` finalizare manuală.
+- **Transmission watcher** — anunțuri descărcare nouă/finalizată
+  (`!transmission`), titluri adulte filtrate.
+- **Gardă spațiu disc** — avertizare seara la ≥95%, alertă critică + pauză
+  descărcări pe disc plin la ≥98%, fără ștergeri.
+- **Copyright watch** — verificare AcoustID + ID3 + nume fișier la muzică
+  nouă, doar alertă, nu șterge (`!jogvedelem`).
+
+### 📈 Monitorizare, API, diverse
+
+- **Integrare Uptime Kuma** — botul interoghează pagina de status la 30 s,
+  alertează `#YnM` cu motivul după 2 heartbeat-uri offline consecutive și
+  anunță recuperarea; `!uptime` arată toate monitoarele.
+- **API public bot-uptime** — înregistrare bot (`POST /api/register`, cheia
+  afișată o dată, stocată hash) și heartbeat; pagina publică arată nick,
+  server, online/offline, tip/versiune bot și contor uptime live — fără
+  nume de canale sau date interne.
+- **REST API** — status/uptime/statistici, auth, canale/utilizatori/
+  dashboard, comutatoare plugin, limbă, gestionare multi-bot; endpointuri
+  admin cu token, rate limit și headere de securitate.
+- **XP / statistici** — `!xp`, `!rank`, `!topxp`, `!stats`, `!ranks`,
+  anunțuri level-up, statistici web cu grafice și graf social
+  „cine vorbește cu cine”.
+- **Anunțuri join/restart** — motiv detaliat de restart doar în canalul
+  admin; celelalte canale și Discord primesc doar `Online <ora>`.
+  Decorația `∿∿🤖∿∿` doar la începutul mesajului, configurabil per canal.
+- **Curățenie de securitate** — niciun secret în repo: configurile reale,
+  baza de date, logurile și binarul slave sunt git-ignored; configurile
+  exemplu conțin doar placeholder `CHANGE_ME`; secretele monitor/webhook
+  se citesc din environment sau din fișiere ignorate sub `data/.ynm_bot/`.
+
 ## 📦 Implementare Docker
 
 ### Cerințe de Sistem

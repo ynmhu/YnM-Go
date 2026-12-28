@@ -13,7 +13,7 @@
 package botmanager
 
 import (
-//	"encoding/json"
+	//	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -22,25 +22,34 @@ import (
 	"sync"
 	"time"
 
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"gopkg.in/yaml.v3"
 )
 
 type BotManagerPlugin struct {
-	bot          *YnMIrC.Client
-	config       *SlavesConfig
-	slaves       map[string]*ManagedSlave
-	shuttingDown bool
-	mutex        sync.RWMutex
-	socketPath   string
-	listener     net.Listener
-	stopChan     chan struct{}
-	stateFile    string
-	dataDir      string
+	bot           *YnMIrC.Client
+	config        *SlavesConfig
+	slaves        map[string]*ManagedSlave
+	shuttingDown  bool
+	mutex         sync.RWMutex
+	socketPath    string
+	listener      net.Listener
+	stopChan      chan struct{}
+	stateFile     string
+	dataDir       string
 	pluginManager PluginManagerInterface
-	adminPlugin *owner.YnmAdminPlugin
-	startTime    time.Time 
+	adminPlugin   *owner.YnmAdminPlugin
+	startTime     time.Time
+	configPath    string
+	apiServer     *httpServer
+	sessionsMu    sync.RWMutex
+	sessions      map[string]*multiBotSession
+	loginMu       sync.Mutex
+	loginFails    map[string][]time.Time
+	denialMu      sync.Mutex
+	denialNotices map[string]time.Time
+	writeMu       sync.Mutex
 }
 
 type PluginManagerInterface interface {
@@ -48,25 +57,47 @@ type PluginManagerInterface interface {
 }
 
 type PrivateMessageHandler interface {
-    HandlePrivateMessage(nick, target, msg, hostmask string, isPrivate bool) string
+	HandlePrivateMessage(nick, target, msg, hostmask string, isPrivate bool) string
 }
 type SlavesConfig struct {
-	Slaves    map[string]SlaveConfig `yaml:"slaves"`
-	Socket    SocketConfig           `yaml:"socket"`
-	StateFile string                 `yaml:"state_file"`
+	Slaves     map[string]SlaveConfig `yaml:"slaves"`
+	Socket     SocketConfig           `yaml:"socket"`
+	StateFile  string                 `yaml:"state_file"`
+	BinaryPath string                 `yaml:"binary_path,omitempty"`
+	API        MultiBotAPIConfig      `yaml:"api,omitempty"`
+}
+
+type MultiBotAPIConfig struct {
+	Bind string `yaml:"bind,omitempty"` // loopback only, default 127.0.0.1:4467
 }
 
 type SlaveConfig struct {
-	Server    string   `yaml:"server"`
-	Port      int      `yaml:"port"`
-	SSL       bool     `yaml:"ssl"`
-	Nickname  string   `yaml:"nickname"`
-	Username  string   `yaml:"username"`
-	Realname  string   `yaml:"realname"`
-	Channels  []string `yaml:"channels"`
-	AutoStart bool     `yaml:"auto_start"`
-	TopicChannel        string `yaml:"topic_channel"`
-	TopicUpdateInterval string `yaml:"topic_update_interval"`
+	Enabled             *bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	AutoStart           bool            `yaml:"auto_start" json:"auto_start"`
+	Network             string          `yaml:"network,omitempty" json:"network,omitempty"`
+	Server              string          `yaml:"server" json:"server"`
+	Port                int             `yaml:"port" json:"port"`
+	SSL                 bool            `yaml:"ssl" json:"ssl"`
+	TLS                 *bool           `yaml:"tls,omitempty" json:"tls,omitempty"`
+	Nickname            string          `yaml:"nickname" json:"nickname"`
+	Username            string          `yaml:"username" json:"username"`
+	Realname            string          `yaml:"realname" json:"realname"`
+	Channels            []ChannelConfig `yaml:"channels" json:"channels"`
+	Plugins             map[string]bool `yaml:"plugins,omitempty" json:"plugins,omitempty"`
+	Commands            map[string]bool `yaml:"commands,omitempty" json:"commands,omitempty"`
+	RememberHost        *bool           `yaml:"remember_host,omitempty" json:"remember_host,omitempty"`
+	Language            string          `yaml:"language,omitempty" json:"language,omitempty"`
+	ServerPassword      string          `yaml:"server_password,omitempty" json:"server_password,omitempty"`
+	SASLUser            string          `yaml:"sasl_user,omitempty" json:"sasl_user,omitempty"`
+	SASLPass            string          `yaml:"sasl_pass,omitempty" json:"sasl_pass,omitempty"`
+	NickServBot         string          `yaml:"nickserv_bot,omitempty" json:"nickserv_bot,omitempty"`
+	NickServNick        string          `yaml:"nickserv_nick,omitempty" json:"nickserv_nick,omitempty"`
+	NickServPass        string          `yaml:"nickserv_pass,omitempty" json:"nickserv_pass,omitempty"`
+	UndernetUser        string          `yaml:"undernet_user,omitempty" json:"undernet_user,omitempty"`
+	UndernetPass        string          `yaml:"undernet_pass,omitempty" json:"undernet_pass,omitempty"`
+	UndernetModes       string          `yaml:"undernet_modes,omitempty" json:"undernet_modes,omitempty"`
+	TopicChannel        string          `yaml:"topic_channel,omitempty" json:"topic_channel,omitempty"`
+	TopicUpdateInterval string          `yaml:"topic_update_interval,omitempty" json:"topic_update_interval,omitempty"`
 }
 
 type SocketConfig struct {
@@ -99,58 +130,62 @@ type StateFile struct {
 // NewBotManagerPlugin inicializálja a bot manager plugint
 func NewBotManagerPlugin(bot *YnMIrC.Client, configPath string, pluginManager PluginManagerInterface, adminPlugin *owner.YnmAdminPlugin) (*BotManagerPlugin, error) {
 	config, err := loadSlavesConfig(configPath)
-    if err != nil {
-        return nil, fmt.Errorf("slaves.yaml betöltési hiba: %v", err)
-    }
+	if err != nil {
+		return nil, fmt.Errorf("slaves.yaml betöltési hiba: %v", err)
+	}
 
-    dataDir := "data"
-    if err := os.MkdirAll(dataDir, 0755); err != nil {
-        return nil, fmt.Errorf("data könyvtár létrehozási hiba: %v", err)
-    }
+	dataDir := "data"
+	if err := os.MkdirAll(dataDir, 0755); err != nil {
+		return nil, fmt.Errorf("data könyvtár létrehozási hiba: %v", err)
+	}
 
-    socketPath := config.Socket.Path
-    if socketPath == "" {
-        socketPath = "data/ynm-go.sock"
-    }
+	socketPath := config.Socket.Path
+	if socketPath == "" {
+		socketPath = "data/ynm-go.sock"
+	}
 
-    stateFile := config.StateFile
-    if stateFile == "" {
-        stateFile = "data/slaves_state.json"
-    }
+	stateFile := config.StateFile
+	if stateFile == "" {
+		stateFile = "data/slaves_state.json"
+	}
 
-    bm := &BotManagerPlugin{
-        bot:           bot,
-        config:        config,
-        slaves:        make(map[string]*ManagedSlave),
-        socketPath:    socketPath,
-        stopChan:      make(chan struct{}),
-        stateFile:     stateFile,
-        dataDir:       dataDir,
-        pluginManager: pluginManager,
-        adminPlugin:   adminPlugin, 
-		 startTime:     time.Now(),
-    }
+	bm := &BotManagerPlugin{
+		bot:           bot,
+		config:        config,
+		slaves:        make(map[string]*ManagedSlave),
+		socketPath:    socketPath,
+		stopChan:      make(chan struct{}),
+		stateFile:     stateFile,
+		dataDir:       dataDir,
+		pluginManager: pluginManager,
+		adminPlugin:   adminPlugin,
+		startTime:     time.Now(),
+		configPath:    configPath,
+		sessions:      make(map[string]*multiBotSession),
+		loginFails:    make(map[string][]time.Time),
+		denialNotices: make(map[string]time.Time),
+	}
 
-    socketDir := filepath.Dir(bm.socketPath)
-    if err := os.MkdirAll(socketDir, 0755); err != nil {
-        return nil, fmt.Errorf("socket mappa létrehozási hiba: %v", err)
-    }
+	socketDir := filepath.Dir(bm.socketPath)
+	if err := os.MkdirAll(socketDir, 0755); err != nil {
+		return nil, fmt.Errorf("socket mappa létrehozási hiba: %v", err)
+	}
 
-    bm.loadState()
+	bm.loadState()
 
-    //log.Printf("✅ BotManager plugin inicializálva")
-    //log.Printf("   📁 Slave botok: %d db", len(config.Slaves))
-    //log.Printf("   🔌 Socket: %s", bm.socketPath)
-    //log.Printf("   💾 State fájl: %s", bm.stateFile)
-    //log.Printf("   📂 Data könyvtár: %s", bm.dataDir)
-    
-    if adminPlugin != nil {
-        //log.Printf("   🔐 owner plugin: ✅ csatlakoztatva")
-    } else {
-        //log.Printf("   🔐 owner plugin: ❌ nincs csatlakoztatva")
-    }
+	//log.Printf("✅ BotManager plugin inicializálva")
+	//log.Printf("   📁 Slave botok: %d db", len(config.Slaves))
+	//log.Printf("   🔌 Socket: %s", bm.socketPath)
+	//log.Printf("   💾 State fájl: %s", bm.stateFile)
+	//log.Printf("   📂 Data könyvtár: %s", bm.dataDir)
 
-    return bm, nil
+	if adminPlugin != nil {
+		//log.Printf("   🔐 owner plugin: ✅ csatlakoztatva")
+	} else {
+		//log.Printf("   🔐 owner plugin: ❌ nincs csatlakoztatva")
+	}
+
+	return bm, nil
 }
 
 func loadSlavesConfig(path string) (*SlavesConfig, error) {
@@ -163,7 +198,16 @@ func loadSlavesConfig(path string) (*SlavesConfig, error) {
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return nil, err
 	}
-
+	if config.Slaves == nil {
+		config.Slaves = make(map[string]SlaveConfig)
+	}
+	for name, cfg := range config.Slaves {
+		normalizeSlaveConfig(&cfg)
+		if err := validateSlaveConfig(name, cfg); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		config.Slaves[name] = cfg
+	}
 	return &config, nil
 }
 
@@ -182,6 +226,12 @@ func (bm *BotManagerPlugin) Start() {
 		//log.Printf("🔌 [GOROUTINE] Socket szerver goroutine véget ért")
 	}()
 
+	if bm.adminPlugin != nil && bm.adminPlugin.Db != nil {
+		if err := bm.adminPlugin.Db.EnsureMultiBotRoles(); err != nil {
+			log.Printf("⚠️ Multi-bot roles table: %v", err)
+		}
+	}
+	go bm.startMultiBotAPI()
 	// ✅ ÚJ: Health check goroutine
 	go bm.healthCheckLoop()
 
@@ -194,9 +244,9 @@ func (bm *BotManagerPlugin) Start() {
 func (bm *BotManagerPlugin) healthCheckLoop() {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
-	
+
 	//log.Printf("🏥 Health check loop started (every 5 minutes)")
-	
+
 	for {
 		select {
 		case <-bm.stopChan:
@@ -214,10 +264,10 @@ func (bm *BotManagerPlugin) performHealthCheck() {
 			log.Printf("❌❌❌ [PANIC RECOVERY] Health check panic: %v", r)
 		}
 	}()
-	
+
 	bm.mutex.RLock()
 	defer bm.mutex.RUnlock()
-	
+
 	for name, slave := range bm.slaves {
 		// ✅ VÉDETT MÓDON ellenőrizzük a connection-t
 		func(slaveName string, s *ManagedSlave) {
@@ -226,41 +276,41 @@ func (bm *BotManagerPlugin) performHealthCheck() {
 					log.Printf("❌ Health check panic for %s: %v", slaveName, r)
 				}
 			}()
-			
+
 			// Ellenőrzések
 			if s == nil {
 				log.Printf("⚠️ Health check: %s - Slave is nil", slaveName)
 				return
 			}
-			
+
 			if s.Conn == nil {
 				log.Printf("⚠️ Health check: %s - No socket connection", slaveName)
 				return
 			}
-			
+
 			// Lokális másolat
 			conn := s.Conn
 			if conn == nil {
 				return
 			}
-			
+
 			// Connection teszt
 			conn.SetReadDeadline(time.Now().Add(-1 * time.Second))
 			buf := make([]byte, 1)
 			_, err := conn.Read(buf)
-			
+
 			if err != nil {
 				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
 					// Timeout = OK, connection él
 				} else {
 					// Valódi hiba
 					log.Printf("❌ Health check: %s - Connection dead: %v", slaveName, err)
-					
+
 					// Aszinkron bezárás
 					go func() {
 						bm.mutex.Lock()
 						defer bm.mutex.Unlock()
-						
+
 						if s.Conn == conn && s.Conn != nil {
 							s.Conn.Close()
 							s.Conn = nil
@@ -268,7 +318,7 @@ func (bm *BotManagerPlugin) performHealthCheck() {
 					}()
 				}
 			}
-			
+
 			// Deadline visszaállítás
 			if s.Conn != nil && s.Conn == conn {
 				conn.SetReadDeadline(time.Time{})
@@ -280,19 +330,20 @@ func (bm *BotManagerPlugin) performHealthCheck() {
 // Stop leállítja a bot managert
 func (bm *BotManagerPlugin) Stop() {
 	log.Printf("⏹️  BotManager plugin leállítása...")
-	
+
 	bm.mutex.Lock()
 	bm.shuttingDown = true
 	bm.mutex.Unlock()
-	
+
+	bm.stopMultiBotAPI()
 	close(bm.stopChan)
-	
+
 	if bm.listener != nil {
 		bm.listener.Close()
 	}
 
 	bm.saveState()
-	
+
 	//log.Printf("✅ BotManager plugin leállt - slave botok tovább futnak standalone módban")
 }
 

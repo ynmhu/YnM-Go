@@ -1,13 +1,15 @@
 // ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
+//	Szerzői jog © 2025 Markus (markus@ynm.hu)
+//	https://ynm.hu   – főoldal
+//	https://forum.ynm.hu   – hivatalos fórum
+//	https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//	módosítani a szerző írásos engedélye nélkül.
+//
+//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//
 // ==================================================
 package ynm
 
@@ -19,16 +21,16 @@ import (
 	"regexp"
 	"time"
 
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord" // Discord package import
 )
 
 type BruteforceAttackPlugin struct {
-	bot          *YnMIrC.Client
-	discord      *discord.DiscordAdapter // Discord adapter
-	logPath      string
-	channels     []string
+	bot             *YnMIrC.Client
+	discord         *discord.DiscordAdapter // Discord adapter
+	logPath         string
+	channels        []string
 	discordChannels []string // Külön lista Discord csatornákhoz
 }
 
@@ -36,7 +38,7 @@ func NewBruteforceAttackPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, dis
 	// Szűrd ki a Discord csatornákat (amik számok)
 	var discordChannels []string
 	var ircChannels []string
-	
+
 	for _, channel := range config.BruteforceAttack.Channels {
 		// Ha a channel csak számokat tartalmaz, akkor Discord channel
 		if isDiscordChannel(channel) {
@@ -45,7 +47,7 @@ func NewBruteforceAttackPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, dis
 			ircChannels = append(ircChannels, channel)
 		}
 	}
-	
+
 	return &BruteforceAttackPlugin{
 		bot:             bot,
 		discord:         discordAdapter,
@@ -78,13 +80,18 @@ func (p *BruteforceAttackPlugin) watchLog() {
 	failedAttempts := make(map[string]int)
 	lastReset := time.Now()
 
+	warnedMissing := false
 	for {
 		file, err := os.Open(p.logPath)
 		if err != nil {
-			log.Printf("[BruteforceAttackPlugin] Nem lehet megnyitni az auth.log fájlt: %v", err)
-			time.Sleep(10 * time.Second)
+			if !warnedMissing {
+				log.Printf("[BruteforceAttackPlugin] A naplófájl nem érhető el (%s): %v — 5 percenként újrapróbálom, további figyelmeztetés nélkül", p.logPath, err)
+				warnedMissing = true
+			}
+			time.Sleep(5 * time.Minute)
 			continue
 		}
+		warnedMissing = false
 
 		file.Seek(0, os.SEEK_END)
 		reader := bufio.NewReader(file)
@@ -106,7 +113,7 @@ func (p *BruteforceAttackPlugin) watchLog() {
 				ip := matches[len(matches)-1]
 				if ip != "" {
 					failedAttempts[ip]++
-					
+
 					// Brute force támadás riasztás
 					if failedAttempts[ip] >= 5 {
 						msg := fmt.Sprintf("[🚨] BRUTE FORCE TÁMADÁS ÉSZLELVE! IP: %s (%d sikertelen próbálkozás)", ip, failedAttempts[ip])
@@ -135,7 +142,7 @@ func (p *BruteforceAttackPlugin) sendToAllChannels(msg string) {
 	for _, ch := range p.channels {
 		p.bot.SendMessage(ch, msg)
 	}
-	
+
 	// Küldés Discord csatornákra
 	for _, ch := range p.discordChannels {
 		if p.discord != nil {

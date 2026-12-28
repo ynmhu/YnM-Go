@@ -103,19 +103,20 @@ func (c *JellyfinClient) get(path string, query url.Values, out interface{}) err
 //	SeriesName     <- a SeriesId alapján joinolt sorozat neve; az API
 //	                  epizódoknál közvetlenül adja
 type JellyfinItem struct {
-	ID             string   `json:"Id"`
-	Name           string   `json:"Name"`
-	SortName       string   `json:"SortName"`
-	OriginalTitle  string   `json:"OriginalTitle"`
-	Overview       string   `json:"Overview"`
-	Genres         []string `json:"Genres"`
-	RunTimeTicks   int64    `json:"RunTimeTicks"`
-	ProductionYear int      `json:"ProductionYear"`
-	DateCreated    string   `json:"DateCreated"`
-	Path           string   `json:"Path"`
-	Type           string   `json:"Type"`
-	SeriesName     string   `json:"SeriesName"`
-	SeriesID       string   `json:"SeriesId"`
+	ID             string            `json:"Id"`
+	Name           string            `json:"Name"`
+	SortName       string            `json:"SortName"`
+	OriginalTitle  string            `json:"OriginalTitle"`
+	Overview       string            `json:"Overview"`
+	Genres         []string          `json:"Genres"`
+	RunTimeTicks   int64             `json:"RunTimeTicks"`
+	ProductionYear int               `json:"ProductionYear"`
+	DateCreated    string            `json:"DateCreated"`
+	Path           string            `json:"Path"`
+	Type           string            `json:"Type"`
+	SeriesName     string            `json:"SeriesName"`
+	SeriesID       string            `json:"SeriesId"`
+	ProviderIds    map[string]string `json:"ProviderIds"`
 }
 
 type jellyfinItemsResponse struct {
@@ -125,7 +126,7 @@ type jellyfinItemsResponse struct {
 
 // itemFields azok a mezők, amiket minden lekérdezésnél elkérünk, hogy a
 // régi SQL SELECT oszlopai meglegyenek.
-const itemFields = "Overview,Genres,Path,DateCreated,OriginalTitle,SortName"
+const itemFields = "Overview,Genres,Path,DateCreated,OriginalTitle,SortName,ProviderIds"
 
 // queryItems a közös /Items lekérdezés.
 func (c *JellyfinClient) queryItems(query url.Values) ([]JellyfinItem, error) {
@@ -136,6 +137,28 @@ func (c *JellyfinClient) queryItems(query url.Values) ([]JellyfinItem, error) {
 		return nil, err
 	}
 	return resp.Items, nil
+}
+
+// RefreshLibrary Jellyfin könyvtárfrissítést kér (Radarr import után).
+func (c *JellyfinClient) RefreshLibrary() error {
+	if !c.Configured() {
+		return fmt.Errorf("jellyfin_url vagy jellyfin_token nincs beállítva a configban")
+	}
+	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/Library/Refresh", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", fmt.Sprintf(`MediaBrowser Token="%s"`, c.token))
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("jellyfin refresh hiba: %s - %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	return nil
 }
 
 // LatestItems a legújabb elemek DateCreated szerint csökkenő sorrendben.

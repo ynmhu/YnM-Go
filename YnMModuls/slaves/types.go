@@ -13,25 +13,67 @@
 package main
 
 import (
-	"net"
-	"sync"
-	"time"
-	"strings"
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"encoding/json"
 	"git.ynm.hu/markus/YnM-Go/YnMCmd"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
+type ChildChannel struct {
+	Name string `json:"name"`
+	Key  string `json:"key,omitempty"`
+}
+
+func (c *ChildChannel) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err == nil {
+		c.Name = name
+		return nil
+	}
+	type plain ChildChannel
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*c = ChildChannel(v)
+	return nil
+}
+
 type SlaveConfig struct {
-    Name     string   `json:"name"`
-    Server   string   `json:"server"`
-    Port     int      `json:"port"`
-    SSL      bool     `json:"ssl"`
-    Nickname string   `json:"nickname"`
-    Username string   `json:"username"`
-    Realname string   `json:"realname"`
-    Channels []string `json:"channels"`
-    TopicChannel        string `json:"topic_channel"`         // "#ynm"
-    TopicUpdateInterval string `json:"topic_update_interval"` // "12h"
+	Name                string         `json:"name"`
+	Network             string         `json:"network,omitempty"`
+	Server              string         `json:"server"`
+	Port                int            `json:"port"`
+	SSL                 bool           `json:"ssl"`
+	TLS                 bool           `json:"tls"`
+	Nickname            string         `json:"nickname"`
+	Username            string         `json:"username"`
+	Realname            string         `json:"realname"`
+	Channels            []ChildChannel `json:"channels"`
+	Language            string         `json:"language,omitempty"`
+	ServerPassword      string         `json:"server_password,omitempty"`
+	SASLUser            string         `json:"sasl_user,omitempty"`
+	SASLPass            string         `json:"sasl_pass,omitempty"`
+	NickServBot         string         `json:"nickserv_bot,omitempty"`
+	NickServNick        string         `json:"nickserv_nick,omitempty"`
+	NickServPass        string         `json:"nickserv_pass,omitempty"`
+	UndernetUser        string         `json:"undernet_user,omitempty"`
+	UndernetPass        string         `json:"undernet_pass,omitempty"`
+	UndernetModes       string         `json:"undernet_modes,omitempty"`
+	TopicChannel        string         `json:"topic_channel"`
+	TopicUpdateInterval string         `json:"topic_update_interval"`
+}
+
+func (c SlaveConfig) ChannelNames() []string {
+	out := make([]string, 0, len(c.Channels))
+	for _, ch := range c.Channels {
+		out = append(out, ch.Name)
+	}
+	return out
 }
 
 // MasterMessage - Master és Slave közötti üzenet formátum
@@ -44,6 +86,7 @@ type MasterMessage struct {
 	Message  string      `json:"message,omitempty"`
 	Command  string      `json:"command,omitempty"`
 	Reply    string      `json:"reply,omitempty"`
+	ReplyMode string     `json:"reply_mode,omitempty"` // private|notice|channel
 	Source   string      `json:"source,omitempty"` // "master" vagy "slave-BotName"
 	Data     interface{} `json:"data,omitempty"`   // ÚJ: Session adatok
 	Action   string      `json:"action,omitempty"` // ÚJ: Session műveletek
@@ -51,19 +94,24 @@ type MasterMessage struct {
 
 // SlaveBot - Slave bot fő struktúra
 type SlaveBot struct {
-    config         SlaveConfig
-    ircClient      *YnMIrC.Client
-    masterConn     net.Conn
-    socketPath     string
-    running        bool
-    reconnecting   bool
-    standalone     bool
-    handlerMutex   sync.Mutex
-    handlerRunning bool
-    sessionMutex   sync.RWMutex
-    sessions       map[string]*UserSession
-    startTime      time.Time
-    topicUpdater   *YnMCmd.TopicUpdaterPlugin
+	config         SlaveConfig
+	ircClient      *YnMIrC.Client
+	masterConn     net.Conn
+	socketPath     string
+	running        bool
+	reconnecting   bool
+	standalone     bool
+	handlerMutex   sync.Mutex
+	handlerRunning bool
+	sessionMutex   sync.RWMutex
+	sessions       map[string]*UserSession
+	startTime      time.Time
+	topicUpdater   *YnMCmd.TopicUpdaterPlugin
+	// Master kapcsolat állapota: offline esetén silence + AWAY.
+	masterOnline    atomic.Bool
+	awaySet         atomic.Bool
+	awayGrace       time.Duration
+	sendRawOverride func(string) error // csak teszthez
 }
 
 // UserSession - Felhasználói session
@@ -79,7 +127,7 @@ type UserSession struct {
 // SessionRequest - Session kérés a master felé
 type SessionRequest struct {
 	Type     string      `json:"type"`
-	Action   string      `json:"action"`   // "get", "set", "delete", "check", "login"
+	Action   string      `json:"action"` // "get", "set", "delete", "check", "login"
 	BotName  string      `json:"bot_name"`
 	Hostmask string      `json:"hostmask"`
 	Channel  string      `json:"channel,omitempty"`
@@ -89,35 +137,35 @@ type SessionRequest struct {
 
 // SessionResponse - Session válasz a mastertől
 type SessionResponse struct {
-	Type     string      `json:"type"`
-	Action   string      `json:"action"`
-	BotName  string      `json:"bot_name"`
-	Hostmask string      `json:"hostmask"`
-	Success  bool        `json:"success"`
+	Type     string       `json:"type"`
+	Action   string       `json:"action"`
+	BotName  string       `json:"bot_name"`
+	Hostmask string       `json:"hostmask"`
+	Success  bool         `json:"success"`
 	Session  *UserSession `json:"session,omitempty"`
-	Message  string      `json:"message,omitempty"`
+	Message  string       `json:"message,omitempty"`
 }
 
 // NewSlaveBot - Új slave bot létrehozása
 func NewSlaveBot(config SlaveConfig, socketPath string) *SlaveBot {
-    // ✅ Normalizálás AZONNAL a konstruktorban
-    for i, ch := range config.Channels {
-        config.Channels[i] = strings.ToLower(ch)
-    }
-    
-    if config.TopicChannel != "" {
-        config.TopicChannel = strings.ToLower(config.TopicChannel)
-    }
-    
-    return &SlaveBot{
-        config:     config,
-        socketPath: socketPath,
-        running:    true,
-        sessions:   make(map[string]*UserSession),
-        startTime:  time.Now(),
-    }
-}
+	// ✅ Normalizálás AZONNAL a konstruktorban
+	for i := range config.Channels {
+		config.Channels[i].Name = strings.ToLower(config.Channels[i].Name)
+	}
 
+	if config.TopicChannel != "" {
+		config.TopicChannel = strings.ToLower(config.TopicChannel)
+	}
+
+	return &SlaveBot{
+		config:     config,
+		socketPath: socketPath,
+		running:    true,
+		sessions:   make(map[string]*UserSession),
+		startTime:  time.Now(),
+		awayGrace:  10 * time.Second,
+	}
+}
 
 // Helper functions for session management
 
@@ -125,7 +173,7 @@ func NewSlaveBot(config SlaveConfig, socketPath string) *SlaveBot {
 func (sb *SlaveBot) GetSession(hostmask string) *UserSession {
 	sb.sessionMutex.RLock()
 	defer sb.sessionMutex.RUnlock()
-	
+
 	if session, exists := sb.sessions[hostmask]; exists {
 		return session
 	}
@@ -136,7 +184,7 @@ func (sb *SlaveBot) GetSession(hostmask string) *UserSession {
 func (sb *SlaveBot) SetSession(hostmask string, session *UserSession) {
 	sb.sessionMutex.Lock()
 	defer sb.sessionMutex.Unlock()
-	
+
 	sb.sessions[hostmask] = session
 }
 
@@ -144,7 +192,7 @@ func (sb *SlaveBot) SetSession(hostmask string, session *UserSession) {
 func (sb *SlaveBot) DeleteSession(hostmask string) {
 	sb.sessionMutex.Lock()
 	defer sb.sessionMutex.Unlock()
-	
+
 	delete(sb.sessions, hostmask)
 }
 

@@ -399,7 +399,7 @@ func (p *NmapPlugin) HandleMessage(msg YnMIrC.Message) string {
 	hostmask := YnMModule.SimplifyHostmask(msg.Sender)
 	prefix := p.adminPlugin.GetPrefixForHost(hostmask)
 	nick, hostmask := YnMModule.GetEffectiveNickAndHost(p.adminPlugin, msg.Sender)	
-	minLevel := 1 
+	minLevel := 3 // admin: hálózati szkennelés csak admin+
 	
 	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, minLevel) {
 		return ""

@@ -4,18 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	_ "github.com/mattn/go-sqlite3"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
-	"strconv"
 	"time"
-	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
-	"git.ynm.hu/markus/YnM-Go/YnMModule"
-	"git.ynm.hu/markus/YnM-Go/YnMDb"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
-	_ "github.com/mattn/go-sqlite3"
 )
 
 // ============================================
@@ -264,8 +264,8 @@ func SendJellyfishReport(cfg *YnMConfig.MediaActivityConfig, sendFunc func(targe
 	}
 
 	// alapértelmezett értékek
-	mult := 3   
-	off := 0    
+	mult := 3
+	off := 0
 
 	if cfg != nil {
 		if cfg.ReportMultiplier > 0 {
@@ -277,7 +277,7 @@ func SendJellyfishReport(cfg *YnMConfig.MediaActivityConfig, sendFunc func(targe
 
 	displayCount := len(activeUsers)*mult + off
 	sendFunc(target, fmt.Sprintf("📊 Összesen: %d felhasználó", displayCount))
-	
+
 	// mapping stage -> hátralévő órák
 	durations := map[int]int{
 		StageWarn1: 72,
@@ -475,6 +475,7 @@ func SuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 
 	return nil
 }
+
 // ============================================
 // ⏰ IDŐZÍTŐS INDÍTÁS (24 óránként) - egyszeri indítás biztosítása
 // ============================================
@@ -489,7 +490,10 @@ func StartJellyfishReporter(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 	}
 	key := cfg.BaseDataDir + "|" + cfg.ReportChannel
 	reportersMu.Lock()
-	if startedReporters[key] { reportersMu.Unlock(); return }
+	if startedReporters[key] {
+		reportersMu.Unlock()
+		return
+	}
 	startedReporters[key] = true
 	reportersMu.Unlock()
 
@@ -505,10 +509,15 @@ func StartJellyfishReporter(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 	// Ha van ReportTime, naponta azon az időponton fusson
 	if strings.TrimSpace(cfg.ReportTime) != "" {
 		parts := strings.Split(cfg.ReportTime, ":")
-		if len(parts) != 2 { fmt.Printf("[StartJellyfishReporter] érvénytelen ReportTime: %s\n", cfg.ReportTime); return }
-		hour, err1 := strconv.Atoi(parts[0]); min, err2 := strconv.Atoi(parts[1])
-		if err1 != nil || err2 != nil || hour<0 || hour>23 || min<0 || min>59 {
-			fmt.Printf("[StartJellyfishReporter] érvénytelen ReportTime érték: %s\n", cfg.ReportTime); return
+		if len(parts) != 2 {
+			fmt.Printf("[StartJellyfishReporter] érvénytelen ReportTime: %s\n", cfg.ReportTime)
+			return
+		}
+		hour, err1 := strconv.Atoi(parts[0])
+		min, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil || hour < 0 || hour > 23 || min < 0 || min > 59 {
+			fmt.Printf("[StartJellyfishReporter] érvénytelen ReportTime érték: %s\n", cfg.ReportTime)
+			return
 		}
 		go func() {
 			loc := time.Now().Location()
@@ -543,6 +552,7 @@ func StartJellyfishReporter(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 		}
 	}()
 }
+
 // ============================================
 // PARANCSKEZELŐ (!jf, !jf status, !jf reset ...)
 // ============================================
@@ -757,6 +767,13 @@ func isInvokerAdmin(adminPlugin *owner.YnmAdminPlugin, db *YnMDb.AdminDB, invoke
 	return YnMModule.HasMinAdminLevelWithDB(adminPlugin.Db, invokerNick, invokerHost, channel, 4)
 }
 
+func isInvokerVIP(adminPlugin *owner.YnmAdminPlugin, db *YnMDb.AdminDB, invokerNick, invokerHost, channel string) bool {
+	if adminPlugin == nil || db == nil {
+		return false
+	}
+	return YnMModule.HasMinAdminLevelWithDB(adminPlugin.Db, invokerNick, invokerHost, channel, 1)
+}
+
 // FRISSÍTETT HandleJellyfishCommand: most invoker adatokkal (nick, host, channel)
 // és adminPlugin + db pointerekkel, hogy DB-alapú jogosultságellenőrzést tudjunk végezni.
 func HandleJellyfishCommand(cfg *YnMConfig.MediaActivityConfig, sendFunc func(target, msg string),
@@ -773,6 +790,15 @@ func HandleJellyfishCommand(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 	target := cfg.ReportChannel
 	if target == "" {
 		target = cfg.IRCChannel
+	}
+
+	// !jf / !jfstatus: VIP minimum; reset/suspend owner (lent külön)
+	if (fields[0] == "!jf" || fields[0] == "!jfstatus") && !isInvokerVIP(adminPlugin, db, invokerNick, invokerHost, channel) {
+		// reset alparancs owner ellenőrzése lent történik, azt engedjük tovább
+		if !(fields[0] == "!jf" && len(fields) > 1 && strings.ToLower(fields[1]) == "reset") {
+			sendFunc(target, "⛔ Ehhez a parancshoz VIP jog kell.")
+			return true
+		}
 	}
 
 	switch fields[0] {
@@ -848,7 +874,6 @@ func HandleJellyfishCommand(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 
 	return false
 }
-
 
 func CommandJellyfish(cfg *YnMConfig.MediaActivityConfig, sendFunc func(target, msg string)) {
 	if cfg == nil || !cfg.Enabled {

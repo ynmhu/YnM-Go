@@ -36,8 +36,12 @@ type Config struct {
 	ReconnectOnDisconnect time.Duration `yaml:"ReconOnDiscon"`
 	PingCommandCooldown   string        `yaml:"Ping"`
 	Admins                []string      `yaml:"admins"`
-	Version               string
-	Console               ConsoleConfig `yaml:"console"`
+	// DefaultLanguage: közös bot-alapnyelv (hu|ro|en), panel/API szinkronizálja.
+	// Hiányzó/érvénytelen értéknél angol az alap.
+	DefaultLanguage string `yaml:"default_language"`
+	Version         string
+	ServerPassword  string        `yaml:"server_password"`
+	Console         ConsoleConfig `yaml:"console"`
 
 	// NickServ beállítások
 	NickservBotnick      string `yaml:"NickservBotnick"`
@@ -57,10 +61,11 @@ type Config struct {
 	SASLPass string `yaml:"SASLPass"`
 
 	// 🔒 TLS kapcsolathoz
-	UseTLS  bool   `yaml:"TLS"`
-	TLSCert string `yaml:"TLSCert"`
-	TLSKey  string `yaml:"TLSKey"`
-	TLSPort string `yaml:"TLSPort"`
+	UseTLS        bool   `yaml:"TLS"`
+	TLSCert       string `yaml:"TLSCert"`
+	TLSKey        string `yaml:"TLSKey"`
+	TLSPort       string `yaml:"TLSPort"`
+	TLSServerName string `yaml:"TLSServerName"` // tanúsítvány neve, ha a Server IP-cím
 
 	// Névnap plugin
 	NevnapChannels []string `yaml:"NevnapChannels"`
@@ -156,11 +161,17 @@ type Config struct {
 	ResourceMonitor *ResourceMonitorConfig `yaml:"resource_monitor"`
 
 	// Join Plugin
-	JoinMessageChannels        []string      `yaml:"joinmessage_channels"`
-	JoinMessageDiscordChannels []string      `yaml:"joinmessage_discord_channels"`
-	JoinMessageText            string        `yaml:"joinmessage_text"`
-	JoinMessageDelay           time.Duration `yaml:"joinmessage_delay"`
-	ShutdownMessageText        string        `yaml:"shutdownmessage_text"`
+	JoinMessageChannels []string `yaml:"joinmessage_channels"`
+	// JoinMessageDetailedChannels: ezekbe a szobákba megy a részletes
+	// restart/join indok. Több szoba (vagy Discord csatorna-ID) is megadható.
+	JoinMessageDetailedChannels []string `yaml:"joinmessage_detailed_channels"`
+	// JoinMessageOnlineOnlyChannels: ezekbe csak "Online <idő>" megy,
+	// a restart indoka nem. Több szoba is megadható.
+	JoinMessageOnlineOnlyChannels []string      `yaml:"joinmessage_online_only_channels"`
+	JoinMessageDiscordChannels    []string      `yaml:"joinmessage_discord_channels"`
+	JoinMessageText               string        `yaml:"joinmessage_text"`
+	JoinMessageDelay              time.Duration `yaml:"joinmessage_delay"`
+	ShutdownMessageText           string        `yaml:"shutdownmessage_text"`
 
 	// LegszebbNotak
 	LatestMusicChannels []string `yaml:"latest_music_channels"`
@@ -168,9 +179,12 @@ type Config struct {
 	// Telegram automatikus posztolás
 	Telegram TelegramConfig `yaml:"telegram"`
 	// Facebook konfiguráció
-	FacebookEnabled    bool             `yaml:"facebook_enabled"`
-	FacebookScriptPath string           `yaml:"facebook_script_path"`
-	Mp3Scanner         Mp3ScannerConfig `yaml:"Mp3Scanner"`
+	FacebookEnabled    bool                 `yaml:"facebook_enabled"`
+	FacebookScriptPath string               `yaml:"facebook_script_path"`
+	Mp3Scanner         Mp3ScannerConfig     `yaml:"Mp3Scanner"`
+	CopyrightWatch     CopyrightWatchConfig `yaml:"copyright_watch"`
+	Transmission       TransmissionConfig   `yaml:"transmission"`
+	Arr                ArrConfig            `yaml:"arr"`
 	BotManager         struct {
 		ConfigPath string `yaml:"config_path"`
 	} `yaml:"botmanager"`
@@ -253,6 +267,8 @@ type PluginConfig struct {
 	EnableLatestMusic        bool `yaml:"enable_latest_music"`
 	EnableTelegram           bool `yaml:"enable_telegram"`
 	EnableMp3Scanner         bool `yaml:"enable_mp3scanner"`
+	EnableCopyrightWatch     bool `yaml:"enable_copyright_watch"`
+	EnableTransmission       bool `yaml:"enable_transmission"`
 }
 
 type YnMApiConfig struct {
@@ -281,6 +297,60 @@ type YnMApiConfig struct {
 			RequestsPerMinute int  `yaml:"requests_per_minute"`
 		} `yaml:"rate_limit"`
 	} `yaml:"ynm"`
+}
+
+// JoinMessageRecipients a csatlakozási/restart bejelentés összes IRC
+// címzettje: a joinmessage_channels, a részletes és a csak-Online listák
+// egyesítése, duplikátumok nélkül (kis/nagybetűtől függetlenül).
+func (c *Config) JoinMessageRecipients() []string {
+	if c == nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, list := range [][]string{c.JoinMessageChannels, c.JoinMessageDetailedChannels, c.JoinMessageOnlineOnlyChannels} {
+		for _, ch := range list {
+			ch = strings.TrimSpace(ch)
+			if ch == "" {
+				continue
+			}
+			key := strings.ToLower(ch)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// IsJoinMessageDetailed megmondja, hogy az adott szoba/csatorna kapja-e a
+// részletes restart/join indokot. Ha egyik lista sincs beállítva, a régi
+// viselkedés marad (minden címzett részletes üzenetet kap). Ha bármelyik
+// lista be van állítva, részletes indokot csak a
+// joinmessage_detailed_channels szobái kapnak; minden más címzett csak
+// "Online <idő>" üzenetet kap. A csak-Online lista erősebb: ha egy szoba
+// mindkét listában szerepel, nem kap részletes indokot.
+func (c *Config) IsJoinMessageDetailed(channel string) bool {
+	if c == nil {
+		return false
+	}
+	if len(c.JoinMessageDetailedChannels) == 0 && len(c.JoinMessageOnlineOnlyChannels) == 0 {
+		return true
+	}
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	for _, ch := range c.JoinMessageOnlineOnlyChannels {
+		if strings.ToLower(strings.TrimSpace(ch)) == channel {
+			return false
+		}
+	}
+	for _, ch := range c.JoinMessageDetailedChannels {
+		if strings.ToLower(strings.TrimSpace(ch)) == channel {
+			return true
+		}
+	}
+	return false
 }
 
 func LoadYnMApiConfig(path string) (*YnMApiConfig, error) {
@@ -369,6 +439,29 @@ type Mp3ScannerConfig struct {
 	ScanInterval    string `yaml:"scan_interval"` // pl: "24h", "168h" (1 hét), "12h"
 	ScanTime        string `yaml:"scan_time"`     // pl: "02:00", "14:30"
 	QuietMode       bool   `yaml:"quiet_mode"`    // ÚJ: Csak védett tartalom esetén jelzés
+}
+
+type CopyrightWatchConfig struct {
+	WatchDir       string   `yaml:"watch_dir"`
+	Channels       []string `yaml:"channels"`
+	Interval       string   `yaml:"interval"`
+	StateFile      string   `yaml:"state_file"`
+	FpcalcPath     string   `yaml:"fpcalc_path"`
+	ScoreThreshold float64  `yaml:"score_threshold"`
+	SupportedExt   []string `yaml:"supported_ext"`
+	AcoustIDAPIKey string   `yaml:"acoustid_api_key"`
+}
+
+type TransmissionConfig struct {
+	RPCURL     string   `yaml:"rpc_url"`
+	Username   string   `yaml:"username"`
+	Password   string   `yaml:"password"`
+	Channels   []string `yaml:"channels"`
+	Interval   string   `yaml:"interval"`
+	StateFile  string   `yaml:"state_file"`
+	ResumeDir  string   `yaml:"resume_dir"`
+	TorrentDir string   `yaml:"torrent_dir"`
+	JSONFile   string   `yaml:"json_file"`
 }
 
 type TelegramConfig struct {
@@ -564,4 +657,15 @@ func (c *Config) JellyfinAPI() (string, string) {
 		}
 	}
 	return url, token
+}
+
+type ArrConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	SeerrURL     string `yaml:"seerr_url"`
+	SeerrAPIKey  string `yaml:"seerr_api_key"`
+	RadarrURL    string `yaml:"radarr_url"`
+	RadarrAPIKey string `yaml:"radarr_api_key"`
+	SonarrURL    string `yaml:"sonarr_url"`
+	SonarrAPIKey string `yaml:"sonarr_api_key"`
+	ProfileID    int    `yaml:"profile_id"`
 }

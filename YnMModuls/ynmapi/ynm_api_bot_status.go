@@ -42,8 +42,18 @@ func (p *YnMApiPlugin) statusUpdateLoop() {
     }
     ticker := time.NewTicker(normalInterval)
     defer ticker.Stop()
-    
+
     p.updateStatus()
+    // Induláskor a bot még nem biztos, hogy csatlakozott IRC-re: ilyenkor
+    // sűrűbben frissítünk, hogy a panel ne mutasson sokáig RESTARTING-et.
+    for !p.client.IsConnected() {
+        select {
+        case <-p.statusQuit:
+            return
+        case <-time.After(10 * time.Second):
+            p.updateStatus()
+        }
+    }
     
     highActivity := false
     lastActivity := time.Now()
@@ -261,6 +271,48 @@ func (p *YnMApiPlugin) updateStatus() {
     }
 }
 
+
+// formatDurationHuman emberi bontásban adja vissza az időtartamot:
+// pl. 660h51m -> "27d 12h 51m", hosszabb időnél "1y 2mo 3w 4d".
+func formatDurationHuman(d time.Duration) string {
+    if d < time.Second {
+        return "0s"
+    }
+    total := int64(d / time.Second)
+    units := []struct {
+        name string
+        secs int64
+    }{
+        {"y", 365 * 24 * 3600},
+        {"mo", 30 * 24 * 3600},
+        {"w", 7 * 24 * 3600},
+        {"d", 24 * 3600},
+        {"h", 3600},
+        {"m", 60},
+        {"s", 1},
+    }
+    var parts []string
+    for _, u := range units {
+        if total >= u.secs {
+            parts = append(parts, fmt.Sprintf("%d%s", total/u.secs, u.name))
+            total %= u.secs
+        }
+        if len(parts) == 4 {
+            break
+        }
+    }
+    return strings.Join(parts, " ")
+}
+
+// formatDurationString Go duration stringet ("660h51m0s") formáz emberire.
+// Ha nem értelmezhető, az eredeti értéket adja vissza.
+func formatDurationString(s string) string {
+    if d, err := time.ParseDuration(s); err == nil {
+        return formatDurationHuman(d)
+    }
+    return s
+}
+
 func getServerUptime() string {
     data, err := os.ReadFile("/proc/uptime")
     if err != nil {
@@ -273,12 +325,7 @@ func getServerUptime() string {
     }
 
     d := time.Duration(uptime) * time.Second
-    days := int(d.Hours()) / 24
-    hours := int(d.Hours()) % 24
-    minutes := int(d.Minutes()) % 60
-    seconds := int(d.Seconds()) % 60
-
-    return fmt.Sprintf("%dd %dh %dm %ds", days, hours, minutes, seconds)
+    return formatDurationHuman(d)
 }
 
 // Handler: Aktuális bot státusz
@@ -411,14 +458,14 @@ func (p *YnMApiPlugin) handleBotStatus(w http.ResponseWriter, r *http.Request) {
         "version": version,
         "go_version": goVersion,
 
-        "bot_uptime": botUptime,
-        "bot_max_uptime": botMaxUptime,
-        "bot_max_connect_time": botMaxConnectTime,
+        "bot_uptime": formatDurationHuman(time.Since(p.startedAt).Truncate(time.Second)),
+        "bot_max_uptime": formatDurationString(botMaxUptime),
+        "bot_max_connect_time": formatDurationString(botMaxConnectTime),
 
         "server_uptime": serverUptime,
         "channels": channelsList,
         "server": server,
-        "connected": connected == 1,
+        "connected": p.client.IsConnected(),
         "last_updated": lastUpdated.Format(time.RFC3339),
 
         "ram_used_mb": ramUsedMB,
@@ -535,7 +582,7 @@ func (p *YnMApiPlugin) handleBotStatusHistory(w http.ResponseWriter, r *http.Req
             "nick":             nick,
             "version":          version,
             "go_version":       goVersion,
-            "bot_uptime":       botUptime,
+            "bot_uptime":       formatDurationString(botUptime),
             "server_uptime":    serverUptime,
             "channels":         channelsList,
             "server":           server,

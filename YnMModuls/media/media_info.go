@@ -12,19 +12,23 @@ import (
 	"sync"
 	"unicode"
 
+	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
 type JellyfinInfoPlugin struct {
-	bot      *YnMIrC.Client
-	jellyfin *JellyfinClient
-	mutex    sync.Mutex
+	bot         *YnMIrC.Client
+	jellyfin    *JellyfinClient
+	adminPlugin *owner.YnmAdminPlugin
+	mutex       sync.Mutex
 }
 
-func NewJellyfinInfoPlugin(bot *YnMIrC.Client, jellyfin *JellyfinClient) *JellyfinInfoPlugin {
+func NewJellyfinInfoPlugin(bot *YnMIrC.Client, jellyfin *JellyfinClient, adminPlugin *owner.YnmAdminPlugin) *JellyfinInfoPlugin {
 	return &JellyfinInfoPlugin{
-		bot:      bot,
-		jellyfin: jellyfin,
+		bot:         bot,
+		jellyfin:    jellyfin,
+		adminPlugin: adminPlugin,
 	}
 }
 
@@ -44,6 +48,10 @@ func (p *JellyfinInfoPlugin) HandleMessage(msg YnMIrC.Message) string {
 	text := strings.TrimSpace(msg.Text)
 
 	if strings.HasPrefix(text, "!info") {
+		// VIP minimum filmkeresés
+		if p.adminPlugin == nil || !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, msg.Nick, msg.Sender, msg.Channel, 1) {
+			return "⛔ Ehhez a parancshoz VIP jog kell."
+		}
 		title := strings.TrimSpace(strings.TrimPrefix(text, "!info"))
 		if title == "" {
 			return "Használat:!info Film címe"

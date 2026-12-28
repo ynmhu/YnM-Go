@@ -52,3 +52,15 @@ nginx.conf
 Makefile
 *.ynm_secret_YnM-Go-YnM-Go
 
+
+# Slave bináris és backup fájlok – nem kerülnek repóba
+/YnMModuls/slaves/slave
+*.bak-*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!YnMConfig/slaves.example.yaml

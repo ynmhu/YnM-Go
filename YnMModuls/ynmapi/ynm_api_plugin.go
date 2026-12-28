@@ -119,8 +119,8 @@ type ChannelUserUpdateRequest struct {
 }
 type ChannelAddRequest struct {
     Name         string `json:"name"`
-    owner        string `json:"owner"`
-    ownerHostmask string `json:"owner_hostmask"`
+    Owner         string `json:"owner"`
+    OwnerHostmask string `json:"owner_hostmask"`
     AutoOp       int    `json:"auto_op"`
     AutoVoice    int    `json:"auto_voice"`
     AutoHalfop   int    `json:"auto_halfop"`
@@ -188,6 +188,7 @@ type UpdateProfileRequest struct {
     Role       string `json:"role"`
     Lang       string `json:"lang"`
     MyChar     string `json:"mychar"`
+    ReplyMode  string `json:"reply_mode"`
     Welcome    string `json:"welcome"`
 	Website    string `json:"website"` 
     DiscordID  string `json:"discord_id"`
@@ -205,6 +206,7 @@ type UserProfileUpdate struct {
     AddedBy    *string    `json:"added_by,omitempty"`
     Lang       *string    `json:"lang,omitempty"`
     MyChar     *string    `json:"mychar,omitempty"`
+    ReplyMode  *string    `json:"reply_mode,omitempty"`
     CreatedAt  *time.Time `json:"created_at,omitempty"`
     Email      *string    `json:"email,omitempty"`
     Welcome    *string    `json:"welcome,omitempty"`
@@ -304,9 +306,11 @@ func (p *YnMApiPlugin) startHTTPServer() {
     botPrefix := cfg.YnM.Routing.BotPrefix
     
     // ===== PUBLIC ENDPOINTS =====
+    mux.HandleFunc("/", p.handleRootPage)
     mux.HandleFunc(botPrefix+"/auth", corsHandler(p.handleAuth))
     mux.HandleFunc(botPrefix+"/status", corsHandler(p.handleStatus))
 	mux.HandleFunc(botPrefix+"/bot-stats", corsHandler(p.handleBotStats))
+	mux.HandleFunc(botPrefix+"/uptime", corsHandler(p.handleUptime))
     mux.HandleFunc(botPrefix+"/max-uses-options", corsHandler(p.requireRoleOrLocalhost(p.handleMaxUsesOptions)))
     
     // ===== USER ENDPOINTS (VIP+) =====
@@ -327,6 +331,8 @@ func (p *YnMApiPlugin) startHTTPServer() {
     mux.HandleFunc(botPrefix+"/channels", corsHandler(p.requireRoleOrLocalhost(p.handleChannels, "vip", "mod", "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/channels/topic", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsTopic, "vip", "mod", "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/channels/mode", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsMode, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channels/bans", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsBans, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channels/ban-remove", corsHandler(p.requireRoleOrLocalhost(p.handleChannelBanRemove, "mod", "admin", "owner")))
     mux.HandleFunc(botPrefix+"/channels/sync", corsHandler(p.requireRoleOrLocalhost(p.handleChannelSync, "vip", "mod", "admin", "owner")))
     mux.HandleFunc(botPrefix+"/channels/detail", corsHandler(p.requireRoleOrLocalhost(p.handleChannelDetail, "vip", "mod", "admin", "owner")))
     mux.HandleFunc(botPrefix+"/control", corsHandler(p.requireRoleOrLocalhost(p.handleBotControl, "vip", "mod", "admin", "owner")))
@@ -357,6 +363,8 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	mux.HandleFunc(botPrefix+"/password/delete", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordDelete, "vip", "mod", "admin", "owner")))
 	    // ✅ ÚJ ENDPOINT hozzáadása:
     mux.HandleFunc(botPrefix+"/users/effective-role", corsHandler(p.requireRoleOrLocalhost(p.handleEffectiveRole, "vip", "mod", "admin", "owner")))
+    mux.HandleFunc(botPrefix+"/plugins", corsHandler(p.requireRoleOrLocalhost(p.handlePlugins, "admin", "owner")))
+    mux.HandleFunc(botPrefix+"/language", corsHandler(p.requireRoleOrLocalhost(p.handleLanguage, "admin", "owner")))
 	
     serverAddr := fmt.Sprintf(":%d", cfg.YnM.Port)
     fmt.Printf("[YnMApI] HTTP API server starting on %s\n", serverAddr)
@@ -390,6 +398,8 @@ func (p *YnMApiPlugin) startHTTPServer() {
     fmt.Printf("    POST   %s/channels/sync\n", botPrefix)
 	fmt.Printf("    GET    %s/channels/topic\n", botPrefix)
 	fmt.Printf("    GET    %s/channels/mode\n", botPrefix)
+	fmt.Printf("    GET    %s/channels/bans\n", botPrefix)
+	fmt.Printf("   POST    %s/channels/ban-remove (mod+)\n", botPrefix)
 	fmt.Printf("   POST   %s/channels/topic-update\n", botPrefix)
 	fmt.Printf("   POST   %s/channels/mode-update\n", botPrefix)
     fmt.Printf("    GET    %s/channels/detail\n", botPrefix)
@@ -576,4 +586,23 @@ func (p *YnMApiPlugin) Stop() {
 
 func (p *YnMApiPlugin) OnTick() []YnMIrC.Message {
     return nil
+}
+// handleRootPage egyszerű státuszoldal a gyökéren (Docker teszt / IP-s elérés).
+func (p *YnMApiPlugin) handleRootPage(w http.ResponseWriter, r *http.Request) {
+    if r.URL.Path != "/" {
+        http.NotFound(w, r)
+        return
+    }
+    nick := ""
+    if p.cfg != nil {
+        nick = p.cfg.NickName
+    }
+    w.Header().Set("Content-Type", "text/html; charset=utf-8")
+    fmt.Fprintf(w, "<!doctype html><html lang=\"hu\"><head><meta charset=\"utf-8\"><title>YnM-Go</title></head><body>"+
+        "<h1>∿∿🤖∿∿ YnM-Go</h1><p>Bot nick: <b>%s</b></p>"+
+        "<p>API státusz: <a href=\"/api/status\">/api/status</a></p>"+
+        "<p><a href=\"https://ynm-go.ynm.hu\">https://ynm-go.ynm.hu</a> | "+
+        "<a href=\"https://ynm.hu\">https://ynm.hu</a> | "+
+        "<a href=\"https://forum.ynm.hu\">https://forum.ynm.hu</a></p>"+
+        "</body></html>", nick)
 }

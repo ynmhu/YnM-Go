@@ -35,7 +35,10 @@ import (
 
 const (
 	API_BASE_URL       = "https://ynm-go.ynm.hu/ynm/api"
-	HEARTBEAT_INTERVAL = 5 * time.Minute
+	// Ha a bot ugyanazon a gépen fut, mint a weboldal, a publikus cím
+	// belülről nem érhető el (nincs 443-as listener) — ilyenkor helyi cím.
+	API_LOCAL_URL      = "http://127.0.0.1/ynm/api"
+	HEARTBEAT_INTERVAL = 60 * time.Second
 	REQUEST_TIMEOUT    = 15 * time.Second
 	MAX_RETRIES        = 3
 	RETRY_DELAY        = 15 * time.Second
@@ -61,6 +64,7 @@ type APIResponse struct {
 
 // Bot monitoring manager
 type BotMonitor struct {
+	apiBaseURL string
 	uuid       string
 	startTime  time.Time
 	version    string
@@ -152,7 +156,13 @@ func NewBotMonitor(configPath string) *BotMonitor {
 		},
 	}
 
+	apiBase := os.Getenv("YNM_MONITOR_API_URL")
+	if apiBase == "" {
+		apiBase = API_BASE_URL
+	}
+
 	monitor := &BotMonitor{
+		apiBaseURL: strings.TrimSuffix(apiBase, "/"),
 		configPath: configPath,
 		startTime:  time.Now(),
 		version: YnMVersion, 
@@ -170,8 +180,7 @@ func NewBotMonitor(configPath string) *BotMonitor {
 	// API secret betöltése több forrásból
 	monitor.apiSecret = monitor.loadAPISecret()
 	if monitor.apiSecret == "" {
-		monitor.apiSecret = "YnM@B0t!k25#2Xq" // Fallback, de VÁLTOZTATNI KELL!
-	//	monitor.logger.Println("FIGYELEM: Alapértelmezett API secret használata!")
+		monitor.logger.Println("⚠️ API secret nincs beállítva (env: YNM_API_SECRET vagy data/.ynm_bot/api_secret.txt) – monitor heartbeat auth nélkül megy")
 	}
 	
 	return monitor
@@ -308,7 +317,10 @@ func (bm *BotMonitor) sendRequest(endpoint string, data BotData) error {
 		return fmt.Errorf("JSON marshaling hiba: %v", err)
 	}
 
-	url := API_BASE_URL + endpoint
+	bm.mu.RLock()
+	baseURL := bm.apiBaseURL
+	bm.mu.RUnlock()
+	url := baseURL + endpoint
 	
 	// Retry mechanizmus
 	for attempt := 1; attempt <= MAX_RETRIES; attempt++ {
@@ -329,7 +341,15 @@ func (bm *BotMonitor) sendRequest(endpoint string, data BotData) error {
 
 		resp, err := bm.client.Do(req)
 		if err != nil {
-			bm.logger.Printf("Kísérlet %d/%d sikertelen (%s): %v", attempt, MAX_RETRIES, endpoint, err)
+			// Publikus cím nem elérhető belülről: próbáljuk a helyi címet,
+			// és ha működik, maradjon is az (nincs percenkénti spam).
+			if baseURL != API_LOCAL_URL && os.Getenv("YNM_MONITOR_API_URL") == "" {
+				bm.mu.Lock()
+				bm.apiBaseURL = API_LOCAL_URL
+				bm.mu.Unlock()
+				bm.logger.Printf("Monitor API nem elérhető (%s), átváltás helyi címre: %s", baseURL, API_LOCAL_URL)
+				return bm.sendRequest(endpoint, data)
+			}
 			if attempt < MAX_RETRIES {
 				time.Sleep(RETRY_DELAY * time.Duration(attempt))
 				continue
@@ -436,7 +456,8 @@ func (bm *BotMonitor) SendHeartbeat() error {
 		Country:   country,
 	}
 
-	//bm.logger.Printf("Heartbeat: %s - uptime: %ds", nick, uptime)
+	// Uptime oldal (uptime.ynm.hu) heartbeat ugyanazzal a nyilvános API-val
+	bm.sendUptimePageHeartbeat(nick, ircServer, runner, uptime)
 	return bm.sendRequest("/heartbeat.php", data)
 }
 
@@ -500,4 +521,86 @@ func (bm *BotMonitor) StartBackground() {
 			}
 		}
 	}()
+}
+
+// ===== uptime.ynm.hu nyilvános bot regisztráció + heartbeat =====
+// Ugyanazt az API-t használja, mint bármelyik másik bot:
+// POST /api/register -> per-bot API kulcs (data/.ynm_bot/uptime_api_key.txt, 600)
+// POST /api/heartbeat Authorization: Bearer <kulcs>
+const UPTIME_PAGE_API = "https://uptime.ynm.hu/api"
+
+func (bm *BotMonitor) uptimeKeyFile() string {
+	return filepath.Join("data", ".ynm_bot", "uptime_api_key.txt")
+}
+
+func (bm *BotMonitor) uptimePageRequest(path, apiKey string, payload map[string]interface{}) (map[string]interface{}, int, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, 0, err
+	}
+	base := os.Getenv("YNM_UPTIME_API_URL")
+	if base == "" {
+		base = UPTIME_PAGE_API
+	}
+	req, err := http.NewRequestWithContext(bm.ctx, "POST", strings.TrimSuffix(base, "/")+path, bytes.NewBuffer(raw))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", fmt.Sprintf("YnMBot-Monitor/%s", bm.version))
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := bm.client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	var out map[string]interface{}
+	_ = json.Unmarshal(body, &out)
+	return out, resp.StatusCode, nil
+}
+
+// ensureUptimePageKey betölti a mentett API kulcsot, vagy regisztrál az uptime oldalra.
+func (bm *BotMonitor) ensureUptimePageKey(nick, ircServer, runner string) string {
+	if data, err := os.ReadFile(bm.uptimeKeyFile()); err == nil {
+		if key := strings.TrimSpace(string(data)); key != "" {
+			return key
+		}
+	}
+	resp, code, err := bm.uptimePageRequest("/register", "", map[string]interface{}{
+		"nick": nick, "owner": runner, "irc_server": ircServer, "version": bm.version,
+	})
+	if err != nil || code != http.StatusOK {
+		bm.logger.Printf("Uptime oldal regisztráció hiba (%d): %v %v", code, err, resp)
+		return ""
+	}
+	key, _ := resp["api_key"].(string)
+	if key == "" {
+		bm.logger.Printf("Uptime oldal regisztráció: nincs API kulcs a válaszban")
+		return ""
+	}
+	if err := os.MkdirAll(filepath.Dir(bm.uptimeKeyFile()), 0755); err == nil {
+		if err := os.WriteFile(bm.uptimeKeyFile(), []byte(key), 0600); err != nil {
+			bm.logger.Printf("Uptime API kulcs mentési hiba: %v", err)
+		}
+	}
+	bm.logger.Printf("✅ Regisztrálva az uptime.ynm.hu oldalra (%s)", nick)
+	return key
+}
+
+// sendUptimePageHeartbeat best-effort heartbeat az uptime.ynm.hu oldalra.
+func (bm *BotMonitor) sendUptimePageHeartbeat(nick, ircServer, runner string, uptime int64) {
+	key := bm.ensureUptimePageKey(nick, ircServer, runner)
+	if key == "" {
+		return
+	}
+	_, code, err := bm.uptimePageRequest("/heartbeat", key, map[string]interface{}{
+		"uptime_seconds": uptime, "version": bm.version,
+		"irc_server": ircServer, "owner": runner, "connected": true, "bot_type": "YnM-Go",
+	})
+	if err != nil || code != http.StatusOK {
+		bm.logger.Printf("Uptime oldal heartbeat hiba (%d): %v", code, err)
+	}
 }

@@ -42,6 +42,7 @@ type UserInfo struct {
 	Role       string
 	AddedBy    string
 	Lang       string
+	ReplyMode  string
 	MyChar     *string
 	Welcome    *string
 	Website    *string
@@ -225,6 +226,7 @@ func getExpectedSchema() map[string][]struct {
 			{"added_by", "TEXT", "NOT NULL DEFAULT 'YnM-Go'"},
 			{"lang", "TEXT", "NOT NULL DEFAULT 'en'"},
 			{"mychar", "TEXT", ""},
+			{"reply_mode", "TEXT", "NOT NULL DEFAULT 'private'"},
 			{"welcome", "TEXT", ""},
 			{"website", "TEXT", ""},
 			{"pass", "TEXT", ""},
@@ -457,6 +459,7 @@ func getTableDefinitions() []struct {
 			added_by TEXT NOT NULL DEFAULT 'YnM-Go',
 			lang TEXT NOT NULL DEFAULT 'en',
 			mychar TEXT DEFAULT '!',
+			reply_mode TEXT NOT NULL DEFAULT 'private',
 			welcome TEXT,
 			website TEXT,
 			pass TEXT,
@@ -731,6 +734,7 @@ func (s *SchemaChecker) CheckAndAddColumns() error {
 			{"added_by", "TEXT", "NOT NULL DEFAULT 'YnM-Go'"},
 			{"lang", "TEXT", "NOT NULL DEFAULT 'en'"},
 			{"mychar", "TEXT", ""},
+			{"reply_mode", "TEXT", "NOT NULL DEFAULT 'private'"},
 			{"welcome", "TEXT", ""},
 			{"website", "TEXT", ""},
 			{"pass", "TEXT", ""},

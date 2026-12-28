@@ -1,29 +1,32 @@
 // ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
+//	Szerzői jog © 2025 Markus (markus@ynm.hu)
+//	https://ynm.hu   – főoldal
+//	https://forum.ynm.hu   – hivatalos fórum
+//	https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//	módosítani a szerző írásos engedélye nélkül.
+//
+//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//
 // ==================================================
 package YnMDb
 
 import (
 	"database/sql"
-	"strings"
 	"fmt"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"strings"
 )
 
 type UserRoleWithModes struct {
-    Role       string
-    AutoOp     bool
-    AutoVoice  bool
-    AutoHalfop bool
+	Role       string
+	AutoOp     bool
+	AutoVoice  bool
+	AutoHalfop bool
 }
+
 // normalizeHostmask helper függvény
 func normalizeHostmask(hostmask string) string {
 	if strings.Contains(hostmask, "@") {
@@ -39,23 +42,21 @@ func normalizeHostmask(hostmask string) string {
 }
 
 func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, error) {
-    
-    normalizedHost := normalizeHostmask(hostmask)
-    
-    // ========== SZERVER HOSTMASKEK KISZŰRÉSE ==========
-    if YnMModule.IsServerHostmask(normalizedHost) {
-        return "", nil
-    }
-    
-    if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-        fmt.Printf("[DEBUG GetUserRoleInChannel] Called: nick=%s, host=%s, channel=%s\n", 
-            nick, normalizedHost, channel)
-    }
-    
-    var roles []string
-    
-    // ========== 1. GLOBÁLIS ROLE (users tábla) ==========
-    queryGlobal := `
+
+	normalizedHost := normalizeHostmask(hostmask)
+
+	// ========== SZERVER HOSTMASKEK KISZŰRÉSE ==========
+	if YnMModule.IsServerHostmask(normalizedHost) {
+		return "", nil
+	}
+
+	if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+	}
+
+	var roles []string
+
+	// ========== 1. GLOBÁLIS ROLE (users tábla) ==========
+	queryGlobal := `
         SELECT role
         FROM users
         WHERE hostmask = ? 
@@ -63,34 +64,31 @@ func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, 
            OR hostmask LIKE ?
            OR hostmask LIKE ?
         LIMIT 1`
-    
-    pattern1 := normalizedHost + ",%"
-    pattern2 := "%," + normalizedHost
-    pattern3 := "%," + normalizedHost + ",%"
-    
-    var globalRole string
-    err := a.db.QueryRow(queryGlobal, normalizedHost, 
-        pattern1, pattern2, pattern3).Scan(&globalRole)
-    
-    if err == nil && globalRole != "" {
-        roles = append(roles, strings.ToLower(globalRole))
-        if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-            fmt.Printf("[DEBUG] Found global role: %s for hostmask: %s\n", globalRole, normalizedHost)
-        }
-    } else if err == sql.ErrNoRows {
-        if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-            fmt.Printf("[DEBUG] No global role found for hostmask: %s\n", normalizedHost)
-        }
-    } else if err != nil {
-        fmt.Printf("[DEBUG] Error getting global role: %v\n", err)
-    }
-    
-    // ========== 2. LOKÁLIS ROLE (channel_users tábla) ==========
-    var localRole string
-    
-    if channel != "" {
-        // CSAK EGY CSATORNÁBAN keresünk
-        queryChannel := `
+
+	pattern1 := normalizedHost + ",%"
+	pattern2 := "%," + normalizedHost
+	pattern3 := "%," + normalizedHost + ",%"
+
+	var globalRole string
+	err := a.db.QueryRow(queryGlobal, normalizedHost,
+		pattern1, pattern2, pattern3).Scan(&globalRole)
+
+	if err == nil && globalRole != "" {
+		roles = append(roles, strings.ToLower(globalRole))
+		if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+		}
+	} else if err == sql.ErrNoRows {
+		if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+		}
+	} else if err != nil {
+	}
+
+	// ========== 2. LOKÁLIS ROLE (channel_users tábla) ==========
+	var localRole string
+
+	if channel != "" {
+		// CSAK EGY CSATORNÁBAN keresünk
+		queryChannel := `
             SELECT role
             FROM channel_users
             WHERE LOWER(channel) = LOWER(?)
@@ -99,23 +97,21 @@ func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, 
                    OR hostmask LIKE ? 
                    OR hostmask LIKE ?)
             LIMIT 1`
-        
-        err := a.db.QueryRow(queryChannel, channel, normalizedHost, 
-            pattern1, pattern2, pattern3).Scan(&localRole)
-        
-        if err == nil && localRole != "" {
-            roles = append(roles, strings.ToLower(localRole))
-            if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-                fmt.Printf("[DEBUG] Found local role: %s in channel %s\n", localRole, channel)
-            }
-        } else if err == sql.ErrNoRows {
-            if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-                fmt.Printf("[DEBUG] No local role found in channel %s\n", channel)
-            }
-        }
-    } else {
-        // ÜRES CSATORNA -> ÖSSZES CSATORNÁBÓL keresünk a LEGMAGASABBAT
-        queryAllChannels := `
+
+		err := a.db.QueryRow(queryChannel, channel, normalizedHost,
+			pattern1, pattern2, pattern3).Scan(&localRole)
+
+		if err == nil && localRole != "" {
+			roles = append(roles, strings.ToLower(localRole))
+			if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+			}
+		} else if err == sql.ErrNoRows {
+			if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+			}
+		}
+	} else {
+		// ÜRES CSATORNA -> ÖSSZES CSATORNÁBÓL keresünk a LEGMAGASABBAT
+		queryAllChannels := `
             SELECT role
             FROM channel_users
             WHERE hostmask = ? 
@@ -130,100 +126,95 @@ func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, 
                 ELSE 1
             END DESC
             LIMIT 1`
-        
-        err := a.db.QueryRow(queryAllChannels, normalizedHost, 
-            pattern1, pattern2, pattern3).Scan(&localRole)
-        
-        if err == nil && localRole != "" {
-            roles = append(roles, strings.ToLower(localRole))
-            if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-                fmt.Printf("[DEBUG] Found local role from ANY channel: %s\n", localRole)
-            }
-        } else if err == sql.ErrNoRows {
-            if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-                fmt.Printf("[DEBUG] No local role found in ANY channel\n")
-            }
-        }
-    }
-    
-    // ========== 3. LEGMAGASABB ROLE KIVÁLASZTÁSA ==========
-    if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-        fmt.Printf("[DEBUG] All found roles: %v\n", roles)
-    }
-    
-    if len(roles) == 0 {
-        if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-            fmt.Printf("[DEBUG] No roles found, returning empty\n")
-        }
-        return "", nil
-    }
-    
-    // Role hierarchia
-    roleHierarchy := map[string]int{
-        "owner": 5,
-        "admin": 4,
-        "mod":   3,
-        "vip":   2,
-        "user":  1,
-        "":      0,
-    }
-    
-    highestRole := ""
-    highestLevel := -1
-    
-    for _, role := range roles {
-        level, exists := roleHierarchy[strings.ToLower(role)]
-        if !exists {
-            continue
-        }
-        
-        if level > highestLevel {
-            highestLevel = level
-            highestRole = role
-        }
-    }
-    
-    if highestRole == "" {
-        return "", nil
-    }
-    
-    if YnMModule.ShouldDebugForHostmask(normalizedHost) {
-        fmt.Printf("[DEBUG] Returning highest role: %s (level: %d)\n", highestRole, highestLevel)
-    }
-    
-    return highestRole, nil
+
+		err := a.db.QueryRow(queryAllChannels, normalizedHost,
+			pattern1, pattern2, pattern3).Scan(&localRole)
+
+		if err == nil && localRole != "" {
+			roles = append(roles, strings.ToLower(localRole))
+			if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+			}
+		} else if err == sql.ErrNoRows {
+			if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+			}
+		}
+	}
+
+	// ========== 3. LEGMAGASABB ROLE KIVÁLASZTÁSA ==========
+	if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+	}
+
+	if len(roles) == 0 {
+		if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+		}
+		return "", nil
+	}
+
+	// Role hierarchia
+	roleHierarchy := map[string]int{
+		"owner": 5,
+		"admin": 4,
+		"mod":   3,
+		"vip":   2,
+		"user":  1,
+		"":      0,
+	}
+
+	highestRole := ""
+	highestLevel := -1
+
+	for _, role := range roles {
+		level, exists := roleHierarchy[strings.ToLower(role)]
+		if !exists {
+			continue
+		}
+
+		if level > highestLevel {
+			highestLevel = level
+			highestRole = role
+		}
+	}
+
+	if highestRole == "" {
+		return "", nil
+	}
+
+	if YnMModule.ShouldDebugForHostmask(normalizedHost) {
+	}
+
+	return highestRole, nil
 }
 
 func (a *AdminDB) GetUserRoleWithModes(nick, hostmask, channel string) (*UserRoleWithModes, error) {
-    // 1. Először role lekérdezése (a meglévő logikával)
-    role, err := a.GetUserRoleInChannel(nick, hostmask, channel)
-    if err != nil || role == "" {
-        return nil, err
-    }
-    
-    // 2. Auto mode-ok lekérdezése
-    simplifiedHostmask := YnMModule.SimplifyHostmask(hostmask)
-    
-    query := `SELECT auto_op, auto_voice, auto_halfop 
+	// 1. Először role lekérdezése (a meglévő logikával)
+	role, err := a.GetUserRoleInChannel(nick, hostmask, channel)
+	if err != nil || role == "" {
+		return nil, err
+	}
+
+	// 2. Auto mode-ok lekérdezése
+	simplifiedHostmask := YnMModule.SimplifyHostmask(hostmask)
+
+	query := `SELECT auto_op, auto_voice, auto_halfop 
               FROM channel_users 
               WHERE hostmask = ? AND channel = ? 
               LIMIT 1`
-    
-    var autoOp, autoVoice, autoHalfop int
-    err = a.db.QueryRow(query, simplifiedHostmask, channel).Scan(
-        &autoOp, &autoVoice, &autoHalfop)
-    
-    // Ha nincs rekord, akkor false-ok
-    if err != nil {
-        autoOp, autoVoice, autoHalfop = 0, 0, 0
-    }
-    
-    return &UserRoleWithModes{
-        Role:       role,
-        AutoOp:     autoOp == 1,
-        AutoVoice:  autoVoice == 1,
-        AutoHalfop: autoHalfop == 1,
-    }, nil
+
+	var autoOp, autoVoice, autoHalfop int
+	err = a.db.QueryRow(query, simplifiedHostmask, channel).Scan(
+		&autoOp, &autoVoice, &autoHalfop)
+
+	// Ha nincs rekord, akkor false-ok
+	if err != nil {
+		autoOp, autoVoice, autoHalfop = 0, 0, 0
+	}
+
+	return &UserRoleWithModes{
+		Role:       role,
+		AutoOp:     autoOp == 1,
+		AutoVoice:  autoVoice == 1,
+		AutoHalfop: autoHalfop == 1,
+	}, nil
 }
 func (a *AdminDB) GetUserPermissionInChannel(nick, channel string) (string, error) {
 	query := `
@@ -243,14 +234,14 @@ func (a *AdminDB) GetUserPermissionInChannel(nick, channel string) (string, erro
 // UpdateUserRole - JAVÍTOTT verzió
 func (db *AdminDB) UpdateUserRole(nick, hostmask, role string) error {
 	normalizedHost := normalizeHostmask(hostmask)
-	
+
 	// Először pontos egyezéssel próbáljuk
 	result, err := db.db.Exec(`UPDATE users SET role = ? WHERE LOWER(nick) = LOWER(?) AND hostmask = ?`, role, nick, normalizedHost)
-	
+
 	if err != nil {
 		return err
 	}
-	
+
 	// Ha nem talált semmit, próbáljuk LIKE-al
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
@@ -261,7 +252,7 @@ func (db *AdminDB) UpdateUserRole(nick, hostmask, role string) error {
 			  AND (hostmask LIKE ? OR hostmask LIKE ?)`,
 			role, nick, normalizedHost+",%", "%,"+normalizedHost+"%")
 	}
-	
+
 	return err
 }
 
@@ -283,18 +274,18 @@ func (a *AdminDB) IsUserInChannel(nick, channel string) (bool, error) {
 // SetUserVipAutoVoice - JAVÍTOTT verzió
 func (db *AdminDB) SetUserVipAutoVoice(nick, hostmask, channel string) error {
 	normalizedHost := normalizeHostmask(hostmask)
-	
+
 	// Először megpróbáljuk pontos egyezéssel
 	result, err := db.db.Exec(`
 		UPDATE channel_users
 		SET auto_op = 0, auto_voice = 1, auto_halfop = 0
 		WHERE nick = ? AND channel = ? AND hostmask = ?`,
 		nick, channel, normalizedHost)
-	
+
 	if err != nil {
 		return err
 	}
-	
+
 	// Ha nem talált semmit, próbáljuk LIKE-al
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
@@ -304,7 +295,7 @@ func (db *AdminDB) SetUserVipAutoVoice(nick, hostmask, channel string) error {
 			WHERE nick = ? AND channel = ? AND (hostmask LIKE ? OR hostmask LIKE ?)`,
 			nick, channel, normalizedHost+",%", "%,"+normalizedHost+"%")
 	}
-	
+
 	return err
 }
 
@@ -326,14 +317,14 @@ func (a *AdminDB) RemoveUserFromChannel(channel, nick, hostmask string) error {
 	if err != nil {
 		return err
 	}
-	
+
 	// 2. Ha owner, nem töröljük
 	if role == "owner" {
 		return fmt.Errorf("az 'owner' felhasználót nem lehet eltávolítani a csatornáról")
 	}
-	
+
 	normalizedHost := normalizeHostmask(hostmask)
-	
+
 	// 3. Ha nem owner → törlés mehet (többszörös host támogatással)
 	_, err = a.db.Exec(`
 		DELETE FROM channel_users
@@ -341,7 +332,7 @@ func (a *AdminDB) RemoveUserFromChannel(channel, nick, hostmask string) error {
 		  AND LOWER(nick)=LOWER(?) 
 		  AND (hostmask = ? OR hostmask LIKE ? OR hostmask LIKE ?)
 	`, channel, nick, normalizedHost, normalizedHost+",%", "%,"+normalizedHost+"%")
-	
+
 	return err
 }
 
@@ -353,12 +344,12 @@ func (a *AdminDB) DeleteUser(nick string) error {
 	if err != nil {
 		return err
 	}
-	
+
 	// Ha owner, akkor nem töröljük
 	if role == "owner" {
 		return fmt.Errorf("az 'owner' felhasználót nem lehet törölni")
 	}
-	
+
 	// Ha nem owner, töröljük
 	query := `DELETE FROM users WHERE nick = ?`
 	_, err = a.db.Exec(query, nick)
@@ -376,31 +367,28 @@ func (a *AdminDB) GetAnyownerNick() (string, error) {
 }
 
 func (a *AdminDB) UpdateUserGlobalRole(nick, hostmask, newRole, addedBy string) error {
-    normalizedHost := normalizeHostmask(hostmask)
-    
-    fmt.Printf("[DEBUG UpdateUserGlobalRole] nick=%s, hostmask=%s, newRole=%s\n", 
-        nick, normalizedHost, newRole)
-    
-    // ✅ 1. ELLENŐRZÉS: owner-t nem degradálunk!
-    var currentRole string
-    queryCurrent := `SELECT role FROM users WHERE hostmask = ? LIMIT 1`
-    err := a.db.QueryRow(queryCurrent, normalizedHost).Scan(&currentRole)
-    
-    if err == nil && strings.ToLower(currentRole) == "owner" {
-        return nil
-    }
+	normalizedHost := normalizeHostmask(hostmask)
+
+	// ✅ 1. ELLENŐRZÉS: owner-t nem degradálunk!
+	var currentRole string
+	queryCurrent := `SELECT role FROM users WHERE hostmask = ? LIMIT 1`
+	err := a.db.QueryRow(queryCurrent, normalizedHost).Scan(&currentRole)
+
+	if err == nil && strings.ToLower(currentRole) == "owner" {
+		return nil
+	}
 	// Először pontos egyezéssel próbáljuk
-    result, err := a.db.Exec(`
+	result, err := a.db.Exec(`
         UPDATE users 
         SET role = ?, 
             added_by = ?
         WHERE LOWER(nick) = LOWER(?) AND hostmask = ?
     `, newRole, addedBy, nick, normalizedHost)
-	
+
 	if err != nil {
 		return err
 	}
-	
+
 	// Ha nem talált semmit, próbáljuk LIKE-al
 	rowsAffected, _ := result.RowsAffected()
 	if rowsAffected == 0 {
@@ -410,17 +398,16 @@ func (a *AdminDB) UpdateUserGlobalRole(nick, hostmask, newRole, addedBy string) 
 			WHERE LOWER(nick) = LOWER(?) 
 			  AND (hostmask LIKE ? OR hostmask LIKE ? OR hostmask LIKE ?)
 		`, newRole, nick, normalizedHost+",%", "%,"+normalizedHost, "%,"+normalizedHost+",%")
-		
+
 		if err != nil {
 			return err
 		}
-		
+
 		rowsAffected, _ = result.RowsAffected()
 		if rowsAffected == 0 {
 			return fmt.Errorf("nem található felhasználó: %s (%s)", nick, normalizedHost)
 		}
 	}
-	
-	fmt.Printf("[DEBUG UpdateUserGlobalRole] Updated %d row(s)\n", rowsAffected)
+
 	return nil
 }

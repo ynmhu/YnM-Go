@@ -15,19 +15,19 @@ package ynm
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
-	"os/exec"  // ÚJ!
-	"path/filepath"  // ÚJ!
-	"log"
-	"net/http"
-	"sync"
-	"strings"
-	"time"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/telegram"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"       // ÚJ!
+	"path/filepath" // ÚJ!
+	"strings"
+	"sync"
+	"time"
 )
 
 type LatestMusicPlugin struct {
@@ -59,31 +59,31 @@ func NewLatestMusicPluginWithDiscord(bot *YnMIrC.Client, config *YnMConfig.Confi
 	discordAdapter *discord.DiscordAdapter, telegramAdapter *telegram.TelegramAdapter) *LatestMusicPlugin {
 	var discordChannels []string
 	var ircChannels []string
-	
+
 	//log.Printf("🔍 LatestMusic csatornák feldolgozása...")
-	
+
 	// Csatornák szétválogatása
 	for _, channel := range config.LatestMusicChannels {
 		if isDiscordChannelMusic(channel) {
 			discordChannels = append(discordChannels, channel)
-		//	log.Printf("  🎮 Discord csatorna: %s", channel)
+			//	log.Printf("  🎮 Discord csatorna: %s", channel)
 		} else {
 			ircChannels = append(ircChannels, channel)
 			//log.Printf("  📡 IRC csatorna: %s", channel)
 		}
 	}
-	
+
 	// Konzisztencia ellenőrzés: ha vannak Discord csatornák, de nincs adapter
 	if len(discordChannels) > 0 && discordAdapter == nil {
 		log.Printf("⚠️ FIGYELEM: Discord csatornák megadva, de Discord adapter nincs inicializálva!")
 	}
-	
+
 	interval := parseDurationMusic(config.LatestMusicInterval)
-	
+
 	// ÚJ: Facebook konfiguráció beolvasása
 	facebookEnabled := false
 	facebookScriptPath := "/home/bot/facebook-poster/postfb.js"
-	
+
 	// Ha van Facebook konfig a config-ban, használjuk azt
 	if config.FacebookEnabled {
 		facebookEnabled = true
@@ -157,17 +157,21 @@ func (p *LatestMusicPlugin) Start() {
 	if len(p.discordChannels) > 0 {
 		//log.Printf("🎮 Discord csatornák: %v", p.discordChannels)
 	}
-	
+
 	// Üres csatorna lista figyelmeztetés
 	if len(p.channels) == 0 && len(p.discordChannels) == 0 {
-	//	log.Printf("⚠️ FIGYELEM: LatestMusic plugin csatorna lista üres!")
+		//	log.Printf("⚠️ FIGYELEM: LatestMusic plugin csatorna lista üres!")
 	}
-	
+
 	// Hash betöltése egyszer, induláskor (race condition elkerülése)
 	p.loadLastHash()
-	
+
 	p.ticker = time.NewTicker(p.interval)
-	
+
+	go func() {
+		time.Sleep(30 * time.Second)
+		p.checkAndSendMusic()
+	}()
 	go func() {
 		for {
 			select {
@@ -188,88 +192,132 @@ func (p *LatestMusicPlugin) Stop() {
 	}
 }
 
-func (p *LatestMusicPlugin) checkAndSendMusic() {
-	now := time.Now()
-	log.Printf("🕒 LatestMusic ellenőrzés fut: %02d:%02d", now.Hour(), now.Minute())
-	
-	musicInfo, musicData, err := p.fetchLatestMusic()
+// A régi WordPress API (ynm.hu/wp-json/legszebbnotak/v1/latest) már nem
+// létezik (404), ezért a bot közvetlenül az mp3 mappát figyeli.
+// Seen lista fájlban: amit már bejelentett, azt nem írja ki újból.
+const (
+	musicRoot     = "/media/F5/zsolt/mp3"
+	musicSeenFile = "data/latest_music_seen.json"
+)
+
+func (p *LatestMusicPlugin) loadMusicSeen() (map[string]bool, bool) {
+	data, err := os.ReadFile(musicSeenFile)
 	if err != nil {
-		log.Printf("❌ LatestMusic API hiba: %v", err)
-		return
+		return map[string]bool{}, false
 	}
-	
-	if musicInfo == "" || musicData == nil {
-		return
+	var list []string
+	if json.Unmarshal(data, &list) != nil {
+		return map[string]bool{}, false
 	}
-	
-	log.Printf("🎵 Új zene: %s", musicData.Name)
-	
-	// IRC csatornák
-	for _, ch := range p.channels {
-		p.bot.SendMessage(ch, musicInfo)
+	seen := make(map[string]bool, len(list))
+	for _, f := range list {
+		seen[f] = true
 	}
-	
-	// Discord csatornák
-	if p.discord != nil && len(p.discordChannels) > 0 {
-		for _, ch := range p.discordChannels {
-			err := p.discord.SendMessage(ch, musicInfo)
-			if err != nil {
-				log.Printf("❌ LatestMusic Discord hiba (%s): %v", ch, err)
+	return seen, true
+}
+
+func (p *LatestMusicPlugin) saveMusicSeen(seen map[string]bool) {
+	list := make([]string, 0, len(seen))
+	for f := range seen {
+		list = append(list, f)
+	}
+	_ = os.MkdirAll("data", 0755)
+	if data, err := json.Marshal(list); err == nil {
+		_ = os.WriteFile(musicSeenFile, data, 0644)
+	}
+}
+
+func (p *LatestMusicPlugin) checkAndSendMusic() {
+	seen, existed := p.loadMusicSeen()
+	var newFiles []string
+	_ = filepath.Walk(musicRoot, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(strings.ToLower(info.Name()), ".mp3") {
+			return nil
+		}
+		rel, _ := filepath.Rel(musicRoot, path)
+		if !seen[rel] {
+			seen[rel] = true
+			if existed {
+				newFiles = append(newFiles, rel)
 			}
 		}
+		return nil
+	})
+	p.saveMusicSeen(seen)
+	if !existed {
+		log.Printf("🎵 LatestMusic: alapállapot rögzítve (%d dal), régi dalokról nincs bejelentés", len(seen))
+		return
 	}
-	
-	// Telegram
-	if p.telegram != nil && p.telegram.IsEnabled() {
-		go func() {
-			err := p.telegram.PostMusic(musicData.Name, musicData.Category, musicData.AddedDate)
-			if err != nil {
-				log.Printf("❌ Telegram hiba: %v", err)
+	for _, rel := range newFiles {
+		info, err := os.Stat(filepath.Join(musicRoot, rel))
+		sizeMB := 0.0
+		added := ""
+		if err == nil {
+			sizeMB = float64(info.Size()) / 1024 / 1024
+			added = info.ModTime().Format("2006-01-02 15:04")
+		}
+		category := filepath.Dir(rel)
+		name := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
+		msg := fmt.Sprintf("🎵 Új zene a Legszebb Nótákon: %s | Kategória: %s | Méret: %.1f MB | Hozzáadva: %s | https://legszebbnotak.hu", name, category, sizeMB, added)
+		log.Printf("🎵 Új zene bejelentve: %s", rel)
+		for _, ch := range p.channels {
+			p.bot.SendMessage(ch, msg)
+		}
+		if p.discord != nil {
+			for _, ch := range p.discordChannels {
+				if err := p.discord.SendMessage(ch, msg); err != nil {
+					log.Printf("❌ LatestMusic Discord hiba (%s): %v", ch, err)
+				}
 			}
-		}()
-	}
-	
-	// FACEBOOK POSZTOLÁS - ÚJ!
-	if p.facebookEnabled {
-		go p.postToFacebook(musicData)
+		}
+		if p.telegram != nil && p.telegram.IsEnabled() {
+			go p.telegram.PostMusic(name, category, added)
+		}
+		if p.facebookEnabled {
+			go p.postToFacebook(&MusicAPIResponse{Name: name, Category: category, AddedDate: added})
+		}
+		time.Sleep(1 * time.Second)
 	}
 }
 
 // ÚJ FÜGGVÉNY: Facebook posztolás Node.js script-tel
 func (p *LatestMusicPlugin) postToFacebook(musicData *MusicAPIResponse) {
 	log.Printf("📘 Facebook posztolás indítása...")
-	
+
 	// Ellenőrizzük, hogy létezik-e a script
 	if _, err := os.Stat(p.facebookScriptPath); os.IsNotExist(err) {
 		log.Printf("❌ Facebook script nem található: %s", p.facebookScriptPath)
 		return
 	}
-	
+
 	// Node.js futtatása
 	cmd := exec.Command("node", p.facebookScriptPath)
-	
+
 	// Munkamappa beállítása
 	cmd.Dir = filepath.Dir(p.facebookScriptPath)
-	
+
 	// Környezeti változók (ha szükséges)
 	cmd.Env = os.Environ()
-	
+
 	// Kimenet csatolása (hogy lásd a Node script logját)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	
+
 	// Futtatás (timeout-tal)
 	done := make(chan error, 1)
-	
+
 	if err := cmd.Start(); err != nil {
 		log.Printf("❌ Facebook script indítási hiba: %v", err)
 		return
 	}
-	
+
 	go func() {
 		done <- cmd.Wait()
 	}()
-	
+
 	// 5 perces timeout (Facebook belépés + posztolás)
 	select {
 	case err := <-done:
@@ -290,7 +338,7 @@ func (p *LatestMusicPlugin) postToFacebook(musicData *MusicAPIResponse) {
 func parseLatestMusicInfo(musicInfo string) (name, category, addedDate string) {
 	// Egyszerű string feldolgozás a formázott üzenetből
 	parts := strings.Split(musicInfo, " | ")
-	
+
 	for _, part := range parts {
 		if strings.Contains(part, "Legújabb zene:") {
 			name = strings.TrimSpace(strings.Split(part, ":")[1])
@@ -300,7 +348,7 @@ func parseLatestMusicInfo(musicInfo string) (name, category, addedDate string) {
 			addedDate = strings.TrimSpace(strings.Split(part, ":")[1])
 		}
 	}
-	
+
 	return
 }
 
@@ -308,52 +356,52 @@ func (p *LatestMusicPlugin) fetchLatestMusic() (string, *MusicAPIResponse, error
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
-	
+
 	resp, err := client.Get(p.apiURL)
 	if err != nil {
 		return "", nil, fmt.Errorf("API nem elérhető: %v", err)
 	}
 	defer resp.Body.Close()
-	
+
 	if resp.StatusCode != http.StatusOK {
 		return "", nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	
+
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", nil, fmt.Errorf("válasz beolvasása sikertelen: %v", err)
 	}
-	
+
 	var musicData MusicAPIResponse
 	if err := json.Unmarshal(body, &musicData); err != nil {
 		return "", nil, fmt.Errorf("JSON parse hiba: %v", err)
 	}
-	
+
 	// Hash készítése
 	currentHash := fmt.Sprintf("%s|%s", musicData.Name, musicData.AddedDate)
-	
+
 	p.mutex.Lock()
-	
+
 	// Ha ugyanaz a zene, ne küldjük újra
 	if p.lastHash == currentHash {
 		p.mutex.Unlock()
 		return "", nil, nil
 	}
-	
+
 	// Új zene - mentjük a hash-t
 	p.lastHash = currentHash
 	p.mutex.Unlock()
-	
+
 	// Hash mentése fájlba
 	p.saveLastHash()
-	
+
 	// Formázott üzenet
 	formatted := fmt.Sprintf("🎵 Legújabb zene: %s | Kategória: %s | Méret: %s | Hozzáadva: %s | További zenék: https://legszebbnotak.hu",
 		musicData.Name,
 		musicData.Category,
 		musicData.SizeFormatted,
 		musicData.AddedDate)
-	
+
 	return formatted, &musicData, nil
 }
 
@@ -366,7 +414,7 @@ func (p *LatestMusicPlugin) loadLastHash() {
 		}
 		return
 	}
-	
+
 	p.mutex.Lock()
 	p.lastHash = string(data)
 	p.mutex.Unlock()
@@ -378,11 +426,11 @@ func (p *LatestMusicPlugin) saveLastHash() {
 	if err := os.MkdirAll("data", 0755); err != nil {
 		return
 	}
-	
+
 	p.mutex.RLock()
 	hashToSave := p.lastHash
 	p.mutex.RUnlock()
-	
+
 	err := os.WriteFile("data/latest_music.hash", []byte(hashToSave), 0644)
 	if err != nil {
 		// Csendes hiba

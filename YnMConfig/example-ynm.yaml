@@ -34,6 +34,7 @@ Plugins:
   enable_xp: false               # Tracks and awards experience points to users
   enable_help: false
   enable_mp3scanner: false
+  enable_copyright_watch: false # Új MP3 jogvédettség jelzés #Magyar/#YnM
   enable_botmanager: false
   # END:PLUGINS_IRC
 
@@ -132,7 +133,7 @@ smtp:
   host: mail.ynm.hu
   port: 465
   user: no-reply@ynm.hu
-  password: "******************"
+  password: "CHANGE_ME"
 # ──── Bruteforce Settings
 bruteforce_attack_plugin:
   log_path: "/var/log/auth.log"
@@ -156,23 +157,33 @@ console:
   enabled: false           # true = bekapcsolva, false = kikapcsolva
   port: 2626             # Telnet port (változtasd ha foglalt!)
   bind_addr: "0.0.0.0" # Csak localhost (biztonságos) # vagy "0.0.0.0" ha távolról is elérhető legyen
-  password: "pass123"  # VÁLTOZTASD MEG! Ez a belépési jelszó
+  password: "CHANGE_ME"  # VÁLTOZTASD MEG! Ez a belépési jelszó
 
 # END ⚠️ DANGER!
 
 # 🎮 Discord beállítások (ÚJ)
 discord:
   enabled: false
-  token: "MTQyNTAzMz*****************i5w-kdMs"
+  token: "CHANGE_ME"
   # Opcionális: melyik channel-ekre figyeljen
   channels:
     - "142*************399"  # Discord channel ID-k
 #    - "118456055842734083"
 
 #Join Messasge 
+# Közös bot-alapnyelv: hu|ro|en (panel nyelvváltás API-n szinkronizálja; alap: en)
+default_language: "en"
 joinmessage_channels: 
  #   - "#Magyar"
     - "#YnM"
+# Részletes restart/join indok (miért restartolt) csak ezekbe a szobákba megy.
+# Több szoba is megadható, Discord csatorna-ID is tehető ide.
+joinmessage_detailed_channels:
+    - "#YnM"
+# Ezekbe a szobákba csak "Online <idő>" megy, a restart indoka nem.
+# Több szoba is megadható. Ami egyik listában sincs, de címzett, az is csak Online-t kap.
+joinmessage_online_only_channels:
+    - "#Magyar"
 joinmessage_discord_channels: 
     - "142*************399"  
 #    - "142*************399"
@@ -218,10 +229,11 @@ Undernet:
 TLS: false                          # ha true, akkor TLS (SSL) kapcsolaton csatlakozik
 TLSCert: "/home/bot/ssl.cert"      # kliens tanúsítvány (opcionális, ha a szerver igényli)
 TLSKey: "/home/bot/ssl.key"        # kliens privát kulcs (opcionális)
+TLSServerName: "irc.ynm.hu"  # tanúsítvány neve, ha a Server IP-cím
 # ────────── SASL kapcsolat (opcionális) ──────────
 SASL: false                     # Kapcsold be a SASL-t
-SASLUser: "YnM-Beta"               # Ez a regisztrált nick
-SASLPass: "*******"             # A jelszó (tárolás titkosítva javasolt)
+SASLUser: "CHANGE_ME"               # Ez a regisztrált nick
+SASLPass: "CHANGE_ME"             # A jelszó (tárolás titkosítva javasolt)
 
 
 
@@ -243,7 +255,7 @@ data_directory: "./data"
 # Irányítópult -> API kulcsok. Ha itt üresen hagyod, a media_activity
 # szekció jellyfin_url/jellyfin_token értékei érvényesek.
 jellyfin_url: "http://192.168.0.152:8096"
-jellyfin_token: ""
+jellyfin_token: "CHANGE_ME"
 # jellyfin_db_path: "/var/lib/jellyfin/data/jellyfin.db"  # elavult, már nem kell
 movie_db_path: "./data/movies.db"
 ora_db_file: "./data/ora.db"
@@ -318,7 +330,7 @@ media_activity:
   enabled: false
   # jellyfin_db_path: "/var/lib/jellyfin/data/jellyfin.db"  # elavult, API-t használunk
   jellyfin_url: "http://192.168.0.152:8096"
-  jellyfin_token: ""
+  jellyfin_token: "CHANGE_ME"
   check_interval: 300
   irc_channel: "#YnM"
   secondary_channel: "#YnM"
@@ -341,12 +353,12 @@ huntorrent_chat:
 #    - "#test"  # opcionális több csatorna
   url: "https://huntorrent.org/uzenofal.php"
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36"
-  cookie: "***"
+  cookie: "CHANGE_ME"
 
 # ──── Weather Plugin ────
 
 weather:
-  weatherAPIKey: "*******"
+  weatherAPIKey: "CHANGE_ME"
   defaultLocation: "Budapest"
   units: "metric"
   language: "hu"
@@ -363,7 +375,7 @@ GitPlugin:
 # ──── IMDB Plugin ────
 
 imdb:
-  api_key: "*******"
+  api_key: "CHANGE_ME"
   trigger: "!"
   default_lang: "hu"
   num_list: 1
@@ -372,7 +384,7 @@ imdb:
 # ──── GPT Plugin ────
 
 openai:
-  api_key: "***"
+  api_key: "CHANGE_ME"
   
 # YouTube plugin
 YtApi: "*****"
@@ -460,7 +472,7 @@ facebook_script_path: "/home/bot/facebook-poster/postfb.js"
 telegram:
   enabled: false
   min_interval: "10m"
-  bot_token: "84******:AAELY*****"
+  bot_token: "CHANGE_ME"
   chat_id: "68526****"
   channel_id: "-100******"
   

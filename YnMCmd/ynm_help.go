@@ -1,308 +1,445 @@
 // ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
 //
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
+//	Szerzői jog © 2025 Markus (markus@ynm.hu)
+//	https://ynm.hu   – főoldal
+//	https://forum.ynm.hu   – hivatalos fórum
+//	https://ynm-go.ynm.hu – bot oldala és dokumentáció
 //
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
+//	módosítani a szerző írásos engedélye nélkül.
+//
+//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
+//
 // ==================================================
 package YnMCmd
 
 import (
 	"fmt"
+	"sort"
 	"strings"
-	"log"
+	"sync"
+	"time"
+
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMLang"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
+// HelpPlugin: jogosultság szerinti súgó.
+// Szintskála (YnMModule.HasMinAdminLevelWithDB): 0=user, 1=VIP, 2=mod (OP), 3=admin, 4=owner.
 type HelpPlugin struct {
 	bot         *YnMIrC.Client
 	adminPlugin *owner.YnmAdminPlugin
+	mu          sync.Mutex
+	lastHelp    map[string]time.Time
 }
 
 type CommandInfo struct {
 	Desc     string
-	MinLevel int // 0=guest, 1=vip, 2=mod, 3=admin, 4=owner
+	MinLevel int // 0=user, 1=VIP, 2=mod/OP, 3=admin, 4=owner
+	Aliases  []string
 }
 
 type CommandCategory struct {
 	Name     string
-	Commands map[string]CommandInfo  // ✅ Változtatás: string -> CommandInfo
+	MinLevel int
+	Commands map[string]CommandInfo
 }
 
-// SLAVE PARANCSOK (lokálisan kezelve a slave-ben)
-var slaveCommands = map[string]CommandInfo{
-    "!login":   {Desc: "Bejelentkezés: !login <jelszó>", MinLevel: 0},
-    "!logout":  {Desc: "Kijelentkezés: !logout", MinLevel: 0},
-    "!session": {Desc: "Session info: !session vagy !whoami", MinLevel: 0},
-    "!help":    {Desc: "Súgó: !help vagy !help <parancs>", MinLevel: 1},
-    "!uptime":  {Desc: "A bot és a szerver futási idejének (uptime) kiírása.", MinLevel: 1},
-    "!o":       {Desc: "Op adása: !op [nick] (admin)", MinLevel: 3},
-    "!h":       {Desc: "Halfop adása: !halfop [nick] (mod)", MinLevel: 2},
-    "!v":       {Desc: "Voice adása: !voice [nick] (vip)", MinLevel: 1},
+var levelNames = map[int]string{
+	0: "Felhasználó",
+	1: "VIP",
+	2: "OP / Moderátor",
+	3: "Admin",
+	4: "Owner",
 }
 
-
-
-// MASTER PARANCSOK (továbbítva a master-nek)
+// A tényleges kód jogosultságai alapján, a 2026-12-27-i plugin-leltár szerint.
+// Csak engedélyezett funkciók szerepelnek: kikapcsolt botmanager, huntorrent,
+// partyline console és slave-only parancsok nincsenek benne.
 var commandList = []CommandCategory{
 	{
-		Name: "Felhasználói parancsok",
+		Name: "Felhasználó parancsok", MinLevel: 0,
 		Commands: map[string]CommandInfo{
-			"!kell":      {Desc: "Pl. !kell Mennydörgés 2012 (az évjárat megadása fontos).", MinLevel: 1},
-			"!keres":     {Desc: "Pl. !keres Harry Potter (megmutatja, milyen néven található meg az YnM Median).", MinLevel: 1},
-			"!horoszkop": {Desc: "Pl. !horoszkop skorpio (kiírja a napi horoszkópot).", MinLevel: 1},
-			"!ido":       {Desc: "Pl. !ido Marosvásárhely (kiírja az aktuális időjárást).", MinLevel: 1},
-			"!hirek":     {Desc: "Pl. !hirek chatgpt (kiírja a legfrissebb híreket a témában).", MinLevel: 1},
-			"!seen":      {Desc: "Pl. !seen Markus (kiírja, mikor és mit írt utoljára).", MinLevel: 1},
-			"!xp":        {Desc: "Pl. !xp vagy !xptop (kiírja a legtöbbet beszélő felhasználót).", MinLevel: 1},
-			"!ora":       {Desc: "Pl. !ora 12h Csirkét kell venni (12 óra múlva emlékeztetni fog rá).", MinLevel: 1},
-			"!nevnap":    {Desc: "Pl. !nevnap (kiírja a napi névnapot).", MinLevel: 1},
-			"!vicc":      {Desc: "Pl. !vicc (vicceket fog kiírni).", MinLevel: 1},
-			"!gpt":         {Desc: "Pl. !gpt romania lakossaga (AI kereső)", MinLevel: 1},
-			"!wiki":      {Desc: "Pl. !wiki Marosvásárhely (Wikipédia összefoglaló az adott szóhoz).", MinLevel: 1},
-			"!info":      {Desc: "Pl. !info Harry Potter (megírja, elérhető-e az adott film az YnM Median, és miről szól).", MinLevel: 1},
+			"!help":       {Desc: "Súgó a saját jogosultságod szerint: !help vagy !help <parancs>", MinLevel: 0},
+			"!kell":       {Desc: "Filmkérés (VIP): !kell <cím> [év] (pl. !kell Mennydörgés 2012)", MinLevel: 1},
+			"!info":       {Desc: "Film/sorozat keresése az YnM Media kínálatában (VIP): !info <cím>", MinLevel: 1},
+			"!horoszkop":  {Desc: "Horoszkóp: !horoszkop <jegy> [napi|heti|havi|hétvégi]", MinLevel: 0},
+			"!ido":        {Desc: "Időjárás: !ido <hely>", MinLevel: 0},
+			"!nevnap":     {Desc: "Névnap: !nevnap [név|dátum]", MinLevel: 0},
+			"!quote":      {Desc: "Napi idézet", MinLevel: 0, Aliases: []string{"!idezet", "!idézet"}},
+			"!ma":         {Desc: "Ezen a napon történt", MinLevel: 0, Aliases: []string{"!onthisday"}},
+			"!xp":         {Desc: "XP pontok: !xp [nick], rang/szint: !rank, toplista: !topxp, rangok: !ranks, statisztika: !stats — https://ynm-go.ynm.hu/stats", MinLevel: 0, Aliases: []string{"!ranks"}},
+			"!lang":       {Desc: "Nyelv beállítása: !lang hu|ro|en (alap: angol/panel nyelve; bot válaszok és !help ezen a nyelven)", MinLevel: 0},
+			"!replymode":  {Desc: "Válasz mód: !replymode private|notice|channel (alap: private; panel profilban is állítható)", MinLevel: 0, Aliases: []string{"!reply", "!valaszmod", "!válaszmód"}},
+			"!rank":       {Desc: "Saját rang, szint és helyezés: !rank [nick] — https://ynm-go.ynm.hu/stats", MinLevel: 0},
+			"!topxp":      {Desc: "XP toplista a csatornán: !topxp (alias: !xptop, !xp top) — https://ynm-go.ynm.hu/stats", MinLevel: 0, Aliases: []string{"!xptop"}},
+			"!stats":      {Desc: "Csatorna XP statisztika: !stats [#csatorna] — https://ynm-go.ynm.hu/stats (globális bot statisztika VIP-től: !stats global)", MinLevel: 0},
+			"!sms":        {Desc: "Offline üzenet: !sms <nick> <üzenet>, lista: !sms list, törlés: !sms clear", MinLevel: 0},
+			"!jf":         {Desc: "Jellyfin aktivitás/status (VIP)", MinLevel: 1, Aliases: []string{"!jfstatus"}},
+			"!checkgit":   {Desc: "Figyelt git repók ellenőrzése", MinLevel: 0},
+			"!diskstatus": {Desc: "Lemezek állapota", MinLevel: 0},
+			"!jogvedelem": {Desc: "Jogvédettség figyelő állapota", MinLevel: 0},
+			"login":       {Desc: "Bejelentkezés privátban: login <nick> <jelszó>", MinLevel: 0},
+			"logout":      {Desc: "Kijelentkezés privátban: logout", MinLevel: 0},
+			"auth":        {Desc: "Azonosítás állapota privátban: auth", MinLevel: 0},
+			"setpass":     {Desc: "Jelszó beállítása privátban: setpass <jelszó>", MinLevel: 0},
+			"chgpass":     {Desc: "Jelszó cseréje privátban: chgpass <régi> <új>", MinLevel: 0},
+			"forgetpass":  {Desc: "Elfelejtett jelszó kezelése privátban: forgetpass", MinLevel: 0},
+			"setmail":     {Desc: "E-mail cím beállítása privátban: setmail <email>", MinLevel: 0},
+			"addhost":     {Desc: "Hostmask hozzáadása privátban: addhost <hostmask>", MinLevel: 0},
+			"delhost":     {Desc: "Hostmask törlése privátban: delhost [hostmask]", MinLevel: 0},
 		},
 	},
 	{
-		Name: "Moderátor parancsok",
+		Name: "VIP parancsok", MinLevel: 1,
 		Commands: map[string]CommandInfo{
-			"!h":     {Desc: "Halfop adása: !halfop [nick] (mod)", MinLevel: 2},
-
+			"!film":        {Desc: "Véletlen filmajánló az YnM Mediából", MinLevel: 1},
+			"!gpt":         {Desc: "AI válasz: !gpt <kérdés>", MinLevel: 1},
+			"!seen":        {Desc: "Mikor és mit írt utoljára: !seen <nick>", MinLevel: 1},
+			"!ora":         {Desc: "Emlékeztető: !ora <idő> <üzenet>", MinLevel: 1},
+			"!orak":        {Desc: "Emlékeztetők listája", MinLevel: 1},
+			"!vicc":        {Desc: "Vicc kiírása", MinLevel: 1},
+			"!vicc_debug":  {Desc: "Vicc plugin debug információ", MinLevel: 1},
+			"!vicc_length": {Desc: "Vicc kiírása hossz alapján", MinLevel: 1},
+			"!uptime":      {Desc: "Oldalak állapota (!uptime bot = bot futási idő)", MinLevel: 1},
+			"!status":      {Desc: "Bot/rendszer állapot: !status [full|network|disk|system|pid|global|help]", MinLevel: 1},
+			"!ynmstatus":   {Desc: "YnM admin plugin állapota", MinLevel: 1},
+			"!imdb":        {Desc: "Film információ: !imdb <cím>", MinLevel: 1},
+			"!ip":          {Desc: "IP/domain információ: !ip <ip|domain>", MinLevel: 1},
+			"!dns":         {Desc: "DNS lekérdezés: !dns <domain> [típus]", MinLevel: 1, Aliases: []string{"!nslookup"}},
+			"!web":         {Desc: "Webes belépési jelszó kérése privátban", MinLevel: 1},
+			"!kapu":        {Desc: "Kapu kezelés: !kapu nyit|zar|allapot", MinLevel: 1},
+			"!v":           {Desc: "Voice adása/levétele: !v [nick...]", MinLevel: 1, Aliases: []string{"!voice"}},
+			"!t":           {Desc: "Csatorna topic beállítása: !t <topic>", MinLevel: 1},
+			"!ynm":         {Desc: "YnM kezelés: !ynm info|channels|set|add|del|+plugin|-plugin|plugins (alparancstól függő joggal)", MinLevel: 1},
+			"!who":         {Desc: "Discord információ (csak Discordon)", MinLevel: 1, Aliases: []string{"!discordinfo"}},
 		},
 	},
 	{
-		Name: "Admin parancsok",
+		Name: "OP / Moderátor parancsok", MinLevel: 2,
 		Commands: map[string]CommandInfo{
-			"!uptime":        {Desc: "A bot és a szerver futási idejének (uptime) kiírása.", MinLevel: 3},
-			"!restart":       {Desc: "Újraindítja a botot.", MinLevel: 4},
-			"!del":           {Desc: "Törli a kérésedet.", MinLevel: 4},
-			"!ok":            {Desc: "Pl. !ok pin (jóváhagyja a megadott PIN-hez tartozó kérést).", MinLevel: 4},
-			"!keresek":       {Desc: "Kiírja, milyen kérések vannak jelenleg.", MinLevel: 4},
-			"!shell":         {Desc: "Terminálparancsok végrehajtása (admin).", MinLevel: 4},
-			"!pin":           {Desc: "Kiírja a megadott PIN-hez tartozó kérést.", MinLevel: 4},
-			"!mp3":           {Desc: "Ellenőrzi, tartalmaz-e jogvédett zenét a https://legszebbnotak.ynm.hu oldalon.", MinLevel: 4},
-			"!cycle": {Desc: "Csatorna újracsatlakozás (mod)", MinLevel: 3},
-			"!debugsessions": {Desc: "Session lista (admin).", MinLevel: 4},
-			"!o":            {Desc: "Op adása: !o [nick] (admin).", MinLevel: 3},
-			"!h":        {Desc: "Halfop adása: !h [nick] (mod).", MinLevel: 2},
-			"!v":         {Desc: "Voice adása: !v [nick] (vip).", MinLevel: 1},
+			"!o":            {Desc: "OP adása/levétele: !o [nick...]", MinLevel: 2, Aliases: []string{"!op"}},
+			"!h":            {Desc: "Halfop adása/levétele: !h [nick...]", MinLevel: 2, Aliases: []string{"!halfop"}},
+			"!keresek":      {Desc: "Függő filmkérések listája", MinLevel: 2},
+			"!monitor":      {Desc: "Resource monitor indítása", MinLevel: 2},
+			"!stopmonitor":  {Desc: "Resource monitor leállítása", MinLevel: 2},
+			"!vicc_refresh": {Desc: "Viccek frissítése", MinLevel: 2},
+			"!vicc_test":    {Desc: "Vicc plugin tesztelése", MinLevel: 2},
+		},
+	},
+	{
+		Name: "Admin parancsok", MinLevel: 3,
+		Commands: map[string]CommandInfo{
+			"!ok":             {Desc: "Filmkérés teljesítettnek jelölése: !ok <PIN>", MinLevel: 3},
+			"!del":            {Desc: "Filmkérés törlése: !del <PIN>", MinLevel: 3},
+			"!ping":           {Desc: "Bot ping válasz", MinLevel: 3},
+			"!pinghost":       {Desc: "Host pingelése: !pinghost <host>", MinLevel: 3},
+			"!ssh":            {Desc: "TCP port ellenőrzése: !ssh <host> <port>", MinLevel: 3},
+			"!service":        {Desc: "Szolgáltatás kezelése: !service <név> start|stop|restart|status|reload", MinLevel: 3},
+			"!resourcestatus": {Desc: "Resource állapot részletesen", MinLevel: 3},
+			"!mode":           {Desc: "Csatornamód beállítása: !mode [#csatorna] <mode> [param]", MinLevel: 3},
+			"!clearmode":      {Desc: "Mentett csatornamódok törlése", MinLevel: 3},
+			"!nmap":           {Desc: "Hálózati portszkennelés: !nmap <host> [opciók], segítség: !nmap help", MinLevel: 3},
+			"!tconfig":        {Desc: "Torrent RSS config: !tconfig [enable|disable|status|test]", MinLevel: 3, Aliases: []string{"!torrentconfig"}},
+			"!mp3scan":        {Desc: "MP3 ellenőrzés indítása", MinLevel: 3},
+			"!mp3info":        {Desc: "MP3 információ", MinLevel: 3},
+			"!mp3test":        {Desc: "MP3 teszt", MinLevel: 3},
+			"!mp3debug":       {Desc: "MP3 debug információ", MinLevel: 3},
+			"!testacoustid":   {Desc: "AcoustID teszt", MinLevel: 3},
+			"sessiondebug":    {Desc: "Saját session debug privátban: sessiondebug", MinLevel: 3, Aliases: []string{"debugsession"}},
+		},
+	},
+	{
+		Name: "Owner parancsok", MinLevel: 4,
+		Commands: map[string]CommandInfo{
+			"!restart":     {Desc: "Bot újraindítása", MinLevel: 4, Aliases: []string{"!reboot"}},
+			"!die":         {Desc: "Bot leállítása", MinLevel: 4},
+			"!reload":      {Desc: "Build és újraindítás", MinLevel: 4, Aliases: []string{"!rebuild"}},
+			"!rehash":      {Desc: "Config újratöltése", MinLevel: 4},
+			"!cycle":       {Desc: "Csatorna újracsatlakozás: !cycle [#csatorna|auto on|auto off]", MinLevel: 4},
+			"!topic":       {Desc: "Konfigurált topicok frissítése: !topic [all|#csatorna|status|db]", MinLevel: 4},
+			"!version":     {Desc: "Verzió információ", MinLevel: 4},
+			"!update":      {Desc: "Bot frissítése gitről", MinLevel: 4},
+			"!upgrade":     {Desc: "Bot frissítése és újraépítése", MinLevel: 4},
+			"!learn":       {Desc: "Tanított definíciók kezelése: !learn add|del|rep ...", MinLevel: 4},
+			"??":           {Desc: "Tanított definíció keresése: ??<kulcsszó> vagy ??<kategória>", MinLevel: 4},
+			"!delora":      {Desc: "Emlékeztető törlése: !delora <ID>", MinLevel: 4},
+			"!jfreset":     {Desc: "Jellyfin aktivitás reset: !jfreset <user|all>", MinLevel: 4},
+			"!jfsuspend":   {Desc: "Jellyfin user felfüggesztése: !jfsuspend <user>", MinLevel: 4},
+			"!jfunsuspend": {Desc: "Jellyfin user visszaengedése: !jfunsuspend <user>", MinLevel: 4},
 		},
 	},
 }
 
 func NewHelpPlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin) *HelpPlugin {
-	p := &HelpPlugin{
-		bot:         bot,
-		adminPlugin: adminPlugin,
+	return &HelpPlugin{bot: bot, adminPlugin: adminPlugin, lastHelp: make(map[string]time.Time)}
+}
+
+// userLevel a HasMinAdminLevelWithDB skáláján: 0=user, 1=VIP, 2=mod, 3=admin, 4=owner.
+func (p *HelpPlugin) userLevel(nick, hostmask, channel string) int {
+	for lvl := 4; lvl >= 1; lvl-- {
+		if YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, channel, lvl) {
+			return lvl
+		}
 	}
-	
-	return p
+	return 0
+}
+
+func displayCommand(cmd, prefix string) string {
+	if strings.HasPrefix(cmd, "!") && prefix != "!" {
+		return prefix + strings.TrimPrefix(cmd, "!")
+	}
+	return cmd
+}
+
+// CommandMinLevel returns the minimum permission level of a command
+// (0=user, 1=VIP, 2=mod, 3=admin, 4=owner) from the help table.
+func CommandMinLevel(name string) (int, bool) {
+	_, info, ok := lookupCommand(name)
+	return info.MinLevel, ok
+}
+
+func lookupCommand(name string) (string, CommandInfo, bool) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	for _, cat := range commandList {
+		for cmd, info := range cat.Commands {
+			if strings.ToLower(cmd) == name || strings.TrimPrefix(strings.ToLower(cmd), "!") == name {
+				return cmd, info, true
+			}
+			for _, alias := range info.Aliases {
+				if strings.ToLower(alias) == name || strings.TrimPrefix(strings.ToLower(alias), "!") == name {
+					return cmd, info, true
+				}
+			}
+		}
+	}
+	return "", CommandInfo{}, false
+}
+
+// Fontos parancsok leírása románul és angolul. A magyar leírás a commandListben van;
+// hiányzó fordításnál a magyar szöveg marad.
+var commandDescByLang = map[string]map[string]string{
+	"en": {
+		"!help":      "Help for your permission level: !help or !help <command>",
+		"!kell":      "Movie request (VIP): !kell <title> [year] (e.g. !kell Thunder 2012)",
+		"!info":      "Search movies/series on YnM Media (VIP): !info <title>",
+		"!horoszkop": "Horoscope: !horoszkop <sign> [daily|weekly|monthly|weekend]",
+		"!ido":       "Weather: !ido <place>", "!nevnap": "Name day: !nevnap [name|date]",
+		"!quote": "Daily quote", "!ma": "On this day in history",
+		"!xp":    "XP points: !xp [nick], rank: !rank, leaderboard: !topxp, ranks: !ranks, stats: !stats — https://ynm-go.ynm.hu/stats",
+		"!lang":  "Set your language: !lang hu|ro|en (default: English/panel language; bot replies and !help use it)",
+		"!replymode": "Reply mode: !replymode private|notice|channel (default: private; also in panel profile)",
+		"!rank":  "Your rank, level and position: !rank [nick] — https://ynm-go.ynm.hu/stats",
+		"!topxp": "Channel XP leaderboard: !topxp — https://ynm-go.ynm.hu/stats",
+		"!stats": "Channel XP statistics: !stats [#channel] — https://ynm-go.ynm.hu/stats",
+		"!sms":   "Offline message: !sms <nick> <message>, list: !sms list, delete: !sms clear",
+		"!jf":    "YnM Media activity/status (VIP)", "!checkgit": "Check watched git repositories",
+		"!diskstatus": "Disk status", "!jogvedelem": "Copyright-watch status",
+		"login": "Log in privately: login <nick> <password>", "logout": "Log out privately: logout",
+		"auth": "Authentication status privately: auth", "setpass": "Set password privately: setpass <password>",
+		"chgpass": "Change password privately: chgpass <old> <new>", "setmail": "Set e-mail privately: setmail <email>",
+		"!film": "Random movie recommendation from YnM Media", "!gpt": "AI answer: !gpt <question>",
+		"!seen": "When and what someone last wrote: !seen <nick>", "!ora": "Reminder: !ora <time> <message>",
+		"!orak": "List reminders", "!vicc": "Show a joke",
+		"!uptime": "Site status (!uptime bot = bot uptime)", "!status": "Bot/system status: !status [full|network|disk|system|pid|global|help]",
+		"!imdb": "Movie information: !imdb <title>", "!ip": "IP/domain information: !ip <ip|domain>",
+		"!dns": "DNS lookup: !dns <domain> [type]", "!kapu": "Gate control: !kapu nyit|zar|allapot",
+		"!v": "Give/remove voice: !v [nick...]", "!t": "Set channel topic: !t <topic>",
+		"!o": "Give/remove OP: !o [nick...]", "!h": "Give/remove halfop: !h [nick...]",
+		"!keresek": "List pending movie requests", "!ok": "Mark movie request completed: !ok <PIN>",
+		"!del": "Delete movie request: !del <PIN>", "!pinghost": "Ping a host: !pinghost <host>",
+		"!service": "Manage service: !service <name> start|stop|restart|status|reload",
+		"!restart": "Restart the bot", "!die": "Stop the bot", "!reload": "Build and restart",
+		"!rehash": "Reload config", "!version": "Version information", "!update": "Update bot from git",
+	},
+	"ro": {
+		"!help":      "Ajutor pentru nivelul tău: !help sau !help <comandă>",
+		"!kell":      "Cerere film (VIP): !kell <titlu> [an] (ex. !kell Thunder 2012)",
+		"!info":      "Caută filme/seriale pe YnM Media (VIP): !info <titlu>",
+		"!horoszkop": "Horoscop: !horoszkop <zodie> [zilnic|săptămânal|lunar|weekend]",
+		"!ido":       "Vremea: !ido <loc>", "!nevnap": "Zi onomastică: !nevnap [nume|dată]",
+		"!quote": "Citatul zilei", "!ma": "În această zi în istorie",
+		"!xp":    "Puncte XP: !xp [nick], rang: !rank, clasament: !topxp, ranguri: !ranks, statistici: !stats — https://ynm-go.ynm.hu/stats",
+		"!lang":  "Setează limba: !lang hu|ro|en (implicit: engleză/limba panelului; răspunsurile botului și !help o folosesc)",
+		"!replymode": "Mod de răspuns: !replymode private|notice|channel (implicit: private; și în profilul panelului)",
+		"!rank":  "Rangul, nivelul și poziția ta: !rank [nick] — https://ynm-go.ynm.hu/stats",
+		"!topxp": "Clasament XP pe canal: !topxp — https://ynm-go.ynm.hu/stats",
+		"!stats": "Statistici XP pe canal: !stats [#canal] — https://ynm-go.ynm.hu/stats",
+		"!sms":   "Mesaj offline: !sms <nick> <mesaj>, listă: !sms list, ștergere: !sms clear",
+		"!jf":    "Activitate/stare YnM Media (VIP)", "!checkgit": "Verifică depozitele git urmărite",
+		"!diskstatus": "Starea discurilor", "!jogvedelem": "Starea monitorizării drepturilor de autor",
+		"login": "Autentificare în privat: login <nick> <parolă>", "logout": "Deconectare în privat: logout",
+		"auth": "Starea autentificării în privat: auth", "setpass": "Setează parola în privat: setpass <parolă>",
+		"chgpass": "Schimbă parola în privat: chgpass <veche> <nouă>", "setmail": "Setează e-mailul în privat: setmail <email>",
+		"!film": "Recomandare aleatorie de film din YnM Media", "!gpt": "Răspuns AI: !gpt <întrebare>",
+		"!seen": "Când și ce a scris ultima dată: !seen <nick>", "!ora": "Memento: !ora <timp> <mesaj>",
+		"!orak": "Lista mementourilor", "!vicc": "Afișează o glumă",
+		"!uptime": "Starea site-urilor (!uptime bot = timpul de funcționare al botului)", "!status": "Stare bot/sistem: !status [full|network|disk|system|pid|global|help]",
+		"!imdb": "Informații film: !imdb <titlu>", "!ip": "Informații IP/domeniu: !ip <ip|domeniu>",
+		"!dns": "Interogare DNS: !dns <domeniu> [tip]", "!kapu": "Control poartă: !kapu nyit|zar|allapot",
+		"!v": "Dă/ia voice: !v [nick...]", "!t": "Setează topicul canalului: !t <topic>",
+		"!o": "Dă/ia OP: !o [nick...]", "!h": "Dă/ia halfop: !h [nick...]",
+		"!keresek": "Lista cererilor de film în așteptare", "!ok": "Marchează cererea ca finalizată: !ok <PIN>",
+		"!del": "Șterge cererea de film: !del <PIN>", "!pinghost": "Ping către host: !pinghost <host>",
+		"!service": "Gestionează serviciul: !service <nume> start|stop|restart|status|reload",
+		"!restart": "Repornește botul", "!die": "Oprește botul", "!reload": "Compilează și repornește",
+		"!rehash": "Reîncarcă configurația", "!version": "Informații versiune", "!update": "Actualizează botul din git",
+	},
+}
+
+func commandDesc(lang, cmd string, info CommandInfo) string {
+	if byCmd, ok := commandDescByLang[lang]; ok {
+		if desc, ok := byCmd[cmd]; ok && desc != "" {
+			return desc
+		}
+	}
+	return info.Desc
+}
+
+var levelNamesByLang = map[string]map[int]string{
+	"hu": levelNames,
+	"ro": {0: "Utilizator", 1: "VIP", 2: "OP / Moderator", 3: "Admin", 4: "Owner"},
+	"en": {0: "User", 1: "VIP", 2: "OP / Moderator", 3: "Admin", 4: "Owner"},
+}
+
+var categoryNamesByLang = map[string][]string{
+	"hu": {"Felhasználó parancsok", "VIP parancsok", "OP / Moderátor parancsok", "Admin parancsok", "Owner parancsok"},
+	"ro": {"Comenzi utilizator", "Comenzi VIP", "Comenzi OP / Moderator", "Comenzi Admin", "Comenzi Owner"},
+	"en": {"User commands", "VIP commands", "OP / Moderator commands", "Admin commands", "Owner commands"},
+}
+
+func levelName(lang string, level int) string {
+	if names, ok := levelNamesByLang[lang]; ok {
+		if name, ok := names[level]; ok {
+			return name
+		}
+	}
+	return levelNames[level]
+}
+
+func buildHelpLines(level int, prefix string) []string {
+	return buildHelpLinesLang(level, prefix, "hu")
+}
+
+// buildHelpLinesLang: a fejléc, a kategórianevek és a lábléc a felhasználó
+// !lang/panel nyelven jönnek; fontos parancsleírások HU/RO/EN fordítással.
+func buildHelpLinesLang(level int, prefix, lang string) []string {
+	lang = YnMLang.NormalizeLang(lang)
+	if lang == "" {
+		lang = YnMLang.GlobalDefaultLang()
+	}
+	lines := []string{YnMLang.T(lang, YnMLang.MsgHelpHeader, levelName(lang, level))}
+	for i, cat := range commandList {
+		if level < cat.MinLevel {
+			continue
+		}
+		var cmds []string
+		for cmd, info := range cat.Commands {
+			if level >= info.MinLevel {
+				cmds = append(cmds, displayCommand(cmd, prefix))
+			}
+		}
+		if len(cmds) == 0 {
+			continue
+		}
+		sort.Strings(cmds)
+		catName := cat.Name
+		if names, ok := categoryNamesByLang[lang]; ok && i < len(names) {
+			catName = names[i]
+		}
+		lines = append(lines, fmt.Sprintf("%s: %s", catName, strings.Join(cmds, " ")))
+	}
+	lines = append(lines, YnMLang.T(lang, YnMLang.MsgHelpFooter, prefix, prefix))
+	return lines
 }
 
 func (p *HelpPlugin) HandleMessage(msg YnMIrC.Message) string {
-	// ✅ SZERVER ÜZENETEK KISZŰRÉSE - LEGELSŐ ELLENŐRZÉS
 	if YnMModule.IsServerMessage(msg.Sender) || YnMModule.IsServerHostmask(msg.Sender) {
 		return ""
 	}
-	
-	// ✅ CSAK AKKOR LOGOLUNK, ha NEM szerver üzenet
-	log.Printf("🔍 HelpPlugin.HandleMessage: Nick=%s, Text=%s, Sender=%s", msg.Nick, msg.Text, msg.Sender)
-	
+
 	var nick, hostmask string
-	
 	if msg.Sender != "" {
-		// IRC user
 		nick = strings.Split(msg.Sender, "!")[0]
-		simplifiedHostmask := YnMModule.SimplifyHostmask(msg.Sender)
-		
-		if session, exists := p.adminPlugin.GetSessionByHost(simplifiedHostmask); exists {
-			hostmask = session.LoggedInHost
-		} else {
-			// Ha nincs session, használjuk az eredeti hostmask-ot
-			hostmask = simplifiedHostmask
-		}
-		hostmask = p.adminPlugin.GetEffectiveHostmask(simplifiedHostmask)
+		hostmask = p.adminPlugin.GetEffectiveHostmask(YnMModule.SimplifyHostmask(msg.Sender))
 	} else if msg.Nick != "" {
-		// Discord user
 		userInfo, err := p.adminPlugin.Db.GetUserByDiscordID(msg.Nick)
 		if err != nil {
-			log.Printf("❌ HelpPlugin: Discord user %s not found in DB", msg.Nick)
-			return ""
+			// Discord vendég is kapjon felhasználó szintű súgót.
+			nick = msg.Nick
+			hostmask = ""
+		} else {
+			nick = userInfo.Nick
+			hostmask = userInfo.Hostmask
 		}
-		nick = userInfo.Nick
-		hostmask = userInfo.Hostmask
 	} else {
-		log.Printf("❌ HelpPlugin: No sender or nick provided")
 		return ""
 	}
-	
-	prefix := p.adminPlugin.GetPrefixForHost(hostmask)
-	log.Printf("🔍 HelpPlugin: nick=%s, hostmask=%s, prefix=%s", nick, hostmask, prefix)
-	
-	text := strings.ToLower(msg.Text)
-	helpCmd := prefix + "help"
-	
-	// ✅ PONTOSABB ELLENŐRZÉS: Csak akkor help parancs, ha:
-	// 1. A szöveg pontosan "!help" (nincs semmi utána)
-	// 2. Vagy "!help " (van szóköz utána, pl. "!help kell")
-	// 3. Vagy tartalmazza " !help" vagy "]!help" formában
-	isHelpCommand := false
-		
-	if text == helpCmd {
-		// Pontosan "!help" és semmi más
-		isHelpCommand = true
-	}
 
-	if !isHelpCommand {
-		log.Printf("🔍 HelpPlugin: Not a help command")
+	prefix := "!"
+	if hostmask != "" {
+		if userPrefix := p.adminPlugin.GetPrefixForHost(hostmask); userPrefix != "" {
+			prefix = userPrefix
+		}
+	}
+	fields := strings.Fields(msg.Text)
+	if len(fields) == 0 || !(strings.EqualFold(fields[0], prefix+"help") || strings.EqualFold(fields[0], "!help")) {
 		return ""
 	}
-	
-	log.Printf("🔍 HelpPlugin: Help command detected!")
-	
-	// ✅ JOGOSULTSÁG ELLENŐRZÉS - csak VIP (level 1) és felette használhatja
-	minLevel := 1
-	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, minLevel) {
-		log.Printf("❌ HelpPlugin: User %s (host: %s) does not have required level %d", nick, hostmask, minLevel)
+
+	// Flood védelem: felhasználónként 10 másodpercenként egy súgó.
+	p.mu.Lock()
+	if p.lastHelp == nil {
+		p.lastHelp = make(map[string]time.Time)
+	}
+	if last, ok := p.lastHelp[nick]; ok && time.Since(last) < 10*time.Second {
+		p.mu.Unlock()
 		return ""
 	}
-	log.Printf("✅ HelpPlugin: User %s has sufficient permissions (min level: %d)", nick, minLevel)
-	
-	// Kivesszük a parancs részét (pl. "!help kell" -> "kell")
-	parts := strings.Fields(msg.Text)
-	var commandName string
-	for i, part := range parts {
-		if strings.ToLower(part) == helpCmd && i+1 < len(parts) {
-			commandName = strings.ToLower(parts[i+1])
-			log.Printf("🔍 HelpPlugin: Requested command help for: %s", commandName)
-			break
-		}
+	p.lastHelp[nick] = time.Now()
+	p.mu.Unlock()
+
+	level := 0
+	if hostmask != "" {
+		level = p.userLevel(nick, hostmask, msg.Channel)
 	}
-	
-	// Ha konkrét parancsot kér
-	if commandName != "" {
-		// Először a slave parancsoknál keresünk
-		for cmd, info := range slaveCommands {
-			if strings.TrimPrefix(cmd, "!") == strings.TrimPrefix(commandName, "!") {
-				log.Printf("✅ HelpPlugin: Found in slave commands: %s", cmd)
-				return fmt.Sprintf("%s - %s", cmd, info.Desc)
-			}
+	lang := userLangForMessage(p.adminPlugin, msg)
+
+	// !help <parancs> részletes leírás, jog szerint.
+	if len(fields) > 1 {
+		name := strings.ToLower(fields[1])
+		name = strings.TrimPrefix(name, prefix)
+		cmd, info, found := lookupCommand(name)
+		if !found {
+			return YnMLang.T(lang, YnMLang.MsgHelpUnknown, fields[1], prefix)
 		}
-		
-		// Aztán a master parancsoknál
-		for _, category := range commandList {
-			for cmd, info := range category.Commands {
-				if strings.TrimPrefix(cmd, "!") == strings.TrimPrefix(commandName, "!") {
-					log.Printf("✅ HelpPlugin: Found in master commands: %s", cmd)
-					return fmt.Sprintf("%s - %s", cmd, info.Desc)
-				}
-			}
+		if level < info.MinLevel {
+			return YnMLang.T(lang, YnMLang.MsgHelpNoPerm, displayCommand(cmd, prefix), levelName(lang, info.MinLevel), levelName(lang, level))
 		}
-		
-		log.Printf("❌ HelpPlugin: Command not found: %s", commandName)
-		return fmt.Sprintf("Ismeretlen parancs: %s (használd: !help)", commandName)
+		desc := commandDesc(lang, cmd, info)
+		if prefix != "!" {
+			desc = strings.ReplaceAll(desc, "!", prefix)
+		}
+		aliasText := ""
+		if len(info.Aliases) > 0 {
+			var aliases []string
+			for _, alias := range info.Aliases {
+				aliases = append(aliases, displayCommand(alias, prefix))
+			}
+			aliasText = fmt.Sprintf(" (alias: %s)", strings.Join(aliases, ", "))
+		}
+		return fmt.Sprintf("%s%s (%s) - %s", displayCommand(cmd, prefix), aliasText, levelName(lang, info.MinLevel), desc)
 	}
-	
-	// ===== ÁLTALÁNOS !help =====
-	log.Printf("📋 HelpPlugin: Displaying general help")
-	
-	// ✅ LEKÉRJÜK A FELHASZNÁLÓ SZINTJÉT
-	userLevel := p.adminPlugin.GetUserLevel(nick, hostmask, msg.Channel)
-	log.Printf("👤 User %s level: %d", nick, userLevel)
-	
-	// Ha p.bot != nil, akkor master környezetben vagyunk
-	if p.bot != nil {
 
-		// MASTER: Szintek szerint szűrjük a parancsokat
-		var vipCmds, modCmds, adminCmds, ownerCmds []string
+	lines := buildHelpLinesLang(level, prefix, lang)
 
-		// VIP parancsok (szint 1)
-		if userLevel >= 1 {
-			for _, category := range commandList {
-				for cmd, info := range category.Commands {
-					if info.MinLevel == 1 {
-						vipCmds = append(vipCmds, strings.TrimPrefix(cmd, "!"))
-					}
-				}
-			}
-		}
-
-		// MOD parancsok (szint 2)
-		if userLevel >= 2 {
-			for _, category := range commandList {
-				for cmd, info := range category.Commands {
-					if info.MinLevel == 2 {
-						modCmds = append(modCmds, strings.TrimPrefix(cmd, "!"))
-					}
-				}
-			}
-		}
-
-		// ADMIN parancsok (szint 3)
-		if userLevel >= 3 {
-			for _, category := range commandList {
-				for cmd, info := range category.Commands {
-					if info.MinLevel == 3 {
-						adminCmds = append(adminCmds, strings.TrimPrefix(cmd, "!"))
-					}
-				}
-			}
-		}
-
-		// owner parancsok (szint 4)
-		if userLevel >= 4 {
-			for _, category := range commandList {
-				for cmd, info := range category.Commands {
-					if info.MinLevel == 4 {
-						ownerCmds = append(ownerCmds, strings.TrimPrefix(cmd, "!"))
-					}
-				}
-			}
-		}
-
-		var lines []string
-
-		if len(vipCmds) > 0 {
-			lines = append(lines, "VIP 📖 Parancsok: !"+strings.Join(vipCmds, " !"))
-		}
-		if len(modCmds) > 0 {
-			lines = append(lines, "MOD 📖 Parancsok: !"+strings.Join(modCmds, " !"))
-		}
-		if len(adminCmds) > 0 {
-			lines = append(lines, "ADMIN 📖 Parancsok: !"+strings.Join(adminCmds, " !"))
-		}
-		if len(ownerCmds) > 0 {
-			lines = append(lines, "owner 📖 Parancsok: !"+strings.Join(ownerCmds, " !"))
-		}
-
-		lines = append(lines, "Részletek: !help <parancs> (pl. !help kell)")
-
-		return strings.Join(lines, "~~~")
-	} else {
-		// SLAVE: Szintek szerint szűrjük a slave parancsokat
-		var availableCmds []string
-		
-		for cmd, info := range slaveCommands {
-			if userLevel >= info.MinLevel {
-				availableCmds = append(availableCmds, strings.TrimPrefix(cmd, "!"))
-			}
-		}
-		
-		if len(availableCmds) == 0 {
-			return "Nincs elérhető parancsod."
-		}
-		
-		line1 := "Elérhető parancsok: !" + strings.Join(availableCmds, " !")
-		line2 := "Részletek: !help <parancs> (pl. !help login)"
-		
-		return line1 + "~~~" + line2
-	}
+	// Never send help directly from here: the dispatcher owns the reply
+	// route. On a slave network the main bot hands these lines to the
+	// slave, and the slave writes them out in the user's reply mode
+	// (private by default, notice, or channel).
+	return strings.Join(lines, "\n")
 }
 
 func (p *HelpPlugin) OnTick() []YnMIrC.Message {

@@ -19,6 +19,8 @@ import (
     "net/http"
     "strings"
     "time"
+
+    "git.ynm.hu/markus/YnM-Go/YnMDb"
 )
 
 func (p *YnMApiPlugin) handleAuth(w http.ResponseWriter, r *http.Request) {
@@ -208,6 +210,14 @@ func (p *YnMApiPlugin) updateUserProfile(username string, update UserProfileUpda
     if update.MyChar != nil {
         setParts = append(setParts, "mychar = ?")
         args = append(args, *update.MyChar)
+    }
+    if update.ReplyMode != nil {
+        normalized := YnMDb.NormalizeReplyMode(*update.ReplyMode)
+        if normalized == "" {
+            return fmt.Errorf("invalid reply_mode: %s", *update.ReplyMode)
+        }
+        setParts = append(setParts, "reply_mode = ?")
+        args = append(args, normalized)
     }
     if update.Welcome != nil {
         setParts = append(setParts, "welcome = ?")

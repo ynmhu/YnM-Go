@@ -86,12 +86,15 @@ type NextcloudTasksPlugin struct {
 	stopOnce   sync.Once
 
 	// tickMu védi: state, hasState, lastPoll, lastConfigErr
-	tickMu        sync.Mutex
-	state         nctaskState
-	hasState      bool
-	stateLoaded   bool
-	lastPoll      time.Time
-	lastConfigErr string
+	tickMu         sync.Mutex
+	state          nctaskState
+	hasState       bool
+	stateLoaded    bool
+	lastPoll       time.Time
+	lastConfigErr  string
+	lastFetchErr   string
+	lastFetchErrAt time.Time
+	authBackoffUntil time.Time // 401/403 után eddig nem próbálkozunk újra
 
 	logMu   sync.Mutex
 	logFile string
@@ -180,6 +183,9 @@ func (p *NextcloudTasksPlugin) OnTick() []YnMIrC.Message {
 		return nil
 	}
 	p.lastConfigErr = ""
+	if time.Now().Before(p.authBackoffUntil) {
+		return nil // CalDAV auth hiba: ritka újrapróbálás, spam nélkül
+	}
 
 	// 1 mp ráhagyás az időzítő pontatlanságára
 	interval := time.Duration(cfg.PollIntervalSeconds) * time.Second
@@ -196,9 +202,26 @@ func (p *NextcloudTasksPlugin) OnTick() []YnMIrC.Message {
 	client := &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second}
 	fetched, err := fetchNCTasks(client, cfg)
 	if err != nil {
-		p.logLine("ERROR", fmt.Sprintf("CalDAV lekérdezési hiba: %v", err))
+		if isNCTaskAuthError(err) {
+			// 401/403: új Nextcloud app jelszó kell. 6 óránként próbáljuk
+			// újra, és csak egyszer figyelmeztetünk, nem óránként spammelünk.
+			p.authBackoffUntil = time.Now().Add(6 * time.Hour)
+			if err.Error() != p.lastFetchErr || time.Since(p.lastFetchErrAt) > 6*time.Hour {
+				p.logLine("ERROR", "CalDAV 401/403: érvénytelen Nextcloud app jelszó, új app jelszó kell az nctasks.yaml-ba. Újrapróbálás 6 óra múlva.")
+				p.lastFetchErr = err.Error()
+				p.lastFetchErrAt = time.Now()
+			}
+			return nil
+		}
+		if err.Error() != p.lastFetchErr || time.Since(p.lastFetchErrAt) > time.Hour {
+			p.logLine("ERROR", fmt.Sprintf("CalDAV lekérdezési hiba: %v", err))
+			p.lastFetchErr = err.Error()
+			p.lastFetchErrAt = time.Now()
+		}
 		return nil
 	}
+	p.authBackoffUntil = time.Time{}
+	p.lastFetchErr = ""
 	p.logLine("INFO", fmt.Sprintf("Lekérdezés OK: %d feladat.", len(fetched)))
 
 	// Első futás, vagy megváltozott a lista címe
@@ -347,6 +370,14 @@ func (p *NextcloudTasksPlugin) logLine(level, msg string) {
 	}
 	defer f.Close()
 	_, _ = f.WriteString(line)
+}
+
+func isNCTaskAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "státusz 401") || strings.Contains(s, "státusz 403")
 }
 
 func fetchNCTasks(client *http.Client, cfg NCTasksConfig) (map[string]nctaskRecord, error) {

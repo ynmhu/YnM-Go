@@ -22,6 +22,122 @@ A powerful, modular IRC bot written in Go with a plugin system. Designed for sel
 
 ---
 
+## 🆕 What's new (2026-12-27 – 2026-12-28)
+
+A big two-day upgrade round, all live in production on the YnM network:
+
+### 🤖 Multi-bot / slave network — fully built into the bot
+
+One main YnM-Go bot manages **child (slave) bots on other IRC networks**
+(Undernet, Dalnet, Libera, … up to 10–20 networks). A child only connects
+and forwards over a local Unix socket (`0600`); the main bot checks
+permissions and plugin switches and processes every command, and the
+reply/mode goes back through the child on its own network — the main bot
+never speaks directly to users on a slave network. Full guide:
+[MULTIBOT.md](MULTIBOT.md), example config:
+`YnMConfig/slaves.example.yaml`.
+
+- **Scoped permissions** — effective role = max(global, server-global,
+  channel). A MOD right in Undernet `#Magyar` is worth nothing on Dalnet,
+  and YnM-IRC rights never leak into a same-named channel elsewhere.
+  Scoped VIP/MOD/ADMIN/OWNER rights are granted in the panel
+  (**🤖 Multi-bot**) per YnM user or hostmask. `!o`/`!h` need MOD+, `!v` VIP+.
+- **Login on other networks** — private `login <user> <password>` to the
+  child bot; the session is bound to that bot/network + host, and with
+  `remember_host: true` the host is linked to the account. A nick alone
+  never identifies anyone. Channel login is refused, passwords are never
+  logged, login is rate-limited (5 failures / 10 min). `!whoami`, `logout`.
+- **Master-offline away + silence** — if the main bot goes down, slaves
+  stay online with unchanged nick, set AWAY
+  `YnM-Go is OFFLINE - Can't get any commands`, and process **no**
+  commands at all until the master returns (socket-drop detection, zero
+  polling load; AWAY clears automatically on reconnect).
+- **Per-bot / per-channel switches** — plugins and commands can be
+  enabled per slave bot and per channel (channel switch wins over bot
+  switch, command switch wins over plugin switch). SASL, NickServ,
+  server password, Undernet X, TLS and language are per-bot settings.
+- Panel API for multi-bot management is loopback-only (`127.0.0.1:4467`);
+  secrets are never returned to the panel (only `has_*_password` flags).
+
+### 💬 Reply mode, denial-once, history protection
+
+- **Reply mode** — every user chooses how the bot answers:
+  `!replymode private|notice|channel` (aliases `!reply`, `!valaszmod`),
+  also in the panel under **Profile → Bot Reply Mode**. Default is
+  private message. Sensitive commands (login, password change, …) always
+  answer privately; normal chat/XP/greetings stay in-channel. On slave
+  networks the child bot delivers the answer in the chosen mode.
+- **Denial once, then silence** — a user without the required role gets
+  exactly **one** "you need VIP/MOD/… role" reply; after that the bot
+  ignores all their commands. Only the **host** (`*!*@host`) is stored in
+  the `denial_notices` table (scoped per bot/network), never the nick, so
+  nick changes don't bypass it. Granting a role (or a successful private
+  `login`) removes the entry immediately and the bot answers again;
+  entries expire after 24 hours. Works on the main bot and on slaves.
+- **History-replay protection** — messages replayed by the IRC server on
+  join (CHATHISTORY batch / old `server-time`) are dropped before any
+  plugin sees them, so an old `!kapu nyit` in the scrollback can never
+  re-run a command after a restart. On servers without IRCv3 tags a
+  10-second guard window after join covers command-like messages.
+
+### 🖥️ Panel, language, plugins
+
+- **Plugin on/off switches in the panel** (🔌 Plugins, admin/owner):
+  68 switches, saved to config, applied on bot restart. Core plugins
+  (API, control, help) are protected from being switched off via web.
+- **Panel ↔ bot language sync** — choosing HU/RO/EN in the panel sets the
+  bot's shared default language instantly via API (no restart); a user's
+  own `!lang hu|ro|en` still overrides it for themselves. Default: English.
+- **Role-based `!help`** — help is generated from the plugins, shows only
+  what your role can use, arrives privately, `!help <command>` gives
+  details; 83 commands + 15 aliases.
+- **Permission audit** — `!kell`/`!info`/`!jf` now require VIP minimum;
+  dangerous commands (`!restart`, `!die`, `!ssh`, `!service`, …) stay
+  owner/admin-only, also enforced for slave-originated commands.
+
+### 🎬 Film requests & media automation
+
+- **`!kell <title> <year>`** — Hungarian-title search via Seerr/TMDB +
+  Radarr with scoring; a single clear match is auto-requested and
+  downloaded (Hungarian dub/subtitles only, max 1080p, max 3 GB, never
+  adult content), ambiguous matches list the top 3. The download lands in
+  the right category folder (`f` new films, `r` classics, `m` Hungarian,
+  `n` animation, …) on the disk with the most free space.
+- **Auto-completion watcher** — pending requests are checked every minute;
+  when the film appears in the library the request completes itself and
+  the requester is notified once in the original channel. PINs are only
+  visible while a request is pending; `!ok <PIN>` completes manually.
+- **Transmission watcher** — new/finished downloads announced
+  (`!transmission` for status), adult titles filtered out.
+- **Disk capacity guard** — warns in the evening window at ≥95% full,
+  critical alert + pause of downloads to a full disk at ≥98% (no deletes).
+- **Copyright watch** — AcoustID fingerprint + ID3 + filename checks on
+  new music uploads, alert-only, never deletes (`!jogvedelem`).
+
+### 📈 Monitoring, API, misc
+
+- **Uptime Kuma integration** — the bot polls the status page every 30 s,
+  alerts `#YnM` with the failure reason after 2 consecutive offline
+  heartbeats, and announces recovery; `!uptime` shows all monitors.
+- **Public bot-uptime API** — bots register (`POST /api/register`, key
+  shown once, stored hashed) and heartbeat; the public page shows nick,
+  server, online/offline, bot type/version and a live uptime counter —
+  no channel names, no internal data.
+- **REST API** — status/uptime/stats, auth, channels/users/dashboard,
+  plugin switches, language, multi-bot management; admin endpoints
+  require a token, rate limits and security headers included.
+- **XP / stats** — `!xp`, `!rank`, `!topxp`, `!stats`, `!ranks`,
+  level-up announcements, web statistics with charts and a
+  "who talks to whom" social graph.
+- **Join/restart announcements** — detailed restart reason only in the
+  admin channel; other channels and Discord get a plain `Online <time>`.
+  Decoration `∿∿🤖∿∿` only at the start of the message, configurable
+  per channel in YAML.
+- **Security cleanup** — no secrets in the repository: real configs, the
+  database, logs and the slave binary are git-ignored; example configs
+  contain only `CHANGE_ME` placeholders; monitor/webhook secrets are read
+  from environment or ignored files under `data/.ynm_bot/`.
+
 ## 📦 Docker Deployment
 
 ### System Requirements

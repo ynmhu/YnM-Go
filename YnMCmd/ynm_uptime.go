@@ -45,7 +45,7 @@ func (p *UptimePlugin) HandleMessage(msg YnMIrC.Message) string {
 		return ""
 	}
 
-	if !strings.HasPrefix(strings.ToLower(msg.Text), prefix+"uptime") {
+	if strings.ToLower(strings.TrimSpace(msg.Text)) != prefix+"uptime bot" {
 		return ""
 	}
 
