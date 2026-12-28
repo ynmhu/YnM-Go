@@ -9,7 +9,9 @@ ellenőrzi/feldolgozza, a válasz/mode a childon megy vissza.
 
 Slave bináris forrásból (gitben nincs bináris):
 
-\
+```bash
+go build -o YnMModuls/slaves/slave ./YnMModuls/slaves
+```
 
 - Fő bot: `YnMConfig/ynm.yaml` → `enable_botmanager: true`,
   `botmanager.config_path: "YnMConfig/slaves.yaml"`.

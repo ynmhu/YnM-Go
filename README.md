@@ -93,7 +93,7 @@ never speaks directly to users on a slave network. Full guide:
 
 > **Slave binary:** the child-bot binary is not stored in git. Build it from
 > source before starting a slave:
->
+> `go build -o YnMModuls/slaves/slave ./YnMModuls/slaves`
 
 ### 💬 Reply mode, denial-once, history protection
 
