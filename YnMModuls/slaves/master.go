@@ -188,8 +188,12 @@ func (sb *SlaveBot) processMasterMessage(msg MasterMessage) {
 	case "session":
 		sb.processSessionMessage(msg)
 
+	case "ping":
+		// Master heartbeat: answer so it knows this connection lives.
+		sb.sendToMaster(MasterMessage{Type: "pong", BotName: sb.config.Name})
+
 	case "pong":
-		log.Printf("[%s] 🏓 Pong received", sb.config.Name)
+		// Nothing to do.
 
 	case "shutdown":
 		log.Printf("[%s] Master shutdown signal received", sb.config.Name)

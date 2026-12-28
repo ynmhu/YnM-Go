@@ -68,7 +68,7 @@ var commandList = []CommandCategory{
 			"!horoszkop":  {Desc: "Horoszkóp: !horoszkop <jegy> [napi|heti|havi|hétvégi]", MinLevel: 0},
 			"!ido":        {Desc: "Időjárás: !ido <hely>", MinLevel: 0},
 			"!nevnap":     {Desc: "Névnap: !nevnap [név|dátum]", MinLevel: 0},
-			"!quote":      {Desc: "Napi idézet", MinLevel: 0, Aliases: []string{"!idezet", "!idézet"}},
+			"!quote":      {Desc: "Napi idézet (Muse & YnM, reggel 07:30-kor is megy)", MinLevel: 0, Aliases: []string{"!idezet", "!idézet"}},
 			"!ma":         {Desc: "Ezen a napon történt", MinLevel: 0, Aliases: []string{"!onthisday"}},
 			"!xp":         {Desc: "XP pontok: !xp [nick], rang/szint: !rank, toplista: !topxp, rangok: !ranks, statisztika: !stats — https://ynm-go.ynm.hu/stats", MinLevel: 0, Aliases: []string{"!ranks"}},
 			"!lang":       {Desc: "Nyelv beállítása: !lang hu|ro|en (alap: angol/panel nyelve; bot válaszok és !help ezen a nyelven)", MinLevel: 0},

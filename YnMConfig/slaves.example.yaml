@@ -27,6 +27,8 @@ slaves:
     undernet_user: ""               # X account (opcionális)
     undernet_pass: ""
     undernet_modes: "+x"
+    daily_quote_channels: ["#pestiek"]  # napi idézet 07:30-kor ide (üres = nem megy);
+                                        # a csatorna legyen a channels listában is
     plugins:                        # bot szintű kapcsolók (hiányzó = be)
       admin: true                   # !o/!h/!v
       media: false                  # !kell stb. ezen a szerveren ki

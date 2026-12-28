@@ -16,45 +16,51 @@ import (
 	"net"
 	"sync"
 	"time"
-//	"fmt"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	//	"fmt"
 	"database/sql"
-	
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 )
 
 // ──────────────────────── Típusok ────────────────────────────
 
 // Message represents an incoming IRC message
 type Message struct {
-    Sender      string
-    Nick        string
-    Hostmask    string
-    Channel     string
-    Text        string
-    Command     string
-    IsCommand   bool   
-    CommandText string 
-    Params      []string
-    Time        time.Time
-    // IRCv3 message tags (pl. batch, time). Replay=true, ha az üzenet
-    // history visszajátszásból érkezett (belépés előtti régi üzenet);
-    // ilyen üzenet parancsként soha nem futhat le.
-    Tags       map[string]string
-    ServerTime time.Time
-    Replay     bool
-    // OriginBot is the child/slave bot name when the command arrived on
-    // another network. Empty means the main YnM-Go connection.
-    OriginBot string
-    // Account is the resolved central YnM account name, if known. On a
-    // slave network this comes from the scoped login session or a linked
-    // host; the IRC nick alone is never trusted as the account.
-    Account string
-    // ReplyMode is the user's profile setting: private, notice or channel.
-    ReplyMode string
-    // ReplyFunc routes a delayed/asynchronous command reply back through
-    // the bot/network the command came from. It returns false when the
-    // reply could not be routed.
-    ReplyFunc func(text string) bool
+	Sender      string
+	Nick        string
+	Hostmask    string
+	Channel     string
+	Text        string
+	Command     string
+	IsCommand   bool
+	CommandText string
+	Params      []string
+	Time        time.Time
+	// IRCv3 message tags (pl. batch, time). Replay=true, ha az üzenet
+	// history visszajátszásból érkezett (belépés előtti régi üzenet);
+	// ilyen üzenet parancsként soha nem futhat le.
+	Tags       map[string]string
+	ServerTime time.Time
+	Replay     bool
+	// OriginBot is the child/slave bot name when the command arrived on
+	// another network. Empty means the main YnM-Go connection.
+	OriginBot string
+	// Account is the resolved central YnM account name, if known. On a
+	// slave network this comes from the scoped login session or a linked
+	// host; the IRC nick alone is never trusted as the account.
+	Account string
+	// ReplyMode is the user's profile setting: private, notice or channel.
+	ReplyMode string
+	// ReplyFunc routes a delayed/asynchronous command reply back through
+	// the bot/network the command came from. It returns false when the
+	// reply could not be routed.
+	ReplyFunc func(text string) bool
+}
+
+// DailyQuoteTarget egy slave bot csatornája, ahova a napi idézet megy
+// (slaves.yaml: daily_quote_channels, pl. undernet bot -> #pestiek).
+type DailyQuoteTarget struct {
+	BotName string
+	Channel string
 }
 
 // WhoisData contains information from a WHOIS response
@@ -63,44 +69,44 @@ type WhoisData struct {
 	Username string
 	Hostname string
 	Realname string
-	Hostmask string   // nick!user@host format
-	
+	Hostmask string // nick!user@host format
+
 	// Channel információk
-	Channels []string  // channels the user is in
-	
+	Channels []string // channels the user is in
+
 	// Server információk
-	Server     string  // server the user is connected to
-	ServerInfo string  // server description/info
-	
+	Server     string // server the user is connected to
+	ServerInfo string // server description/info
+
 	// Időzítés
-	Idle       int     // idle time in seconds
-	SignonTime int64   // Unix timestamp when user connected
-	
+	Idle       int   // idle time in seconds
+	SignonTime int64 // Unix timestamp when user connected
+
 	// Account/Auth (IRC services)
-	Account    string  // NickServ account name (RPL_WHOISACCOUNT - 330)
-	IsLoggedIn bool    // whether user is identified
-	
+	Account    string // NickServ account name (RPL_WHOISACCOUNT - 330)
+	IsLoggedIn bool   // whether user is identified
+
 	// Kapcsolat információk
-	IPAddress  string  // IP address (if visible, some servers show this)
-	IsSecure   bool    // using TLS/SSL connection
-	
+	IPAddress string // IP address (if visible, some servers show this)
+	IsSecure  bool   // using TLS/SSL connection
+
 	// Operator/Mode információk
-	IsOper     bool    // IRC operator
-	IsBot      bool    // marked as bot
-	IsAway     bool    // away status
-	AwayMsg    string  // away message
-	
+	IsOper  bool   // IRC operator
+	IsBot   bool   // marked as bot
+	IsAway  bool   // away status
+	AwayMsg string // away message
+
 	// Extra információk (szerver-specifikus)
-	Modes      string  // user modes (+i, +x, etc)
-	Extra      map[string]string // egyéb szerver-specifikus adatok
-	
+	Modes string            // user modes (+i, +x, etc)
+	Extra map[string]string // egyéb szerver-specifikus adatok
+
 	// Metaadatok
-	Raw        []string // raw WHOIS response lines (debugging)
+	Raw []string // raw WHOIS response lines (debugging)
 }
 
 // Az irc.Client-hez adjuk hozzá ezt az interfészt:
 type JoinHandler interface {
-    OnJoin(channel, nick, hostmask string)
+	OnJoin(channel, nick, hostmask string)
 }
 
 // ChannelUser represents a user in a channel with their modes
@@ -113,16 +119,16 @@ type ChannelUser struct {
 
 // Channel represents an IRC channel
 type Channel struct {
-	Name       string
-	Topic      string
-	TopicBy    string
-	TopicTime  time.Time
-	Users      map[string]*ChannelUser
-	Modes      string
-	Key        string // channel key if any
-	Limit      int    // user limit if any
-	CreatedAt  time.Time
-	mu         sync.RWMutex
+	Name      string
+	Topic     string
+	TopicBy   string
+	TopicTime time.Time
+	Users     map[string]*ChannelUser
+	Modes     string
+	Key       string // channel key if any
+	Limit     int    // user limit if any
+	CreatedAt time.Time
+	mu        sync.RWMutex
 }
 
 // NewChannel creates a new Channel instance
@@ -138,7 +144,7 @@ func NewChannel(name string) *Channel {
 func (ch *Channel) AddUser(nick, hostmask, modes string) {
 	ch.mu.Lock()
 	defer ch.mu.Unlock()
-	
+
 	ch.Users[nick] = &ChannelUser{
 		Nick:     nick,
 		Hostmask: hostmask,
@@ -164,33 +170,34 @@ func (ch *Channel) GetUser(nick string) (*ChannelUser, bool) {
 
 // UpdateUserModes updates a user's modes in the channel
 func (ch *Channel) UpdateUserModes(nick, modes string, add bool) {
-    ch.mu.Lock()
-    defer ch.mu.Unlock()
-    
-    user, exists := ch.Users[nick]
-    if !exists {
-        return
-    }
-    
-    if add {
-        // Add modes that don't exist
-        for _, mode := range modes {
-            if !containsRune(user.Modes, mode) {
-                user.Modes += string(mode)
-            }
-        }
-    } else {
-        // Remove modes
-        newModes := ""
-        for _, existingMode := range user.Modes {
-            if !containsRune(modes, existingMode) {
-                newModes += string(existingMode)
-            } else {
-            }
-        }
-        user.Modes = newModes
-    } 
+	ch.mu.Lock()
+	defer ch.mu.Unlock()
+
+	user, exists := ch.Users[nick]
+	if !exists {
+		return
+	}
+
+	if add {
+		// Add modes that don't exist
+		for _, mode := range modes {
+			if !containsRune(user.Modes, mode) {
+				user.Modes += string(mode)
+			}
+		}
+	} else {
+		// Remove modes
+		newModes := ""
+		for _, existingMode := range user.Modes {
+			if !containsRune(modes, existingMode) {
+				newModes += string(existingMode)
+			} else {
+			}
+		}
+		user.Modes = newModes
+	}
 }
+
 // GetUserCount returns the number of users in the channel
 func (ch *Channel) GetUserCount() int {
 	ch.mu.RLock()
@@ -202,7 +209,7 @@ func (ch *Channel) GetUserCount() int {
 func (ch *Channel) GetUserList() []string {
 	ch.mu.RLock()
 	defer ch.mu.RUnlock()
-	
+
 	users := make([]string, 0, len(ch.Users))
 	for nick := range ch.Users {
 		users = append(users, nick)
@@ -245,38 +252,38 @@ type Client struct {
 	OnLoginSuccess  func()
 	OnChannelJoined func(channel string)
 	OnChannelParted func(channel string)
-	OnNames        func(channel string, names []string)
-	OnWho 			func(channel, nick, hostmask string) 
-	OnEndOfWho func(channel string)
-	
-	mu              sync.RWMutex
-	connected       bool
-	disconnectChan  chan struct{}
-	reconnecting    bool
-	loggedIn        bool
-	manualDisconnect bool 
-	//Undernet 
+	OnNames         func(channel string, names []string)
+	OnWho           func(channel, nick, hostmask string)
+	OnEndOfWho      func(channel string)
+
+	mu               sync.RWMutex
+	connected        bool
+	disconnectChan   chan struct{}
+	reconnecting     bool
+	loggedIn         bool
+	manualDisconnect bool
+	//Undernet
 	undernetLoginSent bool
-    undernetLoggedIn  bool
-	
+	undernetLoggedIn  bool
+
 	// Enhanced channel and user tracking
-	channels       map[string]*Channel
-	nick           string
+	channels           map[string]*Channel
+	nick               string
 	channelModeHandler ChannelModeHandler
-	
+
 	// SASL settings
 	useSASL  bool
 	saslUser string
 	saslPass string
-	
+
 	// Message sending queue (optimization)
 	sendQueue chan string
 	sendDone  chan struct{}
-	
+
 	// WHOIS handling
 	whoisData     map[string]*WhoisData
 	whoisMutex    sync.Mutex
-	whoisChannels map[string][]chan *WhoisData  
+	whoisChannels map[string][]chan *WhoisData
 	//bot
 	whoBotPrefixMu sync.RWMutex
 	whoBotPrefix   map[string]string
@@ -284,12 +291,12 @@ type Client struct {
 	// Rate limiting
 	lastMessageTime time.Time
 	messageDelay    time.Duration
-	lastMessage    time.Time
-	messageMutex     sync.Mutex
+	lastMessage     time.Time
+	messageMutex    sync.Mutex
 	startedAt       time.Time
-	plugins []interface{}
-    pluginMu sync.RWMutex
-	db *sql.DB
+	plugins         []interface{}
+	pluginMu        sync.RWMutex
+	db              *sql.DB
 
 	// History replay védelem (Ergo autoreplay-on-join): aktív BATCH-ok
 	// (batch id -> típus, pl. chathistory), saját csatorna-belépések ideje,
@@ -338,17 +345,16 @@ func containsRune(s string, r rune) bool {
 }
 
 func (c *Client) AddPlugin(plugin interface{}) {
-    c.pluginMu.Lock()
-    defer c.pluginMu.Unlock()
-    c.plugins = append(c.plugins, plugin)
+	c.pluginMu.Lock()
+	defer c.pluginMu.Unlock()
+	c.plugins = append(c.plugins, plugin)
 }
 
 type ChannelModeHandler interface {
-    HandleModeChange(channel, setter, modes string, args []string)
-    GetSavedModes(channel string) (string, error)
+	HandleModeChange(channel, setter, modes string, args []string)
+	GetSavedModes(channel string) (string, error)
 }
 
-
 func (c *Client) SetChannelModeHandler(h ChannelModeHandler) {
-    c.channelModeHandler = h
+	c.channelModeHandler = h
 }

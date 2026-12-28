@@ -140,6 +140,12 @@ func validateSlaveConfig(name string, cfg SlaveConfig) error {
 	if cfg.TopicChannel != "" && !strings.HasPrefix(cfg.TopicChannel, "#") {
 		return fmt.Errorf("topic_channel must start with #")
 	}
+	for _, ch := range cfg.DailyQuoteChannels {
+		n := strings.TrimSpace(ch)
+		if len(n) < 2 || (n[0] != '#' && n[0] != '&') || strings.ContainsAny(n, " \t\r\n,") {
+			return fmt.Errorf("invalid daily_quote_channels channel %q", ch)
+		}
+	}
 	return nil
 }
 
@@ -167,6 +173,19 @@ func normalizeSlaveConfig(cfg *SlaveConfig) {
 	}
 	cfg.Plugins = normalizeSwitchMap(cfg.Plugins)
 	cfg.Commands = normalizeSwitchMap(cfg.Commands)
+	if len(cfg.DailyQuoteChannels) > 0 {
+		seen := map[string]bool{}
+		out := cfg.DailyQuoteChannels[:0]
+		for _, ch := range cfg.DailyQuoteChannels {
+			ch = strings.TrimSpace(ch)
+			if ch == "" || seen[strings.ToLower(ch)] {
+				continue
+			}
+			seen[strings.ToLower(ch)] = true
+			out = append(out, ch)
+		}
+		cfg.DailyQuoteChannels = out
+	}
 }
 
 func normalizeSwitchMap(in map[string]bool) map[string]bool {
@@ -206,6 +225,7 @@ type PublicSlaveConfig struct {
 	Language            string          `json:"language,omitempty"`
 	TopicChannel        string          `json:"topic_channel,omitempty"`
 	TopicUpdateInterval string          `json:"topic_update_interval,omitempty"`
+	DailyQuoteChannels  []string        `json:"daily_quote_channels,omitempty"`
 	HasServerPassword   bool            `json:"has_server_password"`
 	SASLUser            string          `json:"sasl_user,omitempty"`
 	HasSASLPassword     bool            `json:"has_sasl_password"`
@@ -229,7 +249,8 @@ func (bm *BotManagerPlugin) publicConfig(name string, cfg SlaveConfig) PublicSla
 		Channels: cfg.Channels, Plugins: cfg.Plugins, Commands: cfg.Commands,
 		RememberHost: cfg.RememberHostEnabled(), Language: cfg.Language,
 		TopicChannel: cfg.TopicChannel, TopicUpdateInterval: cfg.TopicUpdateInterval,
-		HasServerPassword: cfg.ServerPassword != "", SASLUser: cfg.SASLUser,
+		DailyQuoteChannels: cfg.DailyQuoteChannels,
+		HasServerPassword:  cfg.ServerPassword != "", SASLUser: cfg.SASLUser,
 		HasSASLPassword: cfg.SASLPass != "", NickServBot: cfg.NickServBot, NickServNick: cfg.NickServNick,
 		HasNickServPassword: cfg.NickServPass != "", UndernetUser: cfg.UndernetUser,
 		HasUndernetPassword: cfg.UndernetPass != "", UndernetModes: cfg.UndernetModes,

@@ -143,6 +143,19 @@ bruteforce_attack_plugin:
 #    - "142*************399"
     
     
+# ──── Quote (napi idézet) ────
+# 500 egyedi magyar Muse & YnM tanács beágyazva a botba (API nem kell).
+# Naponta egyszer, postTime-kor megy ki a channel listára; 500 napos
+# ciklusban minden idézet egyszer jön, ismétlés nélkül. !quote = mai idézet.
+# Slave botokra: slaves.yaml -> daily_quote_channels (pl. ["#pestiek"]).
+QuotePlugin:
+  postTime: "07:30"              # küldési időpont (óra:perc)
+  timezone: "Europe/Bucharest"   # időzóna a küldéshez
+  channel:                       # fő bot csatornái
+    - "#Magyar"
+  # quotes_file: ""              # opcionális külső idézetfájl (soronként egy);
+                                 # üres = beágyazott 500 idézet
+
 # ──── Resource Monitor
 resource_monitor:
   channels:

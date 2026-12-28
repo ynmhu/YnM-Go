@@ -604,10 +604,14 @@ type OnThisDayPluginConfig struct {
 	PostTime string   `yaml:"postTime"`
 }
 
+// QuotePluginConfig - napi idézet helyi gyűjteményből (500 Muse & YnM
+// tanács beágyazva), reggel a megadott időpontban a csatornákra.
+// Slave botokra a slaves.yaml daily_quote_channels beállítása vonatkozik.
 type QuotePluginConfig struct {
-	Channel  []string `yaml:"channel"`
-	PostTime string   `yaml:"postTime"`
-	ApiURL   string   `yaml:"apiURL"`
+	Channel    []string `yaml:"channel"`
+	PostTime   string   `yaml:"postTime"`
+	Timezone   string   `yaml:"timezone"`
+	QuotesFile string   `yaml:"quotes_file"`
 }
 
 type UndernetConfig struct {

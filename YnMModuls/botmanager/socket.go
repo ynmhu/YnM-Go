@@ -22,7 +22,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
 )
 
 // startSocketServer elindítja a Unix socket szervert
@@ -147,7 +146,17 @@ func (bm *BotManagerPlugin) processSlaveMessage(conn net.Conn, message string) {
 		}
 	}
 
+	// Any valid message proves the slave connection is alive.
+	bm.mutex.Lock()
+	if slave := bm.slaves[msg.BotName]; slave != nil && slave.Conn == conn {
+		slave.LastSeen = time.Now()
+	}
+	bm.mutex.Unlock()
+
 	switch msg.Type {
+	case "pong":
+		// Heartbeat answer; LastSeen already refreshed above.
+
 	case "register":
 		bm.registerSlaveConnection(msg.BotName, conn)
 

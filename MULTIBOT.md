@@ -24,6 +24,10 @@ go build -o YnMModuls/slaves/slave ./YnMModuls/slaves
 - Csatorna lehet egyszerű (`- "#Magyar"`) vagy objektum
   (`name/enabled/key/plugins/commands`).
 - Panel API csak loopback: `127.0.0.1:4467`, kívülről nem elérhető.
+- Napi idézet slave-re: botonként `daily_quote_channels: ["#pestiek"]`
+  (panelben is beállítható). Reggel 07:30-kor (Europe/Bucharest) a fő bot
+  átadja a napi Muse & YnM idézetet, a slave írja ki a saját hálózatán.
+  A csatorna szerepeljen a bot `channels` listájában is.
 
 ## Jogosultság
 

@@ -254,6 +254,7 @@ func (bm *BotManagerPlugin) forceKillSlave(name string, slave *ManagedSlave) err
 		return fmt.Errorf("nem sikerült kilőni a slave bot-ot (PID: %d)", slave.PID)
 	}
 }
+
 // sendReplyToSlave is the legacy channel announcement path. User command
 // replies use sendReplyToSlaveMode with the profile reply mode instead.
 func (bm *BotManagerPlugin) sendReplyToSlave(botName, channel, reply string) {
@@ -271,6 +272,7 @@ func (bm *BotManagerPlugin) registerSlaveConnection(botName string, conn net.Con
 			slave.Conn.Close()
 		}
 		slave.Conn = conn
+		slave.LastSeen = time.Now()
 		slave.Status = "running"
 		log.Printf("✅ Futó slave újracsatlakozott: %s (PID: %d)", botName, slave.PID)
 	} else {
@@ -282,6 +284,7 @@ func (bm *BotManagerPlugin) registerSlaveConnection(botName string, conn net.Con
 				Status:    "running",
 				StartedAt: time.Now(),
 				Conn:      conn,
+				LastSeen:  time.Now(),
 			}
 			log.Printf("✅ Új slave regisztrálva: %s", botName)
 		} else {

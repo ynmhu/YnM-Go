@@ -114,6 +114,9 @@ type PluginManager struct {
 	// in HandleMessage can attribute direct plugin sends to the command
 	// that caused them (main vs slave network, reply mode).
 	dispatchMu sync.Mutex
+	// quotePlugin a napi idézet plugin; a BotManager bekötésekor
+	// slave küldőt kap (slaves.yaml daily_quote_channels).
+	quotePlugin *ynm.QuotePlugin
 }
 
 func NewPluginManager(adminDB *YnMDb.AdminDB) *PluginManager {
@@ -603,12 +606,19 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		//log.Printf("✅ Horoszkóp plugin regisztrálva")
 	}
 
-	//		Quote (napi idézet) plugin
+	//		Quote (napi idézet) plugin - helyi 500 Muse & YnM tanács,
+	//		reggel 07:30-kor a beállított csatornákra, API nélkül.
 	if cfg.Plugins.EnableQuote {
-		quotePlugin, err := ynm.NewQuotePlugin(bot, cfg.QuotePlugin.ApiURL, cfg.QuotePlugin.Channel, cfg.QuotePlugin.PostTime)
+		quotePlugin, err := ynm.NewQuotePlugin(bot, ynm.QuoteConfig{
+			Channels:   cfg.QuotePlugin.Channel,
+			PostTime:   cfg.QuotePlugin.PostTime,
+			Timezone:   cfg.QuotePlugin.Timezone,
+			QuotesFile: cfg.QuotePlugin.QuotesFile,
+		})
 		if err != nil {
 			log.Printf("⚠️ Quote plugin betöltési hiba: %v (kikapcsolva)", err)
 		} else {
+			pm.quotePlugin = quotePlugin
 			pm.manager.Register(quotePlugin)
 			//log.Printf("✅ Quote plugin regisztrálva")
 		}
@@ -976,6 +986,10 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		} else {
 			pm.manager.Register(bmPlugin)
 			log.Printf("✅ BotManager plugin regisztrálva")
+			// Napi idézet slave csatornákra is (daily_quote_channels).
+			if pm.quotePlugin != nil {
+				pm.quotePlugin.SetSlaveSender(bmPlugin)
+			}
 
 			bmPlugin.Start()
 			log.Printf("✅ BotManager Start() meghívva")

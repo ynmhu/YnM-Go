@@ -98,6 +98,9 @@ type SlaveConfig struct {
 	UndernetModes       string          `yaml:"undernet_modes,omitempty" json:"undernet_modes,omitempty"`
 	TopicChannel        string          `yaml:"topic_channel,omitempty" json:"topic_channel,omitempty"`
 	TopicUpdateInterval string          `yaml:"topic_update_interval,omitempty" json:"topic_update_interval,omitempty"`
+	// DailyQuoteChannels: napi idézet (07:30) csatornái ezen a slave
+	// boton, pl. ["#pestiek"] Underneten. Üres = nem megy idézet.
+	DailyQuoteChannels []string `yaml:"daily_quote_channels,omitempty" json:"daily_quote_channels,omitempty"`
 }
 
 type SocketConfig struct {
@@ -113,6 +116,9 @@ type ManagedSlave struct {
 	StartedAt time.Time
 	Conn      net.Conn
 	Process   *os.Process
+	// LastSeen az utolsó slave üzenet (pong is) ideje; health check
+	// ez alapján dönti el, él-e még a kapcsolat.
+	LastSeen time.Time
 }
 
 type SlaveState struct {
@@ -257,73 +263,47 @@ func (bm *BotManagerPlugin) healthCheckLoop() {
 		}
 	}
 }
+
+// performHealthCheck pinget küld a slave-eknek; a pong (és minden más
+// slave üzenet) frissíti a LastSeen mezőt. Olvasni tilos a conn-ról:
+// a régi read-alapú ellenőrzés 5 percenként megölte az élő kapcsolatot.
 func (bm *BotManagerPlugin) performHealthCheck() {
-	// ✅ PANIC VÉDELEM - ha bármi hiba van, ne álljon le
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("❌❌❌ [PANIC RECOVERY] Health check panic: %v", r)
 		}
 	}()
 
-	bm.mutex.RLock()
-	defer bm.mutex.RUnlock()
-
+	type target struct {
+		name string
+		conn net.Conn
+	}
+	var pings []target
+	bm.mutex.Lock()
 	for name, slave := range bm.slaves {
-		// ✅ VÉDETT MÓDON ellenőrizzük a connection-t
-		func(slaveName string, s *ManagedSlave) {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("❌ Health check panic for %s: %v", slaveName, r)
-				}
-			}()
+		if slave == nil || slave.Conn == nil {
+			continue
+		}
+		if !slave.LastSeen.IsZero() && time.Since(slave.LastSeen) > 7*time.Minute {
+			log.Printf("❌ Health check: %s - nincs életjel %s óta, kapcsolat zárása", name, slave.LastSeen.Format("15:04:05"))
+			slave.Conn.Close()
+			slave.Conn = nil
+			continue
+		}
+		pings = append(pings, target{name, slave.Conn})
+	}
+	bm.mutex.Unlock()
 
-			// Ellenőrzések
-			if s == nil {
-				log.Printf("⚠️ Health check: %s - Slave is nil", slaveName)
-				return
+	for _, t := range pings {
+		if _, err := bm.writeConn(t.conn, []byte("{\"type\":\"ping\"}\n")); err != nil {
+			log.Printf("❌ Health check ping hiba (%s): %v", t.name, err)
+			bm.mutex.Lock()
+			if slave, ok := bm.slaves[t.name]; ok && slave != nil && slave.Conn == t.conn {
+				slave.Conn.Close()
+				slave.Conn = nil
 			}
-
-			if s.Conn == nil {
-				log.Printf("⚠️ Health check: %s - No socket connection", slaveName)
-				return
-			}
-
-			// Lokális másolat
-			conn := s.Conn
-			if conn == nil {
-				return
-			}
-
-			// Connection teszt
-			conn.SetReadDeadline(time.Now().Add(-1 * time.Second))
-			buf := make([]byte, 1)
-			_, err := conn.Read(buf)
-
-			if err != nil {
-				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-					// Timeout = OK, connection él
-				} else {
-					// Valódi hiba
-					log.Printf("❌ Health check: %s - Connection dead: %v", slaveName, err)
-
-					// Aszinkron bezárás
-					go func() {
-						bm.mutex.Lock()
-						defer bm.mutex.Unlock()
-
-						if s.Conn == conn && s.Conn != nil {
-							s.Conn.Close()
-							s.Conn = nil
-						}
-					}()
-				}
-			}
-
-			// Deadline visszaállítás
-			if s.Conn != nil && s.Conn == conn {
-				conn.SetReadDeadline(time.Time{})
-			}
-		}(name, slave)
+			bm.mutex.Unlock()
+		}
 	}
 }
 
