@@ -7,6 +7,10 @@ ellenőrzi/feldolgozza, a válasz/mode a childon megy vissza.
 
 ## Beállítás
 
+Slave bináris forrásból (gitben nincs bináris):
+
+\
+
 - Fő bot: `YnMConfig/ynm.yaml` → `enable_botmanager: true`,
   `botmanager.config_path: "YnMConfig/slaves.yaml"`.
 - Child botok: `YnMConfig/slaves.yaml` (példa: `slaves.example.yaml`) vagy

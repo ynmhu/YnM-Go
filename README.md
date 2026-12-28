@@ -91,6 +91,10 @@ never speaks directly to users on a slave network. Full guide:
 - Panel API for multi-bot management is loopback-only (`127.0.0.1:4467`);
   secrets are never returned to the panel (only `has_*_password` flags).
 
+> **Slave binary:** the child-bot binary is not stored in git. Build it from
+> source before starting a slave:
+>
+
 ### 💬 Reply mode, denial-once, history protection
 
 - **Reply mode** — every user chooses how the bot answers:
