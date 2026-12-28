@@ -56,6 +56,17 @@ never speaks directly to users on a slave network. Full guide:
   enabled per slave bot and per channel (channel switch wins over bot
   switch, command switch wins over plugin switch). SASL, NickServ,
   server password, Undernet X, TLS and language are per-bot settings.
+- **Slave uptime heartbeat** — every slave auto-registers on the public
+  uptime page (uptime.ynm.hu) and heartbeats every minute (nick, server,
+  online/offline, `YnM-Go Slave` type, version, runtime), so slaves show
+  next to the main bot; the per-bot key is stored 0600 under
+  `data/.ynm_bot/`, internal IPs never leak, and an offline heartbeat is
+  sent on shutdown.
+- **Master↔slave health ping** — the master sends a `ping` heartbeat
+  every 60 s and the slave answers `pong`; only 3 minutes of total
+  silence closes a stuck connection (single log line, no spam, slave
+  reconnects by itself). The health check never reads from the live
+  connection, so it can no longer kill healthy slaves.
 - Panel API for multi-bot management is loopback-only (`127.0.0.1:4467`);
   secrets are never returned to the panel (only `has_*_password` flags).
 
@@ -123,6 +134,11 @@ never speaks directly to users on a slave network. Full guide:
   shown once, stored hashed) and heartbeat; the public page shows nick,
   server, online/offline, bot type/version and a live uptime counter —
   no channel names, no internal data.
+- **Daily quote** — 500 unique Hungarian Muse & YnM advices (emotional
+  and funny mixed), posted every morning at **07:30 Europe/Bucharest**
+  to `#Magyar`, rotating without repeats for 500 days; `!quote` /
+  `!idezet` shows today's quote. Slaves can post it on their own network
+  too (`daily_quote_channels` per bot, e.g. Undernet `#pestiek`).
 - **REST API** — status/uptime/stats, auth, channels/users/dashboard,
   plugin switches, language, multi-bot management; admin endpoints
   require a token, rate limits and security headers included.

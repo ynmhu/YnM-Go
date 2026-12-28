@@ -78,18 +78,18 @@ func (c SlaveConfig) ChannelNames() []string {
 
 // MasterMessage - Master és Slave közötti üzenet formátum
 type MasterMessage struct {
-	Type     string      `json:"type"`
-	BotName  string      `json:"bot_name,omitempty"`
-	Channel  string      `json:"channel,omitempty"`
-	User     string      `json:"user,omitempty"`
-	Hostmask string      `json:"hostmask,omitempty"`
-	Message  string      `json:"message,omitempty"`
-	Command  string      `json:"command,omitempty"`
-	Reply    string      `json:"reply,omitempty"`
-	ReplyMode string     `json:"reply_mode,omitempty"` // private|notice|channel
-	Source   string      `json:"source,omitempty"` // "master" vagy "slave-BotName"
-	Data     interface{} `json:"data,omitempty"`   // ÚJ: Session adatok
-	Action   string      `json:"action,omitempty"` // ÚJ: Session műveletek
+	Type      string      `json:"type"`
+	BotName   string      `json:"bot_name,omitempty"`
+	Channel   string      `json:"channel,omitempty"`
+	User      string      `json:"user,omitempty"`
+	Hostmask  string      `json:"hostmask,omitempty"`
+	Message   string      `json:"message,omitempty"`
+	Command   string      `json:"command,omitempty"`
+	Reply     string      `json:"reply,omitempty"`
+	ReplyMode string      `json:"reply_mode,omitempty"` // private|notice|channel
+	Source    string      `json:"source,omitempty"`     // "master" vagy "slave-BotName"
+	Data      interface{} `json:"data,omitempty"`       // ÚJ: Session adatok
+	Action    string      `json:"action,omitempty"`     // ÚJ: Session műveletek
 }
 
 // SlaveBot - Slave bot fő struktúra
@@ -112,6 +112,10 @@ type SlaveBot struct {
 	awaySet         atomic.Bool
 	awayGrace       time.Duration
 	sendRawOverride func(string) error // csak teszthez
+	// Uptime heartbeat állapot (uptime.go).
+	uptimeKeyPath  string // csak teszthez felülírható
+	uptimeLastErr  string
+	uptimeLoggedOK bool
 }
 
 // UserSession - Felhasználói session

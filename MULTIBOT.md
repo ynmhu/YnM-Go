@@ -101,3 +101,14 @@ Stop panelből vagy `!bot stop <név>` a fő botnál (admin/owner).
   régi parancs (pl. `!kapu nyit`) restart/belépés után nem fut le újra.
   Tag nélküli szerveren belépés után 10 mp védőablak van parancsnak
   látszó üzenetekre.
+- **Uptime heartbeat**: minden slave induláskor regisztrál az
+  uptime.ynm.hu nyilvános API-ján (`POST /api/register`), a per-bot
+  kulcsot `data/.ynm_bot/uptime_api_key_<botnév>.txt` fájlban tárolja
+  0600 joggal, és percenként heartbeatet küld (`POST /api/heartbeat`):
+  nick, szerver, online/offline, `YnM-Go Slave` típus, verzió, futási
+  idő. Így a slave botok is megjelennek az uptime.ynm.hu listájában a
+  fő bot mellett. Ugyanaz a nick több hálózaton is regisztrálhat
+  (nick + szerver pár egyedi). Belső IP nem kerül ki: az YnM IRC
+  `irc.ynm.hu:6697` néven jelenik meg, más privát cím helyett a
+  hálózat neve látszik. Érvénytelen kulcs esetén a slave
+  újraregisztrál; leálláskor offline heartbeatet küld.

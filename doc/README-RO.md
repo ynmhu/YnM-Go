@@ -56,6 +56,17 @@ rețea slave. Ghid complet: [MULTIBOT.md](../MULTIBOT.md), config exemplu:
   slave și per canal (comutatorul de canal câștigă față de cel de bot, cel
   de comandă față de plugin). SASL, NickServ, server password, Undernet X,
   TLS și limbă per bot.
+- **Heartbeat uptime slave** — fiecare slave se înregistrează automat pe
+  pagina publică de uptime (uptime.ynm.hu) și trimite heartbeat la fiecare
+  minut (nick, server, online/offline, tip `YnM-Go Slave`, versiune,
+  runtime), deci slave-urile apar lângă botul principal; cheia per-bot e
+  stocată 0600 sub `data/.ynm_bot/`, IP-urile interne nu ies, la oprire
+  se trimite heartbeat offline.
+- **Health ping master↔slave** — masterul trimite heartbeat `ping` la
+  60 s, slave-ul răspunde `pong`; doar 3 minute de tăcere totală închid o
+  conexiune blocată (un singur log, fără spam, slave-ul se reconectează
+  singur). Health check-ul nu citește niciodată din conexiunea vie, deci
+  nu mai poate omorî slave-uri sănătoase.
 - API-ul de panou multi-bot e doar loopback (`127.0.0.1:4467`); secretele
   nu se întorc niciodată în panou, doar indicatoare `has_*_password`.
 
@@ -118,6 +129,12 @@ rețea slave. Ghid complet: [MULTIBOT.md](../MULTIBOT.md), config exemplu:
   afișată o dată, stocată hash) și heartbeat; pagina publică arată nick,
   server, online/offline, tip/versiune bot și contor uptime live — fără
   nume de canale sau date interne.
+- **Citat zilnic** — 500 de sfaturi unice Muse & YnM în maghiară
+  (emoționale și amuzante), postate în fiecare dimineață la **07:30
+  Europe/Bucharest** în `#Magyar`, rotite fără repetare timp de 500 de
+  zile; `!quote` / `!idezet` arată citatul de azi. Și slave-urile îl pot
+  posta pe rețeaua lor (`daily_quote_channels` per bot, ex. Undernet
+  `#pestiek`).
 - **REST API** — status/uptime/statistici, auth, canale/utilizatori/
   dashboard, comutatoare plugin, limbă, gestionare multi-bot; endpointuri
   admin cu token, rate limit și headere de securitate.

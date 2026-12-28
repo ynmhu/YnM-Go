@@ -55,6 +55,17 @@ felhasználóihoz. Teljes leírás: [MULTIBOT.md](../MULTIBOT.md), példa config
   botonként és csatornánként kapcsolható (csatorna kapcsoló erősebb a bot
   szintűnél, parancs kapcsoló a pluginnál). SASL, NickServ, server
   password, Undernet X, TLS, nyelv botonként állítható.
+- **Slave uptime heartbeat** — minden slave induláskor regisztrál a
+  nyilvános uptime oldalon (uptime.ynm.hu) és percenként heartbeatet küld
+  (nick, szerver, online/offline, `YnM-Go Slave` típus, verzió, futási
+  idő), így a slave botok is látszanak a fő bot mellett; per-bot kulcs
+  0600 joggal `data/.ynm_bot/` alatt, belső IP nem kerül ki, leálláskor
+  offline heartbeat megy.
+- **Master↔slave health ping** — a master 60 mp-enként `ping`
+  heartbeatet küld, a slave `pong`-gal válaszol; csak 3 perc teljes csend
+  után záródik a beragadt kapcsolat (egyszeri log, spam nélkül, slave
+  magától újracsatlakozik). A health check sosem olvas az élő
+  kapcsolatról, így nem ölheti meg az egészséges slave-et.
 - Multi-bot panel API csak loopback (`127.0.0.1:4467`); titok sosem jön
   vissza panelre, csak `has_*_password` jelzés.
 
@@ -120,6 +131,11 @@ felhasználóihoz. Teljes leírás: [MULTIBOT.md](../MULTIBOT.md), példa config
   kulcs egyszer látszik, hash tárolással) és heartbeat; nyilvános oldalon
   nick, szerver, online/offline, bot típus/verzió, élő uptime számláló —
   szobanév és belső adat nélkül.
+- **Napi idézet** — 500 egyedi magyar Muse & YnM tanács (érzelmes és
+  vicces vegyesen), minden reggel **07:30-kor (Europe/Bucharest)** a
+  `#Magyar` szobába, 500 napig ismétlés nélkül rotálva; `!quote` /
+  `!idezet` a mai idézetet adja. Slave bot is kiteheti a saját hálózatán
+  (botonként `daily_quote_channels`, pl. Undernet `#pestiek`).
 - **REST API** — státusz/uptime/statisztika, auth, csatornák/felhasználók/
   dashboard, plugin kapcsolók, nyelv, multi-bot kezelés; admin végpontok
   tokennel, rate limit és security headerek.

@@ -91,6 +91,9 @@ func (sb *SlaveBot) Start() error {
 
 	go sb.connectToMaster()
 
+	// Uptime heartbeat: a slave is megjelenik az uptime.ynm.hu listájában.
+	go sb.uptimeHeartbeatLoop()
+
 	// Induláskor master még nem elérhető: silence + AWAY, amíg a
 	// connectToMaster nem kapcsolódik (akkor setMasterOnline(true)
 	// törli az AWAY-t és feloldja a silence-t).
@@ -155,6 +158,9 @@ func (sb *SlaveBot) Stop() {
 	}
 	sb.handlerRunning = false
 	sb.handlerMutex.Unlock()
+
+	// Leállás jelzése az uptime oldalnak (csak ha már regisztrálva van).
+	sb.sendUptimeHeartbeat(false, false)
 
 	if sb.ircClient != nil {
 		sb.ircClient.Disconnect(true)
