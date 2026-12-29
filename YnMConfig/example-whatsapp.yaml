@@ -27,6 +27,12 @@ contacts:
 # Telefonszám -> YnM fiók identitás. A hostmask a fiók ismert IRC
 # hostmaskja (*!*@host), így a meglévő owner/admin/mod/vip jogok
 # WhatsAppon is érvényesek.
+# Az owner chaten is adhat jogot (IRC/WhatsApp, csak owner):
+#   !add <vip|mod|operator|admin|user> <nick> <telefonszám>
+#   !add del <nick>   |   !add list
+# Ez ide menti az identitást, a jogot pedig a bot DB-be; a bot
+# utána telefonszám alapján ismeri fel a küldőt WhatsAppon.
+# Sima user = nincs joga.
 identities:
   "CHANGE_ME_PHONE":
     account: "CHANGE_ME_ACCOUNT"

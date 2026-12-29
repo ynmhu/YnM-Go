@@ -30,7 +30,7 @@ func (pm *PluginManager) mainUserLevel(nick, hostmask, channel string) int {
 		return 4
 	case "admin":
 		return 3
-	case "mod":
+	case "mod", "operator":
 		return 2
 	case "vip":
 		return 1

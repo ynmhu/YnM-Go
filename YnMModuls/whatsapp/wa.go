@@ -30,7 +30,7 @@ var blockedWhatsAppCommands = map[string]bool{
 var directReplyCommands = map[string]bool{
 	"szamla": true, "számla": true, "szamlak": true, "számlák": true, "viz": true, "víz": true,
 	"villany": true, "aram": true, "áram": true, "gaz": true, "gáz": true,
-	"kesz": true, "kész": true, "whoami": true, "web": true,
+	"kesz": true, "kész": true, "whoami": true, "web": true, "add": true,
 }
 
 // isYnmInfoText reports "!ynm info ..." — account data, so the
@@ -172,6 +172,7 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	}
 
 	displayName := p.displayName(senderPhone)
+	relayPrefix := p.relayPrefix(targetChannel, senderPhone, displayName)
 
 	// !clear / !del from a WhatsApp admin: execute, do not relay.
 	if text := plainText(msg); text != "" {
@@ -193,18 +194,18 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	if protoMsg := msg.GetProtocolMessage(); protoMsg != nil {
 		switch protoMsg.GetType() {
 		case waProto.ProtocolMessage_REVOKE:
-			p.sendToIRC(targetChannel, displayName, "[Üzenet visszavonva]")
+			p.sendToIRC(targetChannel, relayPrefix, "[Üzenet visszavonva]")
 		case waProto.ProtocolMessage_MESSAGE_EDIT:
 			if edited := protoMsg.GetEditedMessage(); edited != nil {
 				if text := extractMessageText(unwrapMessage(edited)); text != "" {
-					p.sendToIRC(targetChannel, displayName, "[Szerkesztve] "+text)
+					p.sendToIRC(targetChannel, relayPrefix, "[Szerkesztve] "+text)
 				}
 			}
 		}
 		return
 	}
 	if v.Info.Edit == types.EditAttributeSenderRevoke || v.Info.Edit == types.EditAttributeAdminRevoke {
-		p.sendToIRC(targetChannel, displayName, "[Üzenet visszavonva]")
+		p.sendToIRC(targetChannel, relayPrefix, "[Üzenet visszavonva]")
 		return
 	}
 
@@ -223,12 +224,12 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 		if orig := p.getRecentMessage(reaction.GetKey().GetID()); orig != nil && orig.Text != "" {
 			line += fmt.Sprintf(" (\"%s\")", truncateRunes(orig.Text, 60))
 		}
-		p.sendToIRC(targetChannel, displayName, line)
+		p.sendToIRC(targetChannel, relayPrefix, line)
 		return
 	}
 
 	// Voice transcription (off by default; paid, needs approval).
-	if p.transcribeVoiceMessage(targetChannel, displayName, msg) {
+	if p.transcribeVoiceMessage(targetChannel, relayPrefix, displayName, msg) {
 		return
 	}
 
@@ -244,10 +245,16 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	}
 	p.storeRecentMessage(v.Info.ID, displayName, targetChannel, text)
 
+	// !add carries a phone number: never relay it to IRC, only run it.
+	if isAddCommandText(plainText(msg)) {
+		go p.dispatch(targetChannel, senderPhone, displayName, plainText(msg), true)
+		return
+	}
+
 	// Relay to IRC first (chat continuity), then run commands through
 	// the bot dispatch. Commands work even when IRC is down: dispatch
 	// is in-process, the reply goes back to WhatsApp.
-	p.sendToIRC(targetChannel, displayName, text)
+	p.sendToIRC(targetChannel, relayPrefix, text)
 
 	if !p.cfg.Features.RelayCommands || p.dispatcher == nil {
 		return
@@ -272,6 +279,15 @@ func (p *Plugin) dispatch(channel, senderPhone, displayName, text string, isComm
 		return
 	}
 	nick, account, hostmask := p.identityFor(senderPhone)
+	if isCommand && cmd == "add" {
+		reply, _ := p.handleAddCommand(YnMIrC.Message{
+			Sender: hostmask, Nick: nick, Hostmask: hostmask,
+			Channel: channel, Text: text, Source: "whatsapp",
+			SourceID: senderPhone, Account: account,
+		})
+		p.sendReply(channel, senderPhone, reply, true)
+		return
+	}
 	direct := directReplyCommands[cmd] || isYnmInfoText(text)
 	ircMsg := YnMIrC.Message{
 		Sender:    hostmask,
@@ -416,7 +432,7 @@ func withCaption(label, caption string) string {
 
 // --- Voice transcription (off by default) ---
 
-func (p *Plugin) transcribeVoiceMessage(channel, displayName string, msg *waProto.Message) bool {
+func (p *Plugin) transcribeVoiceMessage(channel, relayPrefix, displayName string, msg *waProto.Message) bool {
 	cfg := p.cfg.Transcribe
 	if !cfg.Enabled || cfg.BotURL == "" || cfg.SharedSecret == "" {
 		return false
@@ -440,10 +456,10 @@ func (p *Plugin) transcribeVoiceMessage(channel, displayName string, msg *waProt
 		text, err := p.requestTranscription(audio, maxBytes)
 		if err != nil {
 			log.Printf("Transcribe failed, fallback label: %v", err)
-			p.sendToIRC(channel, displayName, "[Hangüzenet]")
+			p.sendToIRC(channel, relayPrefix, "[Hangüzenet]")
 			return
 		}
-		p.sendToIRC(channel, displayName, "[Hangüzenet] "+text)
+		p.sendToIRC(channel, relayPrefix, "[Hangüzenet] "+text)
 	}()
 	return true
 }

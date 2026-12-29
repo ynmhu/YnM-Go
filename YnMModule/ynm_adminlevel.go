@@ -62,7 +62,7 @@ func (a *AuthHandler) GetUserAdminLevel(nick, hostmask, channel string) int {
 		return 4
 	case "admin":
 		return 3
-	case "mod":
+	case "mod", "operator":
 		return 2
 	case "vip":
 		return 1
@@ -94,7 +94,7 @@ func GetUserAdminLevelWithDB(db UserDB, nick, hostmask, channel string) int {
 		return 5
 	case "admin":
 		return 4
-	case "mod":
+	case "mod", "operator":
 		return 3
 	case "vip":
 		return 2
@@ -160,7 +160,7 @@ func HasMinAdminLevelWithDB(db UserDB, nick, hostmask, channel string, minLevel 
 		adminLevel = 4
 	case "admin":
 		adminLevel = 3
-	case "mod":
+	case "mod", "operator":
 		adminLevel = 2
 	case "vip":
 		adminLevel = 1

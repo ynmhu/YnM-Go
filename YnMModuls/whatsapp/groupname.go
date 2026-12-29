@@ -63,13 +63,12 @@ func (p *Plugin) mappedGroupName(channel string) (string, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	info, err := p.waClient.GetGroupInfo(ctx, jid)
-	if err != nil || info == nil {
-		return "", true
+	name := ""
+	if err == nil && info != nil {
+		name = sanitizeGroupName(info.Name)
 	}
-	name := sanitizeGroupName(info.Name)
-	if name == "" {
-		return "", true
-	}
+	// Cache failures/empty too: relay prefix asks per message and
+	// must not hammer GetGroupInfo.
 	groupNameMu.Lock()
 	groupNameCache[key] = groupNameCacheEntry{name: name, fetched: time.Now()}
 	groupNameMu.Unlock()

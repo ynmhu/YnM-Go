@@ -49,6 +49,13 @@ type Dispatcher interface {
 	IRCConnected() bool
 	// BotNick is the bot's current IRC nick.
 	BotNick() string
+	// UserRole returns the account role for nick/hostmask in a
+	// channel ("" = no rights).
+	UserRole(nick, hostmask, channel string) string
+	// UpsertWhatsAppUser saves a WhatsApp identity account + role.
+	UpsertWhatsAppUser(nick, hostmask, role, addedBy string) (string, error)
+	// RemoveWhatsAppUser unlinks a WhatsApp identity account.
+	RemoveWhatsAppUser(nick, hostmask string) error
 }
 
 type recentMessage struct {
@@ -74,6 +81,8 @@ type ircQueuedMessage struct {
 
 type Plugin struct {
 	cfg        *Config
+	cfgPath    string
+	cfgMutex   sync.Mutex
 	dispatcher Dispatcher
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -120,6 +129,7 @@ func New(cfg *Config, dispatcher Dispatcher) *Plugin {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Plugin{
 		cfg:            cfg,
+		cfgPath:        DefaultConfigPath,
 		dispatcher:     dispatcher,
 		ctx:            ctx,
 		cancel:         cancel,
@@ -129,6 +139,14 @@ func New(cfg *Config, dispatcher Dispatcher) *Plugin {
 		rateTracker:    make(map[string][]time.Time),
 		ircMsgTracker:  make(map[string]time.Time),
 		stopped:        make(chan struct{}),
+	}
+}
+
+// SetConfigPath records where the private config lives so !add can
+// persist identity changes back to it.
+func (p *Plugin) SetConfigPath(path string) {
+	if path != "" {
+		p.cfgPath = path
 	}
 }
 
@@ -272,15 +290,16 @@ func (p *Plugin) flushIRCQueue() {
 	}
 }
 
-// sendToIRC relays a WhatsApp message to IRC, queueing while IRC is
-// down instead of dropping it.
-func (p *Plugin) sendToIRC(channel, displayName, message string) {
+// sendToIRC relays a WhatsApp message to IRC with the sender prefix
+// ([whatsapp][+phone][role][nick]), queueing while IRC is down
+// instead of dropping it.
+func (p *Plugin) sendToIRC(channel, prefix, message string) {
 	message = convertWAFormatting(p.convertWhatsAppMentionsToIRC(message))
 	parts := splitIRCMessage(message, 400)
 	for i, part := range parts {
 		text := part
-		if i == 0 && displayName != "" {
-			text = "[" + displayName + "] " + part
+		if i == 0 && prefix != "" {
+			text = prefix + " " + part
 		}
 		if p.dispatcher != nil && p.dispatcher.IRCConnected() {
 			p.dispatcher.SendIRC(channel, text)
@@ -300,6 +319,12 @@ func (p *Plugin) sendToIRC(channel, displayName, message string) {
 func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 	if msg.Source == "whatsapp" || msg.Replay {
 		return ""
+	}
+	// !add (owner-only WhatsApp user/role management) works from any
+	// IRC channel/private and is never relayed to WhatsApp: it
+	// carries a phone number.
+	if reply, handled := p.handleAddCommand(msg); handled {
+		return reply
 	}
 	channel := msg.Channel
 	if !p.cfg.isMappedChannel(channel) {

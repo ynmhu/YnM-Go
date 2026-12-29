@@ -20,6 +20,7 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"git.ynm.hu/markus/YnM-Go/YnMDebug"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/botmanager"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/media"
@@ -347,6 +348,7 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			log.Printf("⚠️ WhatsApp modul config hiba (kikapcsolva): %v", err)
 		} else {
 			waPlugin := whatsapp.New(waCfg, pm)
+			waPlugin.SetConfigPath(cfg.WhatsAppConfigPath)
 			whatsapp.RegisterConsole(waPlugin)
 			pm.manager.Register(waPlugin)
 			bot.OnOutgoingChannelMessage = waPlugin.RelayOutgoing
@@ -1410,6 +1412,31 @@ func (pm *PluginManager) SendIRC(channel, text string) {
 
 func (pm *PluginManager) IRCConnected() bool {
 	return pm.client != nil && pm.client.IsConnected()
+}
+
+// UserRole implements whatsapp.Dispatcher (role lookup for !add and
+// the IRC relay prefix).
+func (pm *PluginManager) UserRole(nick, hostmask, channel string) string {
+	if pm.adminDB == nil {
+		return ""
+	}
+	return YnMModule.GetUserRoleWithFallbackDB(pm.adminDB, nick, hostmask, channel)
+}
+
+// UpsertWhatsAppUser implements whatsapp.Dispatcher (!add).
+func (pm *PluginManager) UpsertWhatsAppUser(nick, hostmask, role, addedBy string) (string, error) {
+	if pm.adminDB == nil {
+		return "", fmt.Errorf("adatbázis nem elérhető")
+	}
+	return pm.adminDB.UpsertWhatsAppUser(nick, hostmask, role, addedBy)
+}
+
+// RemoveWhatsAppUser implements whatsapp.Dispatcher (!add del).
+func (pm *PluginManager) RemoveWhatsAppUser(nick, hostmask string) error {
+	if pm.adminDB == nil {
+		return fmt.Errorf("adatbázis nem elérhető")
+	}
+	return pm.adminDB.RemoveWhatsAppUser(nick, hostmask)
 }
 
 func (pm *PluginManager) BotNick() string {

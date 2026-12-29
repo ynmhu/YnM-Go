@@ -163,7 +163,7 @@ func (a *AdminDB) MultiBotScopedRole(username, hostmask, botName, channel string
 	}
 	defer rows.Close()
 	best, bestLevel := "", 0
-	levels := map[string]int{"vip": 1, "mod": 2, "admin": 3, "owner": 4}
+	levels := map[string]int{"vip": 1, "mod": 2, "operator": 2, "admin": 3, "owner": 4}
 	for rows.Next() {
 		var role string
 		if err := rows.Scan(&role); err != nil {

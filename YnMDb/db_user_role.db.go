@@ -122,6 +122,7 @@ func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, 
                 WHEN 'owner' THEN 5
                 WHEN 'admin' THEN 4
                 WHEN 'mod' THEN 3
+                WHEN 'operator' THEN 3
                 WHEN 'vip' THEN 2
                 ELSE 1
             END DESC
@@ -155,6 +156,7 @@ func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, 
 		"owner": 5,
 		"admin": 4,
 		"mod":   3,
+		"operator": 3,
 		"vip":   2,
 		"user":  1,
 		"":      0,

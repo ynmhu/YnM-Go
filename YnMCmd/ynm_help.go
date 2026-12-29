@@ -179,6 +179,7 @@ var commandList = []CommandCategory{
 			"!jfreset":     {Desc: "Jellyfin aktivitás reset: !jfreset <user|all>", MinLevel: 4},
 			"!jfsuspend":   {Desc: "Jellyfin user felfüggesztése: !jfsuspend <user>", MinLevel: 4},
 			"!jfunsuspend": {Desc: "Jellyfin user visszaengedése: !jfunsuspend <user>", MinLevel: 4},
+			"!add":         {Desc: "WhatsApp felhasználó/jog (owner): !add <vip|mod|operator|admin|user> <nick> <telefonszám> | !add del <nick> | !add list", MinLevel: 4},
 		},
 	},
 }

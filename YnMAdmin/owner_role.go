@@ -21,6 +21,7 @@ var RoleHierarchy = map[string]int{
     "owner": 5,
     "admin": 4,
     "mod":   3,
+    "operator": 3,
     "vip":   2,
     "user":  1,
     "":      0,
