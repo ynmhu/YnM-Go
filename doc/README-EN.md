@@ -22,6 +22,18 @@ A powerful, modular IRC bot written in Go with a plugin system. Designed for sel
 
 ---
 
+## ▶️ Live demo — try it
+
+**[https://demo.ynm.hu](https://demo.ynm.hu)** — log in with username
+`demo`, password `demo` (no registration), activate the demo bot and test
+the plugins live in the LiberaChat `#YnM-Go` channel (`YnM-Go-Demo` nick).
+One shared demo runs for up to 30 minutes, then stops itself and wipes its
+temporary data. Only safe plugins are enabled (`!help`, `!quote`,
+`!nevnap`, `!horoszkop`, `!lista`, `!szavazas`, `!fordit`,
+`!lang hu|ro|en`); dangerous commands (ssh, restart, update, …) are off and
+the demo has no access to the production YnM system. The demo page speaks
+HU/RO/EN (English by default).
+
 ## 🆕 What's new (2026-12-27 – 2026-12-28)
 
 A big two-day upgrade round, all live in production on the YnM network:

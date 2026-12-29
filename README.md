@@ -11,8 +11,10 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/Website-ynm--go.ynm.hu-2ea44f)](https://ynm-go.ynm.hu)
 [![Forum](https://img.shields.io/badge/Forum-forum.ynm.hu-orange)](https://forum.ynm.hu/c/ynm-go/13)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-demo.ynm.hu-brightgreen)](https://demo.ynm.hu)
 
 [🌐 Website](https://ynm-go.ynm.hu) ·
+[▶️ **Live demo — try it**](https://demo.ynm.hu) ·
 [🎬 Movie requests](https://ynm-go.ynm.hu/keresek) ·
 [📋 Forum](https://forum.ynm.hu/c/ynm-go/13) ·
 [🇭🇺 Magyar leírás](doc/README-HU.md) ·
@@ -38,6 +40,18 @@ Assistant, Nextcloud and Discourse through their APIs.
 > that can be switched on or off with an `enable_*` option in the
 > configuration (see [Configuration](#-configuration-files)). Features marked
 > *(optional)* only run when enabled and configured.
+
+## ▶️ Try the live demo
+
+**[https://demo.ynm.hu](https://demo.ynm.hu)** — log in with username
+`demo`, password `demo` (no registration), activate the demo bot and test
+the plugins live in the LiberaChat `#YnM-Go` channel (`YnM-Go-Demo` nick).
+One shared demo runs for up to 30 minutes, then stops itself and wipes its
+temporary data. Only safe plugins are enabled (`!help`, `!quote`,
+`!nevnap`, `!horoszkop`, `!lista`, `!szavazas`, `!fordit`,
+`!lang hu|ro|en`); dangerous commands (ssh, restart, update, …) are off and
+the demo has no access to the production YnM system. The demo page speaks
+HU/RO/EN (English by default).
 
 ## ✨ Highlights
 
@@ -651,6 +665,7 @@ the corresponding optional feature.
 | Resource | Link |
 |----------|------|
 | 🌐 Website & web panel | https://ynm-go.ynm.hu |
+| ▶️ Live demo (demo / demo) | https://demo.ynm.hu |
 | 🎬 Movie request list | https://ynm-go.ynm.hu/keresek |
 | 📋 Forum | https://forum.ynm.hu/c/ynm-go/13 |
 | 💻 Source (YnM Git) | https://git.ynm.hu/markus/YnM-Go |
