@@ -352,10 +352,12 @@ func (p *YnMApiPlugin) handleUsersAdd(w http.ResponseWriter, r *http.Request) {
         role = r
     }
     
-    if whatsappPhone != "" && strings.EqualFold(role, "owner") {
+    // Owner account (incl. its WhatsApp binding) may only be
+    // created by the owner; the owner can edit everyone.
+    if strings.EqualFold(role, "owner") && callerRole != "owner" {
         sendJSON(w, http.StatusForbidden, map[string]interface{}{
             "success": false,
-            "error":   "Owner WhatsApp kötése panelről nem adható meg",
+            "error":   "Owner fiókot csak az owner hozhat létre",
         })
         return
     }
@@ -467,20 +469,48 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
         return
     }
 
+    // Owner edits everyone and every field (incl. themselves:
+    // WhatsApp phone/hostmask, IRC hostmask, nick, channel roles).
+    // Admin keeps the previous limits and cannot touch the owner.
+    caller := r.Header.Get("X-Username")
+    callerRole := p.GetUserEffectiveRole(caller)
+    isOwnerCaller := callerRole == "owner"
+    var targetNick, targetRole, targetHostmask string
+    if err := db.QueryRow("SELECT nick, role, hostmask FROM users WHERE id = ?", userID).Scan(&targetNick, &targetRole, &targetHostmask); err != nil {
+        http.Error(w, "User not found", http.StatusNotFound)
+        return
+    }
+    if strings.EqualFold(targetRole, "owner") && !isOwnerCaller {
+        http.Error(w, "Owner fiókot csak az owner szerkeszthet", http.StatusForbidden)
+        return
+    }
+    if newRole, ok := updateData["role"].(string); ok && strings.EqualFold(newRole, "owner") && !isOwnerCaller {
+        http.Error(w, "Owner jogot csak az owner adhat", http.StatusForbidden)
+        return
+    }
+    // Owner-only extra fields.
+    ownerOnlyFields := []string{"nick", "added_by", "created_at", "last_login", "channel_roles", "whatsapp_hostmask"}
+    if !isOwnerCaller {
+        for _, f := range ownerOnlyFields {
+            if v, ok := updateData[f].(string); ok && strings.TrimSpace(v) != "" {
+                // Unchanged values sent by the edit form are fine;
+                // actual changes are owner-only (checked loosely:
+                // nick/added_by compared, the rest rejected).
+                if f == "nick" && strings.EqualFold(strings.TrimSpace(v), targetNick) {
+                    continue
+                }
+                delete(updateData, f)
+            }
+        }
+    }
+
     // WhatsApp binding change (panel equivalent of !add / !add del).
     // Present-but-empty whatsapp_phone unlinks. Private data:
     // only admin/owner callers may view or change it.
     whatsappPhoneRaw, whatsappPhonePresent := updateData["whatsapp_phone"].(string)
-    var targetNick, targetRole string
     if whatsappPhonePresent {
-        caller := r.Header.Get("X-Username")
-        callerRole := p.GetUserEffectiveRole(caller)
         if callerRole != "admin" && callerRole != "owner" {
             http.Error(w, "WhatsApp telefonszámot csak admin/owner módosíthat", http.StatusForbidden)
-            return
-        }
-        if err := db.QueryRow("SELECT nick, role FROM users WHERE id = ?", userID).Scan(&targetNick, &targetRole); err != nil {
-            http.Error(w, "User not found", http.StatusNotFound)
             return
         }
         if strings.TrimSpace(whatsappPhoneRaw) != "" {
@@ -507,6 +537,23 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
         argCount++
     }
     
+    // Nick (owner only; WhatsApp config + channel_users follow below)
+    newNick := targetNick
+    if nick, ok := updateData["nick"].(string); ok && strings.TrimSpace(nick) != "" && !strings.EqualFold(strings.TrimSpace(nick), targetNick) {
+        newNick = strings.TrimSpace(nick)
+        setClauses = append(setClauses, fmt.Sprintf("nick = $%d", argCount))
+        args = append(args, newNick)
+        argCount++
+    }
+    // AddedBy / CreatedAt / LastLogin (owner only)
+    for _, f := range []string{"added_by", "created_at", "last_login"} {
+        if v, ok := updateData[f].(string); ok && strings.TrimSpace(v) != "" {
+            setClauses = append(setClauses, fmt.Sprintf("%s = $%d", f, argCount))
+            args = append(args, strings.TrimSpace(v))
+            argCount++
+        }
+    }
+
     // Role
     if role, ok := updateData["role"].(string); ok {
         setClauses = append(setClauses, fmt.Sprintf("role = $%d", argCount))
@@ -577,15 +624,21 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
         argCount++
     }
     
-    // Password (hash it)
-    if password, ok := updateData["password"].(string); ok {
+    // Password (hash it); panel sends "pass", API also takes "password"
+    password, pwOk := updateData["password"].(string)
+    if !pwOk {
+        password, pwOk = updateData["pass"].(string)
+    }
+    if pwOk && password != "" {
         hashedPass := hashPassword(password)
         setClauses = append(setClauses, fmt.Sprintf("pass = $%d", argCount))
         args = append(args, hashedPass)
         argCount++
     }
     
-    if len(setClauses) == 0 && !whatsappPhonePresent {
+    _, channelRolesPresent := updateData["channel_roles"].(string)
+    _, whatsappHostmaskPresent := updateData["whatsapp_hostmask"].(string)
+    if len(setClauses) == 0 && !whatsappPhonePresent && !channelRolesPresent && !whatsappHostmaskPresent {
         http.Error(w, "No fields to update", http.StatusBadRequest)
         return
     }
@@ -612,21 +665,33 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
         }
     }
 
+    // Nick rename: channel_users + private WhatsApp config follow.
+    if newNick != targetNick {
+        if _, err := db.Exec("UPDATE channel_users SET nick = ? WHERE nick = ? COLLATE NOCASE", newNick, targetNick); err != nil {
+            http.Error(w, "Csatorna jogok átnevezése hibázott: "+err.Error(), http.StatusInternalServerError)
+            return
+        }
+        if plugin := whatsapp.Console(); plugin != nil {
+            if err := plugin.RenameNick(targetNick, newNick); err != nil {
+                http.Error(w, "WhatsApp config átnevezése hibázott: "+err.Error(), http.StatusInternalServerError)
+                return
+            }
+        }
+    }
+
     // Apply the WhatsApp binding change, if any. Unchanged number
-    // is a no-op (the edit form always sends the field).
+    // is a no-op (the edit form always sends the field). The owner
+    // account can be linked/unlinked by the owner caller too.
     if whatsappPhonePresent {
         plugin := whatsapp.Console()
-        currentPhone, _ := whatsappPhoneForNick(targetNick)
+        currentPhone, _ := whatsappPhoneForNick(newNick)
         newDigits, _ := normalizeWhatsAppPhoneInput(whatsappPhoneRaw)
         if newDigits == currentPhone {
             // no change
-        } else if strings.EqualFold(targetRole, "owner") {
-            http.Error(w, "Owner WhatsApp kötése panelről nem módosítható", http.StatusForbidden)
-            return
         } else if strings.TrimSpace(whatsappPhoneRaw) == "" {
             if plugin != nil {
-                if _, linked := plugin.PhoneForNick(targetNick); linked {
-                    if err := plugin.UnlinkUser(targetNick); err != nil {
+                if _, linked := plugin.PhoneForNick(newNick); linked {
+                    if err := plugin.UnlinkUser(newNick); err != nil {
                         http.Error(w, "WhatsApp kötés törlése hibázott: "+err.Error(), http.StatusInternalServerError)
                         return
                     }
@@ -637,10 +702,47 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
             if newRole, ok := updateData["role"].(string); ok && newRole != "" {
                 role = newRole
             }
-            if err := plugin.LinkUser(targetNick, whatsappPhoneRaw, role, r.Header.Get("X-Username")); err != nil {
+            if err := plugin.LinkUser(newNick, whatsappPhoneRaw, role, caller); err != nil {
                 http.Error(w, "WhatsApp kötés hibázott: "+err.Error(), http.StatusInternalServerError)
                 return
             }
+        }
+    }
+
+    // Manual WhatsApp hostmask override (owner only): ensure the
+    // submitted mask is in the account hostmask list.
+    if isOwnerCaller && whatsappHostmaskPresent {
+        if waHost := strings.TrimSpace(updateData["whatsapp_hostmask"].(string)); waHost != "" {
+            var hosts string
+            if err := db.QueryRow("SELECT hostmask FROM users WHERE id = ?", userID).Scan(&hosts); err == nil {
+                found := false
+                for _, h := range strings.Split(hosts, ",") {
+                    if strings.EqualFold(strings.TrimSpace(h), waHost) {
+                        found = true
+                    }
+                }
+                if !found {
+                    if strings.TrimSpace(hosts) != "" {
+                        hosts = hosts + "," + waHost
+                    } else {
+                        hosts = waHost
+                    }
+                    if _, err := db.Exec("UPDATE users SET hostmask = ? WHERE id = ?", hosts, userID); err != nil {
+                        http.Error(w, "WhatsApp hostmask mentése hibázott: "+err.Error(), http.StatusInternalServerError)
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    // Channel roles (owner only): "#magyar: mod | #csalad: vip".
+    // Empty clears all. Unchanged text is a no-op so auto-op etc.
+    // survive a plain edit-form save.
+    if isOwnerCaller && channelRolesPresent {
+        if err := applyChannelRoles(db, newNick, targetHostmask, caller, updateData["channel_roles"].(string)); err != nil {
+            http.Error(w, "Csatorna jogok mentése hibázott: "+err.Error(), http.StatusBadRequest)
+            return
         }
     }
     
@@ -782,5 +884,73 @@ func (p *YnMApiPlugin) handleDatabase(w http.ResponseWriter, r *http.Request) {
         
     default:
         http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+    }
+}
+
+// applyChannelRoles replaces channel_users rows for nick from the
+// panel text form "#magyar: mod | #csalad: vip" (empty = none).
+func applyChannelRoles(db *sql.DB, nick, hostmask, caller, text string) error {
+    type entry struct{ channel, role string }
+    var entries []entry
+    validRoles := map[string]bool{"user": true, "vip": true, "mod": true, "operator": true, "admin": true, "owner": true}
+    for _, part := range strings.Split(text, "|") {
+        part = strings.TrimSpace(part)
+        if part == "" {
+            continue
+        }
+        kv := strings.SplitN(part, ":", 2)
+        if len(kv) != 2 {
+            return fmt.Errorf("érvénytelen csatorna jog: %q (forma: #szoba: jog)", part)
+        }
+        channel := strings.TrimSpace(kv[0])
+        role := strings.ToLower(strings.TrimSpace(kv[1]))
+        if !strings.HasPrefix(channel, "#") || !validRoles[role] {
+            return fmt.Errorf("érvénytelen csatorna jog: %q (forma: #szoba: user|vip|mod|operator|admin|owner)", part)
+        }
+        entries = append(entries, entry{channel, role})
+    }
+    // No-op when unchanged.
+    rows, err := db.Query("SELECT channel, role FROM channel_users WHERE nick = ? COLLATE NOCASE ORDER BY channel", nick)
+    if err != nil {
+        return err
+    }
+    var current []string
+    for rows.Next() {
+        var ch, ro string
+        if err := rows.Scan(&ch, &ro); err == nil {
+            current = append(current, strings.ToLower(ch)+": "+strings.ToLower(ro))
+        }
+    }
+    rows.Close()
+    var wanted []string
+    for _, e := range entries {
+        wanted = append(wanted, strings.ToLower(e.channel)+": "+e.role)
+    }
+    sortStrings(current)
+    sortStrings(wanted)
+    if strings.Join(current, "|") == strings.Join(wanted, "|") {
+        return nil
+    }
+    if _, err := db.Exec("DELETE FROM channel_users WHERE nick = ? COLLATE NOCASE", nick); err != nil {
+        return err
+    }
+    host := strings.TrimSpace(strings.Split(hostmask, ",")[0])
+    if host == "" {
+        host = "*!*@ynm.hu"
+    }
+    for _, e := range entries {
+        if _, err := db.Exec(`INSERT INTO channel_users (nick, hostmask, channel, role, added_by, modified_by)
+            VALUES (?, ?, ?, ?, ?, ?)`, nick, host, e.channel, e.role, caller, caller); err != nil {
+            return err
+        }
+    }
+    return nil
+}
+
+func sortStrings(v []string) {
+    for i := 1; i < len(v); i++ {
+        for j := i; j > 0 && v[j] < v[j-1]; j-- {
+            v[j], v[j-1] = v[j-1], v[j]
+        }
     }
 }

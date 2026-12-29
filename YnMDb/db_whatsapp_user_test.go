@@ -65,9 +65,28 @@ func TestUpsertAndRemoveWhatsAppUser(t *testing.T) {
 	if role, _ := db.GetUserRoleInChannel("Regi", "*!*@40700000001.whatsapp", "#Magyar"); role != "mod" {
 		t.Fatalf("existing account WA role = %q, want mod", role)
 	}
-	// Owner is never modified.
+	// Owner cannot be downgraded via WhatsApp link...
 	if _, err := db.UpsertWhatsAppUser("Markus", waHost, "user", "Markus"); err == nil {
-		t.Fatal("owner modification must be rejected")
+		t.Fatal("owner downgrade must be rejected")
+	}
+	// ...but the owner can link their own WhatsApp number
+	// (panel owner edit) keeping the owner role.
+	prev, err = db.UpsertWhatsAppUser("Markus", waHost, "owner", "Markus")
+	if err != nil || prev != "owner" {
+		t.Fatalf("owner self link = %q, %v", prev, err)
+	}
+	if role, _ := db.GetUserRoleInChannel("Markus", waHost, "#Magyar"); role != "owner" {
+		t.Fatalf("owner WA role = %q, want owner", role)
+	}
+	if role, _ := db.GetUserRoleInChannel("Markus", "*!*@host.example", "#Magyar"); role != "owner" {
+		t.Fatalf("owner IRC role after WA link = %q, want owner", role)
+	}
+	// Owner unlink keeps owner role and the IRC hostmask.
+	if err := db.RemoveWhatsAppUser("Markus", waHost); err != nil {
+		t.Fatal(err)
+	}
+	if role, _ := db.GetUserRoleInChannel("Markus", "*!*@host.example", "#Magyar"); role != "owner" {
+		t.Fatalf("owner role after WA unlink = %q, want owner", role)
 	}
 	// Removal: sole hostmask -> plain user, no rights.
 	if err := db.RemoveWhatsAppUser("Arni", waHost); err != nil {

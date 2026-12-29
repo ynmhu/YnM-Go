@@ -16,7 +16,10 @@ import (
 // UpsertWhatsAppUser creates or updates the account for a WhatsApp
 // identity: nick gets role, and hostmask (the synthetic WhatsApp
 // hostmask) is added to the account's hostmask list if missing.
-// An existing owner account is never modified. Returns the previous
+// An existing owner account keeps its owner role: linking with
+// role "owner" (panel owner editing everyone, incl. themselves)
+// only adds the WhatsApp hostmask; any other role is rejected so
+// !add can never downgrade the owner. Returns the previous
 // role ("" for a new account).
 func (a *AdminDB) UpsertWhatsAppUser(nick, hostmask, role, addedBy string) (string, error) {
 	normalizedHost := normalizeHostmask(hostmask)
@@ -37,10 +40,18 @@ func (a *AdminDB) UpsertWhatsAppUser(nick, hostmask, role, addedBy string) (stri
 	if err != nil {
 		return "", err
 	}
-	if strings.EqualFold(existingRole, "owner") {
+	if strings.EqualFold(existingRole, "owner") && !strings.EqualFold(role, "owner") {
 		return existingRole, fmt.Errorf("owner fiókot nem lehet módosítani")
 	}
-	hosts := splitHostmaskList(existingHosts)
+	// One WhatsApp identity per account: drop stale *.whatsapp
+	// hostmasks (old number) before adding the current one.
+	var hosts []string
+	for _, h := range splitHostmaskList(existingHosts) {
+		if strings.HasSuffix(strings.ToLower(h), ".whatsapp") && !strings.EqualFold(h, normalizedHost) {
+			continue
+		}
+		hosts = append(hosts, h)
+	}
 	found := false
 	for _, h := range hosts {
 		if strings.EqualFold(h, normalizedHost) {
@@ -63,7 +74,8 @@ func (a *AdminDB) UpsertWhatsAppUser(nick, hostmask, role, addedBy string) (stri
 // RemoveWhatsAppUser unlinks the synthetic WhatsApp hostmask from an
 // account. If it was the account's only hostmask, the role drops to
 // plain "user" (no rights); with other hostmasks left, the account
-// role is kept (only the WhatsApp link goes). Owner is untouched.
+// role is kept (only the WhatsApp link goes). Owner keeps the
+// owner role even when unlinking (panel owner edit).
 func (a *AdminDB) RemoveWhatsAppUser(nick, hostmask string) error {
 	normalizedHost := normalizeHostmask(hostmask)
 	var existingHosts, existingRole string
@@ -76,9 +88,6 @@ func (a *AdminDB) RemoveWhatsAppUser(nick, hostmask string) error {
 	if err != nil {
 		return err
 	}
-	if strings.EqualFold(existingRole, "owner") {
-		return fmt.Errorf("owner fiókot nem lehet módosítani")
-	}
 	var kept []string
 	for _, h := range splitHostmaskList(existingHosts) {
 		if !strings.EqualFold(h, normalizedHost) {
@@ -86,6 +95,11 @@ func (a *AdminDB) RemoveWhatsAppUser(nick, hostmask string) error {
 		}
 	}
 	if len(kept) == 0 {
+		if strings.EqualFold(existingRole, "owner") {
+			_, err = a.db.Exec(
+				`UPDATE users SET hostmask = '' WHERE nick = ? COLLATE NOCASE`, nick)
+			return err
+		}
 		_, err = a.db.Exec(
 			`UPDATE users SET role = 'user' WHERE nick = ? COLLATE NOCASE`, nick)
 		return err

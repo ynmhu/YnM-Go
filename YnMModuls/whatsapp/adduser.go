@@ -157,9 +157,17 @@ func (p *Plugin) LinkUser(nick, phoneInput, role, addedBy string) error {
 	if !validAddNick(nick) {
 		return fmt.Errorf("érvénytelen nick")
 	}
-	role, ok := normalizeAddRole(role)
-	if !ok {
-		return fmt.Errorf("ismeretlen jog (user|vip|mod|operator|admin)")
+	// Panel owner may link the owner account itself (role stays
+	// owner). !add still cannot grant owner: handleAddCommand
+	// rejects the owner word before normalizeAddRole.
+	if strings.EqualFold(strings.TrimSpace(role), "owner") {
+		role = "owner"
+	} else {
+		var ok bool
+		role, ok = normalizeAddRole(role)
+		if !ok {
+			return fmt.Errorf("ismeretlen jog (user|vip|mod|operator|admin|owner)")
+		}
 	}
 	phone, ok := normalizePhoneInput(phoneInput)
 	if !ok {
@@ -167,6 +175,38 @@ func (p *Plugin) LinkUser(nick, phoneInput, role, addedBy string) error {
 	}
 	_, err := p.upsert(nick, phone, role, addedBy)
 	return err
+}
+
+// RenameNick follows a panel nick rename in the private WhatsApp
+// config (identity account/nick, contacts, nick_to_jid). No link
+// for oldNick is a no-op.
+func (p *Plugin) RenameNick(oldNick, newNick string) error {
+	if strings.EqualFold(oldNick, newNick) {
+		return nil
+	}
+	p.cfgMutex.Lock()
+	defer p.cfgMutex.Unlock()
+	changed := false
+	for phone, id := range p.cfg.Identities {
+		if strings.EqualFold(id.Nick, oldNick) || strings.EqualFold(id.Account, oldNick) {
+			id.Nick = newNick
+			id.Account = newNick
+			p.cfg.Identities[phone] = id
+			p.cfg.Contacts[phone] = newNick
+			changed = true
+		}
+	}
+	for mappedNick, jid := range p.cfg.NickToJID {
+		if strings.EqualFold(mappedNick, oldNick) {
+			delete(p.cfg.NickToJID, mappedNick)
+			p.cfg.NickToJID[newNick] = jid
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return p.saveConfigLocked()
 }
 
 // UnlinkUser removes the WhatsApp binding of nick — panel !add del.
