@@ -33,6 +33,7 @@ type radarrMovie struct {
 	Year             int      `json:"year"`
 	TmdbID           int      `json:"tmdbId"`
 	Genres           []string `json:"genres"`
+	Overview         string   `json:"overview"`
 	OriginalLanguage struct {
 		Name string `json:"name"`
 	} `json:"originalLanguage"`
@@ -195,6 +196,128 @@ func scoreKellCandidate(want string, year, movieYear int, titles ...string) int 
 	return best
 }
 
+// kellNameAliases maps common Hungarian given-name forms in local release
+// titles to the original/international form used by TMDB/Radarr. This is
+// needed when TMDB has no Hungarian title at all (e.g. the Hungarian
+// "Avilai Szent Teréz megkísértése" is simply "Teresa" on TMDB).
+var kellNameAliases = map[string][]string{
+	"terez":    {"teresa", "theresa"},
+	"maria":    {"maria", "mary"},
+	"janos":    {"john", "juan", "jean"},
+	"istvan":   {"stephen", "stefan"},
+	"erzsebet": {"elizabeth", "elisabeth"},
+	"katalin":  {"catherine", "katherine"},
+	"margit":   {"margaret", "margarita"},
+	"ferenc":   {"francis", "francisco", "franz"},
+	"antal":    {"anthony", "antonio"},
+	"pal":      {"paul", "pablo"},
+	"peter":    {"peter", "pedro", "pierre"},
+	"andras":   {"andrew", "andres"},
+	"miklos":   {"nicholas", "nicolas"},
+	"gyorgy":   {"george", "jorge"},
+	"laszlo":   {"ladislaus"},
+	"imre":     {"emeric"},
+	"anna":     {"anna", "anne"},
+	"jozsef":   {"joseph", "jose"},
+	"lajos":    {"louis", "luis"},
+	"karoly":   {"charles", "carlos"},
+}
+
+// kellAliasTerms returns original-title search terms derived from the
+// Hungarian title: accentless form plus mapped given names (with year).
+func kellAliasTerms(title string, year int) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s != "" && !seen[strings.ToLower(s)] {
+			seen[strings.ToLower(s)] = true
+			out = append(out, s)
+		}
+	}
+	norm := normalizeKellTitle(title)
+	if norm != "" && norm != strings.ToLower(strings.TrimSpace(title)) {
+		add(norm)
+		if year > 0 {
+			add(fmt.Sprintf("%s %d", norm, year))
+		}
+	}
+	for _, tok := range strings.Fields(norm) {
+		for _, alias := range kellNameAliases[tok] {
+			add(alias)
+			if year > 0 {
+				add(fmt.Sprintf("%s %d", alias, year))
+			}
+		}
+	}
+	return out
+}
+
+// kellOverviewBonus scores semantic clues from the Hungarian title against
+// the candidate overview. It separates same-title/same-year films, e.g.
+// Teresa (2023, Carmelite nun/Inquisitor) from Teresa (2023, romance).
+func kellOverviewBonus(title, overview string) int {
+	if overview == "" {
+		return 0
+	}
+	ov := " " + normalizeKellTitle(overview) + " "
+	clues := map[string][]string{
+		"szent":        {"saint", "nun", "church", "catholic", "mystic", "inquisitor", "monastery", "convent"},
+		"avilai":       {"avila", "carmelite"},
+		"megkisertese": {"temptation", "inquisitor", "trial", "judged"},
+		"kiraly":       {"king"},
+		"kiralyno":     {"queen"},
+		"herceg":       {"prince"},
+		"hercegno":     {"princess"},
+		"haboru":       {"war", "battle"},
+		"szerelem":     {"love", "romance"},
+		"gyilkos":      {"killer", "murder"},
+		"pap":          {"priest", "pope"},
+		"apaca":        {"nun", "convent"},
+		"szerzetes":    {"monk", "monastery"},
+	}
+	hit := map[string]bool{}
+	for _, tok := range strings.Fields(normalizeKellTitle(title)) {
+		for _, word := range clues[tok] {
+			if strings.Contains(ov, " "+word+" ") || strings.Contains(ov, " "+word+"s ") {
+				hit[word] = true
+			}
+		}
+	}
+	bonus := len(hit) * 8
+	if bonus > 40 {
+		bonus = 40
+	}
+	return bonus
+}
+
+// scoreKellCandidateFull adds alias-name and overview clues to the base
+// title/year score. An exact alias name (Teréz -> Teresa) with the exact
+// year is strong evidence even when the full Hungarian title is unknown
+// to TMDB; the overview bonus then picks the right same-title film.
+func scoreKellCandidateFull(title string, year int, m radarrMovie) int {
+	want := normalizeKellTitle(title)
+	score := scoreKellCandidate(want, year, m.Year, m.HuTitle, m.Title, m.OriginalTitle)
+	candidateTokens := map[string]bool{}
+	for _, t := range []string{m.Title, m.OriginalTitle} {
+		for _, tok := range strings.Fields(normalizeKellTitle(t)) {
+			candidateTokens[tok] = true
+		}
+	}
+	for _, tok := range strings.Fields(want) {
+		for _, alias := range kellNameAliases[tok] {
+			if candidateTokens[alias] && score < 70 {
+				score = 70
+			}
+		}
+	}
+	if year > 0 && m.Year == year && score >= 70 && score < 100 {
+		score += 30
+	}
+	score += kellOverviewBonus(title, m.Overview)
+	return score
+}
+
 func (p *MoviePlugin) searchKellCandidates(title string, year int) []kellCandidate {
 	byID := map[int]*kellCandidate{}
 	get := func(id int) *kellCandidate {
@@ -219,10 +342,17 @@ func (p *MoviePlugin) searchKellCandidates(title string, year int) []kellCandida
 	var seerrResp struct {
 		Results []seerrResult `json:"results"`
 	}
-	path := "/api/v1/search?query=" + strings.ReplaceAll(url.QueryEscape(title), "+", "%20") + "&page=1&language=hu"
-	if _, err := p.arrReq("GET", p.arr.SeerrURL, path, p.arr.SeerrAPIKey, nil, &seerrResp); err != nil {
-		log.Printf("[kell-auto] Seerr search hiba: %v", err)
-	} else {
+	seerrQueries := []string{title}
+	for _, term := range kellAliasTerms(title, 0) {
+		seerrQueries = append(seerrQueries, term)
+	}
+	for _, query := range seerrQueries {
+		seerrResp.Results = nil
+		path := "/api/v1/search?query=" + strings.ReplaceAll(url.QueryEscape(query), "+", "%20") + "&page=1&language=hu"
+		if _, err := p.arrReq("GET", p.arr.SeerrURL, path, p.arr.SeerrAPIKey, nil, &seerrResp); err != nil {
+			log.Printf("[kell-auto] Seerr search hiba: %v", err)
+			continue
+		}
 		for _, r := range seerrResp.Results {
 			if r.MediaType != "movie" {
 				continue
@@ -245,6 +375,7 @@ func (p *MoviePlugin) searchKellCandidates(title string, year int) []kellCandida
 	if year > 0 {
 		terms = append(terms, fmt.Sprintf("%s %d", title, year))
 	}
+	terms = append(terms, kellAliasTerms(title, year)...)
 	for _, term := range terms {
 		var raw []map[string]interface{}
 		if _, err := p.arrReq("GET", p.arr.RadarrURL, "/api/v3/movie/lookup?term="+url.QueryEscape(term), p.arr.RadarrAPIKey, nil, &raw); err != nil {
@@ -280,7 +411,10 @@ func (p *MoviePlugin) searchKellCandidates(title string, year int) []kellCandida
 				c.movie.HuTitle = hu
 			}
 		}
-		c.score = scoreKellCandidate(normalizeKellTitle(title), year, c.movie.Year, c.movie.HuTitle, c.movie.Title, c.movie.OriginalTitle)
+		c.score = scoreKellCandidateFull(title, year, c.movie)
+		if c.score >= 90 && (c.movie.HuTitle == "" || normalizeKellTitle(c.movie.HuTitle) == normalizeKellTitle(c.movie.Title)) && normalizeKellTitle(title) != normalizeKellTitle(c.movie.Title) {
+			c.movie.HuTitle = title
+		}
 	}
 	var out []kellCandidate
 	for _, c := range byID {
@@ -391,6 +525,14 @@ func (p *MoviePlugin) tryAutoMovieRequest(channel, requester, title string, year
 		go p.reportReleaseCheck(channel, requester, m, movieID, root)
 	}
 	return true, fmt.Sprintf("🎬 @%s Találat: '%s' (%d) — Film hozzáadva letöltéshez, Radarr/Prowlarr keres magyar, max 1080p, max 3GB változatot. Kategória: %s, mappa: %s PIN: %s, Jellyfinben megjelenéskor jelzek.", requester, displayKellTitle(m), m.Year, label, root, pin)
+}
+
+func (p *MoviePlugin) radarrMovieExists(tmdbID int) bool {
+	var existing []radarrMovie
+	if _, err := p.arrReq("GET", p.arr.RadarrURL, fmt.Sprintf("/api/v3/movie?tmdbId=%d", tmdbID), p.arr.RadarrAPIKey, nil, &existing); err != nil {
+		return false
+	}
+	return len(existing) > 0
 }
 
 func (p *MoviePlugin) reportReleaseCheck(channel, requester string, m radarrMovie, movieID int, root string) {

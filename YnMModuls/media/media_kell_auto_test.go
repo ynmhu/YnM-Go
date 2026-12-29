@@ -29,3 +29,40 @@ func TestKellAmbiguous(t *testing.T) {
 		t.Fatal("tie must be ambiguous")
 	}
 }
+
+func TestKellTeresaHungarianAlias(t *testing.T) {
+	title := "Avilai Szent Teréz megkísértése"
+	terms := kellAliasTerms(title, 2023)
+	found := false
+	for _, term := range terms {
+		if term == "teresa 2023" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("alias terms=%v, want teresa 2023", terms)
+	}
+	saint := radarrMovie{Title: "Teresa", OriginalTitle: "Teresa", Year: 2023, TmdbID: 710157,
+		Overview: "Teresa, a Carmelite nun, reformer, and mystic of the Roman Catholic Church, has been ostracized for her beliefs. She will meet with the Inquisitor."}
+	romance := radarrMovie{Title: "Teresa", OriginalTitle: "Teresa", Year: 2023, TmdbID: 1444514,
+		Overview: "When Teresa starts seeing a guy she thinks is different from every other guy she has dated, she believes she can finally put a stop to cycle in her life in which she is dependent on male approval."}
+	candidates := []kellCandidate{
+		{movie: saint, score: scoreKellCandidateFull(title, 2023, saint)},
+		{movie: romance, score: scoreKellCandidateFull(title, 2023, romance)},
+	}
+	if candidates[0].score <= candidates[1].score {
+		t.Fatalf("saint score=%d romance=%d", candidates[0].score, candidates[1].score)
+	}
+	if !isUniqueKellCandidate(candidates) {
+		t.Fatalf("Teresa alias should be unique: %+v", candidates)
+	}
+}
+
+func TestKellRequesterNameWhatsApp(t *testing.T) {
+	if got := kellRequesterName("Markus", "Markus", "*!*@40000000000.whatsapp"); got != "Markus" {
+		t.Fatalf("requester=%q want Markus", got)
+	}
+	if got := kellRequesterName("", "Betti", "*!*@36000000000.whatsapp"); got != "Betti" {
+		t.Fatalf("requester=%q want Betti", got)
+	}
+}

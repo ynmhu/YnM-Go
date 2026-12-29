@@ -98,12 +98,13 @@ func (p *MoviePlugin) registerKellRequest(channel, requester, title string, year
 	rows.Close()
 	if matchID > 0 {
 		if _, err := p.db.Exec(`UPDATE movies SET
+			requested_by = CASE WHEN requested_by IN ('', '*') OR LOWER(requested_by) = LOWER(?) THEN ? ELSE requested_by END,
 			channel = CASE WHEN ? != '' THEN ? ELSE channel END,
 			tmdb_id = CASE WHEN ? > 0 THEN ? ELSE tmdb_id END,
 			original_title = CASE WHEN ? != '' THEN ? ELSE original_title END,
 			year = CASE WHEN ? > 0 THEN ? ELSE year END
 			WHERE id = ?`,
-			channel, channel, tmdbID, tmdbID, originalTitle, originalTitle, year, year, matchID); err != nil {
+			requester, requester, channel, channel, tmdbID, tmdbID, originalTitle, originalTitle, year, year, matchID); err != nil {
 			return "", err
 		}
 		return matchPIN, nil
@@ -172,12 +173,23 @@ func (p *MoviePlugin) checkPendingKellRequests() {
 	for _, r := range pending {
 		// Régi PIN-os kérés TMDB nélkül: azonosítás magyar cím alapján,
 		// legfeljebb 6 óránként, csak egyértelmű találatnál.
-		if r.tmdbID == 0 && p.arr.Enabled && time.Since(parseKellTime(r.identifyAt)) > 6*time.Hour {
+		if p.arr.Enabled && time.Since(parseKellTime(r.identifyAt)) > 6*time.Hour && (r.tmdbID == 0 || !p.radarrMovieExists(r.tmdbID)) {
 			now := time.Now().Format("2006-01-02 15:04:05")
 			_, _ = db.Exec(`UPDATE movies SET identify_attempt_at = ? WHERE id = ?`, now, r.id)
 			candidates := p.searchKellCandidates(r.title, r.year)
+			var selected *kellCandidate
 			if isUniqueKellCandidate(candidates) {
-				m := candidates[0].movie
+				selected = &candidates[0]
+			} else if r.tmdbID > 0 {
+				for i := range candidates {
+					if candidates[i].movie.TmdbID == r.tmdbID {
+						selected = &candidates[i]
+						break
+					}
+				}
+			}
+			if selected != nil {
+				m := selected.movie
 				r.tmdbID = m.TmdbID
 				r.originalTitle = m.Title
 				if m.Year > 0 {
@@ -186,6 +198,18 @@ func (p *MoviePlugin) checkPendingKellRequests() {
 				_, _ = db.Exec(`UPDATE movies SET tmdb_id = ?, original_title = ?, year = ? WHERE id = ?`,
 					r.tmdbID, r.originalTitle, r.year, r.id)
 				log.Printf("[kell-notify] PIN %s azonosítva: '%s' TMDB %d", r.pin, r.title, r.tmdbID)
+				// Automatikus jóváhagyás: Seerr/Radarr magyar profil,
+				// max 1080p, max 3GB; nem marad PIN-os függőben.
+				channel := r.channel
+				if !strings.HasPrefix(channel, "#") {
+					channel = p.requestsChannel
+				}
+				if !strings.HasPrefix(channel, "#") {
+					channel = "#Magyar"
+				}
+				if handled, message := p.tryAutoMovieRequest(channel, r.requestedBy, r.title, r.year); handled && message != "" && p.bot != nil {
+					p.bot.SendMessage(channel, message)
+				}
 			}
 		}
 

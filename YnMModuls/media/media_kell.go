@@ -108,6 +108,12 @@ func (p *MoviePlugin) HandleMessage(msg YnMIrC.Message) string {
 		effectiveUser, effectiveHost := p.adminPlugin.GetEffectiveUser(fullHostmask)
 		nick = effectiveUser
 		hostmask = effectiveHost
+		if msg.Account != "" {
+			// WhatsApp: telefonszám alapján azonosított YnM fiók.
+			nick = msg.Account
+		} else if (nick == "" || nick == "*") && msg.Nick != "" && msg.Nick != "*" {
+			nick = msg.Nick
+		}
 	} else if msg.Nick != "" {
 		userInfo, err := p.adminPlugin.Db.GetUserByDiscordID(msg.Nick)
 		if err != nil {
@@ -146,6 +152,35 @@ func (p *MoviePlugin) HandleMessage(msg YnMIrC.Message) string {
 	} else {
 		return p.handleMovieRequestForDiscord(msg)
 	}
+}
+
+// kellRequesterName picks the identified YnM account over transport
+// placeholders. WhatsApp senders arrive with a synthetic hostmask whose
+// nick part can be "*", while Account/Nick carry the phone-identified user.
+func kellRequesterName(account, nick, sender string) string {
+	for _, candidate := range []string{account, nick, strings.Split(sender, "!")[0]} {
+		candidate = strings.TrimSpace(candidate)
+		if candidate != "" && candidate != "*" && !strings.EqualFold(candidate, "WhatsApp") {
+			return candidate
+		}
+	}
+	return "WhatsApp"
+}
+
+func (p *MoviePlugin) kellRequester(msg YnMIrC.Message) string {
+	if name := kellRequesterName(msg.Account, msg.Nick, msg.Sender); name != "WhatsApp" {
+		return name
+	}
+	// Fall back to the bot user DB by WhatsApp/IRC hostmask.
+	for _, host := range []string{msg.Hostmask, msg.Sender} {
+		if host == "" || p.adminPlugin == nil || p.adminPlugin.Db == nil {
+			continue
+		}
+		if info, err := p.adminPlugin.Db.GetUserInfoByHost(host); err == nil && info != nil && info.Nick != "" && info.Nick != "*" {
+			return info.Nick
+		}
+	}
+	return kellRequesterName(msg.Account, msg.Nick, msg.Sender)
 }
 
 func (p *MoviePlugin) handleMovieRequestForDiscord(msg YnMIrC.Message) string {
@@ -257,7 +292,7 @@ func (p *MoviePlugin) handleMovieRequest(msg YnMIrC.Message) string {
 		return ""
 	}
 
-	requester := strings.Split(msg.Sender, "!")[0]
+	requester := p.kellRequester(msg)
 	details := strings.TrimSpace(matches[1])
 	parts := strings.Fields(details)
 
