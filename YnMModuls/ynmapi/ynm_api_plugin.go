@@ -366,6 +366,7 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	// ===== DATABASE ENDPOINTS =====
 	mux.HandleFunc(botPrefix+"/database/passwords", corsHandler(p.requireRoleOrLocalhost(p.handleDatabasePasswords, "vip", "mod", "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/database/stats", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseStats, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/database/delete-old-expired", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseDeleteOldExpired, "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/database/generate", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseGenerate, "vip", "mod", "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/user/password/change", corsHandler(p.requireRoleOrLocalhost(p.handleUserPasswordChange, "vip", "mod", "admin", "owner")))
 	// ===== JELSZÓ KEZELÉS ENDPOINTS (MOD+) =====

@@ -153,6 +153,7 @@ func (p *YnMApiPlugin) handleDatabasePasswords(w http.ResponseWriter, r *http.Re
             "total":      len(passwords),
             "active":     0,
             "expired":    0,
+            "expired_old": 0,
             "no_expiry":  0,
         }
         
@@ -161,6 +162,9 @@ func (p *YnMApiPlugin) handleDatabasePasswords(w http.ResponseWriter, r *http.Re
                 stats["no_expiry"] = stats["no_expiry"].(int) + 1
             } else if pwd["expired"].(bool) {
                 stats["expired"] = stats["expired"].(int) + 1
+                if hours, ok := pwd["hours_since_expiry"].(int); ok && hours > 24 {
+                    stats["expired_old"] = stats["expired_old"].(int) + 1
+                }
             } else {
                 stats["active"] = stats["active"].(int) + 1
             }
@@ -210,6 +214,7 @@ func (p *YnMApiPlugin) handleDatabaseStats(w http.ResponseWriter, r *http.Reques
     var stats struct {
         Active    int `json:"active"`
         Expired   int `json:"expired"`
+        ExpiredOld int `json:"expired_old"`
         TotalUses int `json:"total_uses"`
         AvgUses   float64 `json:"avg_uses"`
     }
@@ -218,13 +223,14 @@ func (p *YnMApiPlugin) handleDatabaseStats(w http.ResponseWriter, r *http.Reques
         SELECT 
             COUNT(CASE WHEN strftime('%s', u.password_expires) >= strftime('%s', 'now') THEN 1 END) as active,
             COUNT(CASE WHEN strftime('%s', u.password_expires) < strftime('%s', 'now') THEN 1 END) as expired,
+            COUNT(CASE WHEN strftime('%s', u.password_expires) < strftime('%s', 'now', '-24 hours') THEN 1 END) as expired_old,
             COALESCE(SUM(u.password_uses), 0) as total_uses,
             COALESCE(ROUND(AVG(u.password_uses), 1), 0) as avg_uses
         FROM users u
         WHERE u.pass IS NOT NULL
     `)
     
-    if err := row.Scan(&stats.Active, &stats.Expired, &stats.TotalUses, &stats.AvgUses); err != nil {
+    if err := row.Scan(&stats.Active, &stats.Expired, &stats.ExpiredOld, &stats.TotalUses, &stats.AvgUses); err != nil {
         http.Error(w, "Database error: " + err.Error(), http.StatusInternalServerError)
         return
     }
@@ -335,4 +341,118 @@ func (p *YnMApiPlugin) handleDatabaseGenerate(w http.ResponseWriter, r *http.Req
     
     w.Header().Set("Content-Type", "application/json")
     json.NewEncoder(w).Encode(response)
+}
+
+// handleDatabaseDeleteOldExpired torli (nullazza) azokat a jelszavakat,
+// amelyek a megadott oraszamnal regebben jartak le. A panel "Delete Now"
+// gombja (database_delete_old_expired), az automatikus takaritas
+// (database_auto_cleanup, 24 ora) es a "cleanup expired"
+// (database_cleanup, 0 ora = minden lejart) ezt hivja; korabban ezekhez
+// az actionokhoz nem volt kezelo a PHP-ban, ezert a panel
+// "Failed to delete old passwords" hibat adott.
+// Csak admin/owner hivhatja (a localhost bypass miatt itt is ellenorizzuk,
+// nem csak a route-ban). A literal "owner" fiok es a hivo sajat jelszava
+// vedett, ahogy az egyes torlesnel is.
+func (p *YnMApiPlugin) handleDatabaseDeleteOldExpired(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Method not allowed"})
+		return
+	}
+
+	currentUser := strings.TrimSpace(r.Header.Get("X-Username"))
+	if currentUser == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "User not identified"})
+		return
+	}
+	role := strings.ToLower(p.GetUserEffectiveRole(currentUser))
+	if role != "admin" && role != "owner" {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Only admin/owner can delete old expired passwords"})
+		return
+	}
+
+	var req struct {
+		HoursThreshold *int `json:"hours_threshold"`
+		MaxAgeHours    *int `json:"max_age_hours"`
+	}
+	if r.Body != nil {
+		// Ures body eseten marad az alapertelmezett 24 oras kuszob.
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	threshold := 24
+	if req.HoursThreshold != nil {
+		threshold = *req.HoursThreshold
+	} else if req.MaxAgeHours != nil {
+		threshold = *req.MaxAgeHours
+	}
+	if threshold < 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "hours_threshold cannot be negative"})
+		return
+	}
+
+	db, err := p.getDB()
+	if err != nil || db == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Database not available"})
+		return
+	}
+
+	modifier := fmt.Sprintf("-%d hours", threshold)
+	predicate := `pass IS NOT NULL
+		AND password_expires IS NOT NULL
+		AND strftime('%s', password_expires) < strftime('%s', 'now', ?)
+		AND lower(nick) <> 'owner'
+		AND lower(nick) <> lower(?)`
+
+	rows, err := db.Query(`SELECT nick FROM users WHERE `+predicate, modifier, currentUser)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Database error"})
+		return
+	}
+	var nicks []string
+	for rows.Next() {
+		var nick string
+		if err := rows.Scan(&nick); err == nil {
+			nicks = append(nicks, nick)
+		}
+	}
+	rows.Close()
+
+	result, err := db.Exec(`UPDATE users
+		SET pass = NULL,
+			password_expires = NULL,
+			password_uses = 0
+		WHERE `+predicate, modifier, currentUser)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Failed to delete old passwords"})
+		return
+	}
+	deleted, _ := result.RowsAffected()
+
+	// A memoriaban tartott peldanyokat is eldobjuk.
+	p.mutex.Lock()
+	for key := range p.passwords {
+		for _, nick := range nicks {
+			if strings.EqualFold(key, nick) {
+				delete(p.passwords, key)
+			}
+		}
+	}
+	p.mutex.Unlock()
+
+	p.logAudit(currentUser, "🗑️", "web",
+		fmt.Sprintf("Deleted %d password(s) expired more than %d hour(s) ago", deleted, threshold))
+
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":         true,
+		"deleted_count":   deleted,
+		"hours_threshold": threshold,
+		"message":         fmt.Sprintf("Deleted %d old expired password(s)", deleted),
+	})
 }
