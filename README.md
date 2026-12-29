@@ -376,8 +376,7 @@ layer (`YnMDb/`), its own IRC client (`YnMIrC/`) and HU/EN/RO language files
   (`enable_bruteforce`)
 - **Mailwatch** — IMAP mailbox polling with regex rules; matching mail is
   announced to configured channels (`enable_mailwatch`, `mailwatch.yaml`)
-- **Nextcloud Tasks watcher** — CalDAV VTODO changes (new/completed/
-  modified/reopened/deleted) announced (`enable_nctasks`, `nctasks.yaml`)
+- **Bill tracker** — private admin commands `!viz 500`, `!villany`, `!gaz`, `!szamla lista`, `!szamla havi`; e-mail proposals via admin API (`enable_szamla`)
 - **E-mail sending** — SMTP for password resets and notifications
   (`enable_mail`)
 
@@ -622,7 +621,6 @@ the corresponding optional feature.
 | `disks.yaml` | Disk SMART monitoring |
 | `kapu.yaml` | Home Assistant gate control |
 | `mailwatch.yaml` | IMAP mail watching rules |
-| `nctasks.yaml` | Nextcloud Tasks (CalDAV) watching |
 | `slaves.yaml` | Master/slave bot definitions |
 
 > 🔒 Keep your real `*.yaml` files private — they contain passwords and API

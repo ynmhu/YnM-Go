@@ -24,17 +24,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-//	"reflect"
+	//	"reflect"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
+	_ "git.ynm.hu/markus/YnM-Go/YnMLang"
 	"strings"
 	"sync"
 	"time"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
-	_ "git.ynm.hu/markus/YnM-Go/YnMLang"
-	"git.ynm.hu/markus/YnM-Go/YnMDb"
 )
 
 const (
-	API_BASE_URL       = "https://ynm-go.ynm.hu/ynm/api"
+	API_BASE_URL = "https://ynm-go.ynm.hu/ynm/api"
 	// Ha a bot ugyanazon a gépen fut, mint a weboldal, a publikus cím
 	// belülről nem érhető el (nincs 443-as listener) — ilyenkor helyi cím.
 	API_LOCAL_URL      = "http://127.0.0.1/ynm/api"
@@ -43,6 +43,7 @@ const (
 	MAX_RETRIES        = 3
 	RETRY_DELAY        = 15 * time.Second
 )
+
 var YnMVersion string = "YnM-v1.0.40.98"
 
 type BotData struct {
@@ -75,25 +76,34 @@ type BotMonitor struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	logger     *log.Logger
+	// nickProvider a valódi IRC nick pontos írásmódját adja (001 alapján).
+	nickProvider func() string
+}
+
+// SetNickProvider beállítja a valódi IRC nick forrását a heartbeathez.
+func (bm *BotMonitor) SetNickProvider(fn func() string) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	bm.nickProvider = fn
 }
 func (bm *BotMonitor) generateBotIdentifier() string {
 	nick, ircServer, runner, _ := bm.getCurrentConfigData()
 	absConfigPath, _ := filepath.Abs(bm.configPath)
-	identifier := fmt.Sprintf("%s_%s_%s_%s", 
-		nick, 
-		strings.ReplaceAll(ircServer, ":", "_"), 
+	identifier := fmt.Sprintf("%s_%s_%s_%s",
+		nick,
+		strings.ReplaceAll(ircServer, ":", "_"),
 		runner,
 		strings.ReplaceAll(absConfigPath, string(filepath.Separator), "_"))
 	identifier = strings.ReplaceAll(identifier, ".", "_")
 	identifier = strings.ReplaceAll(identifier, "/", "_")
 	identifier = strings.ReplaceAll(identifier, "\\", "_")
 	identifier = strings.ReplaceAll(identifier, " ", "_")
-	
+
 	// Hossz korlátozása
 	if len(identifier) > 50 {
 		identifier = identifier[:50]
 	}
-	
+
 	return identifier
 }
 
@@ -103,7 +113,7 @@ func (bm *BotMonitor) loadAPISecret() string {
 		bm.logger.Println("API secret betöltve környezeti változóból")
 		return secret
 	}
-	
+
 	// 2. Bot-specifikus környezeti változó (UUID alapján, ha már van)
 	if bm.uuid != "" {
 		envVar := fmt.Sprintf("YNM_API_SECRET_%s", strings.ReplaceAll(bm.uuid, "-", "_"))
@@ -112,7 +122,7 @@ func (bm *BotMonitor) loadAPISecret() string {
 			return secret
 		}
 	}
-	
+
 	// 3. Config fájlból (.ynm_bot/api_secret.txt)
 	homeDir, _ := os.UserHomeDir()
 	if homeDir == "" {
@@ -126,7 +136,7 @@ func (bm *BotMonitor) loadAPISecret() string {
 			return secret
 		}
 	}
-	
+
 	// 4. Bot-specifikus config fájl
 	if bm.uuid != "" {
 		botSecretFile := filepath.Join("data", ".ynm_bot", fmt.Sprintf("api_secret_%s.txt", bm.uuid))
@@ -138,14 +148,14 @@ func (bm *BotMonitor) loadAPISecret() string {
 			}
 		}
 	}
-	
+
 	return ""
 }
 
 // Új monitor létrehozása
 func NewBotMonitor(configPath string) *BotMonitor {
 	ctx, cancel := context.WithCancel(context.Background())
-	
+
 	// Biztonságos HTTP kliens TLS konfigurációval
 	client := &http.Client{
 		Timeout: REQUEST_TIMEOUT,
@@ -165,7 +175,7 @@ func NewBotMonitor(configPath string) *BotMonitor {
 		apiBaseURL: strings.TrimSuffix(apiBase, "/"),
 		configPath: configPath,
 		startTime:  time.Now(),
-		version: YnMVersion, 
+		version:    YnMVersion,
 		client:     client,
 		ctx:        ctx,
 		cancel:     cancel,
@@ -182,7 +192,7 @@ func NewBotMonitor(configPath string) *BotMonitor {
 	if monitor.apiSecret == "" {
 		monitor.logger.Println("⚠️ API secret nincs beállítva (env: YNM_API_SECRET vagy data/.ynm_bot/api_secret.txt) – monitor heartbeat auth nélkül megy")
 	}
-	
+
 	return monitor
 }
 
@@ -192,74 +202,72 @@ func (bm *BotMonitor) Shutdown() {
 	bm.logger.Println("Monitoring leállítva")
 }
 
-
 func (bm *BotMonitor) getCurrentConfigData() (nick, ircServer, runner, country string) {
-    // Alapértelmezett értékek
-    nick = "YnM-Go"
-    ircServer = "ynm.hu:6667"
-    runner = "YnM"
-    country = "HU"
+	// Alapértelmezett értékek
+	nick = "YnM-Go"
+	ircServer = "ynm.hu:6667"
+	runner = "YnM"
+	country = "HU"
 
-    // Config újratöltése
-    cfg, err := YnMConfig.Load(bm.configPath)
-    if err != nil {
-        bm.logger.Printf("Config betöltési hiba: %v", err)
-        return
-    }
+	// Config újratöltése
+	cfg, err := YnMConfig.Load(bm.configPath)
+	if err != nil {
+		bm.logger.Printf("Config betöltési hiba: %v", err)
+		return
+	}
 
-    if cfg != nil {
-        if cfg.NickName != "" {
-            nick = cfg.NickName
-        }
+	if cfg != nil {
+		if cfg.NickName != "" {
+			nick = cfg.NickName
+		}
 
-        if cfg.Server != "" {
-            server := cfg.Server
-            var port string
-            if cfg.UseTLS {
-                port = cfg.TLSPort
-                if port == "" {
-                    port = "6697"
-                }
-            } else {
-                port = cfg.Port
-                if port == "" {
-                    port = "6667"
-                }
-            }
-            ircServer = server + ":" + port
-        }
+		if cfg.Server != "" {
+			server := cfg.Server
+			var port string
+			if cfg.UseTLS {
+				port = cfg.TLSPort
+				if port == "" {
+					port = "6697"
+				}
+			} else {
+				port = cfg.Port
+				if port == "" {
+					port = "6667"
+				}
+			}
+			ircServer = server + ":" + port
+		}
 
-        // 🔹 Runner felülírás az adatbázisból
-if dbConn, err := YnMDb.NewAdminDB(); err == nil {
-    defer dbConn.Close()
+		// 🔹 Runner felülírás az adatbázisból
+		if dbConn, err := YnMDb.NewAdminDB(); err == nil {
+			defer dbConn.Close()
 
-    if ownerNick, err := dbConn.GetAnyownerNick(); err == nil && ownerNick != "" {
-        runner = ownerNick
-    } else if cfg.UserName != "" {
-        runner = cfg.UserName
-    }
-} else {
-    bm.logger.Printf("DB kapcsolat hiba Runner lekéréshez: %v", err)
-    if cfg.UserName != "" {
-        runner = cfg.UserName
-    }
-}
+			if ownerNick, err := dbConn.GetAnyownerNick(); err == nil && ownerNick != "" {
+				runner = ownerNick
+			} else if cfg.UserName != "" {
+				runner = cfg.UserName
+			}
+		} else {
+			bm.logger.Printf("DB kapcsolat hiba Runner lekéréshez: %v", err)
+			if cfg.UserName != "" {
+				runner = cfg.UserName
+			}
+		}
 
+		if envCountry := os.Getenv("YNM_COUNTRY"); envCountry != "" {
+			country = envCountry
+		}
+	}
 
-        if envCountry := os.Getenv("YNM_COUNTRY"); envCountry != "" {
-            country = envCountry
-        }
-    }
+	//bm.logger.Printf("Friss config adatok: nick=%s, server=%s, runner=%s, country=%s",
+	//    nick, ircServer, runner, country)
 
-    //bm.logger.Printf("Friss config adatok: nick=%s, server=%s, runner=%s, country=%s",
-    //    nick, ircServer, runner, country)
-
-    return
+	return
 }
 
 func (bm *BotMonitor) loadOrGenerateUUID() error {
-	configDir := filepath.Join("data", ".ynm_bot") 
-	
+	configDir := filepath.Join("data", ".ynm_bot")
+
 	// Bot-specifikus UUID fájl név generálása a config alapján
 	botIdentifier := bm.generateBotIdentifier()
 	uuidFile := filepath.Join(configDir, fmt.Sprintf("bot_uuid_%s.txt", botIdentifier))
@@ -286,15 +294,15 @@ func (bm *BotMonitor) loadOrGenerateUUID() error {
 
 	// Új UUID generálása
 	newUUID := generateUUID()
-	
+
 	if err := os.WriteFile(uuidFile, []byte(newUUID), 0644); err != nil {
 		return fmt.Errorf("UUID mentési hiba: %v", err)
 	}
-	
+
 	bm.mu.Lock()
 	bm.uuid = newUUID
 	bm.mu.Unlock()
-	
+
 	bm.logger.Printf("Új UUID generálva és mentve: %s", newUUID)
 	return nil
 }
@@ -321,7 +329,7 @@ func (bm *BotMonitor) sendRequest(endpoint string, data BotData) error {
 	baseURL := bm.apiBaseURL
 	bm.mu.RUnlock()
 	url := baseURL + endpoint
-	
+
 	// Retry mechanizmus
 	for attempt := 1; attempt <= MAX_RETRIES; attempt++ {
 		select {
@@ -359,7 +367,7 @@ func (bm *BotMonitor) sendRequest(endpoint string, data BotData) error {
 
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		
+
 		if err != nil {
 			bm.logger.Printf("Válasz olvasási hiba (kísérlet %d/%d): %v", attempt, MAX_RETRIES, err)
 			if attempt < MAX_RETRIES {
@@ -376,12 +384,12 @@ func (bm *BotMonitor) sendRequest(endpoint string, data BotData) error {
 			} else {
 				bm.logger.Printf("API hiba (%d) - kísérlet %d/%d: %s", resp.StatusCode, attempt, MAX_RETRIES, string(body))
 			}
-			
+
 			// 4xx hibáknál ne próbáljuk újra (kliens hiba)
 			if resp.StatusCode >= 400 && resp.StatusCode < 500 {
 				return fmt.Errorf("API kliens hiba (%d): %s", resp.StatusCode, string(body))
 			}
-			
+
 			// 5xx hibáknál próbáljuk újra
 			if attempt < MAX_RETRIES {
 				time.Sleep(RETRY_DELAY * time.Duration(attempt))
@@ -399,23 +407,33 @@ func (bm *BotMonitor) sendRequest(endpoint string, data BotData) error {
 		}
 		return nil
 	}
-	
+
 	return fmt.Errorf("minden kísérlet sikertelen volt")
 }
 
 // Bot regisztrációja (friss config adatokkal)
+// legacyDisabled: YNM_MONITOR_API_URL=/disabled jellegű érték esetén a
+// régi monitor regisztráció/heartbeat kimarad (nincs percenkénti hiba
+// a logban), az uptime.ynm.hu heartbeat viszont tovább megy.
+func (bm *BotMonitor) legacyDisabled() bool {
+	return strings.Contains(bm.apiBaseURL, "/disabled")
+}
+
 func (bm *BotMonitor) Register() error {
+	if bm.legacyDisabled() {
+		return nil
+	}
 	bm.mu.RLock()
 	uuid := bm.uuid
 	bm.mu.RUnlock()
-	
+
 	if uuid == "" {
 		return fmt.Errorf("UUID nem található")
 	}
-	
+
 	// Friss config adatok lekérése
 	nick, ircServer, runner, country := bm.getCurrentConfigData()
-	
+
 	data := BotData{
 		BotUUID:   uuid,
 		Nick:      nick,
@@ -436,16 +454,16 @@ func (bm *BotMonitor) SendHeartbeat() error {
 	uuid := bm.uuid
 	startTime := bm.startTime
 	bm.mu.RUnlock()
-	
+
 	if uuid == "" {
 		return fmt.Errorf("UUID nem található")
 	}
-	
+
 	uptime := int64(time.Since(startTime).Seconds())
-	
+
 	// Friss config adatok lekérése minden heartbeat-nél
 	nick, ircServer, runner, country := bm.getCurrentConfigData()
-	
+
 	data := BotData{
 		BotUUID:   uuid,
 		Nick:      nick,
@@ -458,6 +476,9 @@ func (bm *BotMonitor) SendHeartbeat() error {
 
 	// Uptime oldal (uptime.ynm.hu) heartbeat ugyanazzal a nyilvános API-val
 	bm.sendUptimePageHeartbeat(nick, ircServer, runner, uptime)
+	if bm.legacyDisabled() {
+		return nil
+	}
 	return bm.sendRequest("/heartbeat.php", data)
 }
 
@@ -469,7 +490,7 @@ func (bm *BotMonitor) StartBackground() {
 				bm.logger.Printf("PÁNIK a monitoring goroutine-ban: %v", r)
 			}
 		}()
-		
+
 		// Kezdeti delay a bot inicializációja miatt
 		select {
 		case <-bm.ctx.Done():
@@ -484,7 +505,7 @@ func (bm *BotMonitor) StartBackground() {
 				return
 			default:
 			}
-			
+
 			if err := bm.Register(); err != nil {
 				bm.logger.Printf("Regisztráció hiba (kísérlet %d/%d): %v", attempt, MAX_RETRIES, err)
 				if attempt < MAX_RETRIES {
@@ -596,7 +617,17 @@ func (bm *BotMonitor) sendUptimePageHeartbeat(nick, ircServer, runner string, up
 	if key == "" {
 		return
 	}
+	// Valódi IRC nick pontos írásmóddal; config nick csak tartalék.
+	bm.mu.RLock()
+	provider := bm.nickProvider
+	bm.mu.RUnlock()
+	if provider != nil {
+		if actual := strings.TrimSpace(provider()); actual != "" {
+			nick = actual
+		}
+	}
 	_, code, err := bm.uptimePageRequest("/heartbeat", key, map[string]interface{}{
+		"nick":           nick,
 		"uptime_seconds": uptime, "version": bm.version,
 		"irc_server": ircServer, "owner": runner, "connected": true, "bot_type": "YnM-Go",
 	})

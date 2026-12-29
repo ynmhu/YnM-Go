@@ -170,8 +170,19 @@ func (p *TopicUpdaterPlugin) updateChannelTopic(channel string) {
         p.mutex.Unlock()
     }()
     
+    // Csak op joggal állítunk topicot; op nélkül log, nem próbálkozunk vakon.
+    if p.bot != nil && !p.bot.InChannel(channel) {
+        fmt.Printf("[TopicUpdater] Nem vagyunk bent a(z) %s csatornában, topic kihagyva\n", channel)
+        return
+    }
+    if p.bot != nil && !p.bot.IsOpInChannel(channel) {
+        fmt.Printf("[TopicUpdater] Nincs op jog a(z) %s csatornában, topic nem állítható\n", channel)
+        p.mutex.Lock(); p.isOp[channel] = false; p.mutex.Unlock()
+        return
+    }
     topic := p.generateTopic()
-    
+    fmt.Printf("[TopicUpdater] Topic állítás: %s (bent=%v op=%v) %s\n", channel, p.bot != nil && p.bot.InChannel(channel), p.bot != nil && p.bot.IsOpInChannel(channel), topic)
+
     // 1. Topic küldése az IRC-be
     p.bot.SendRaw(fmt.Sprintf("TOPIC %s :%s", channel, topic))
     
@@ -190,7 +201,9 @@ func (p *TopicUpdaterPlugin) updateChannelTopic(channel string) {
     }
     
     p.mutex.Lock()
-    p.isOp[channel] = true
+    if p.bot != nil {
+        p.isOp[channel] = p.bot.IsOpInChannel(channel)
+    }
     if channel == p.cfg.ConsoleChannel {
         p.lastUpdate = time.Now()
     }
@@ -200,7 +213,7 @@ func (p *TopicUpdaterPlugin) updateChannelTopic(channel string) {
 func (p *TopicUpdaterPlugin) generateTopic() string {
     uptime := p.formatUptime()
     version := owner.YnMVersion
-    website := "https://uptime.ynm.hu"
+    website := p.cfg.EffectiveWebURL()
     updateEvery := formatDuration(p.updateInterval)
 
     return fmt.Sprintf(
@@ -212,8 +225,21 @@ func (p *TopicUpdaterPlugin) generateTopic() string {
     )
 }
 
+// botStart: a bot valódi indulása (IRC kliens 001 ideje), fallback a plugin indulása.
+func (p *TopicUpdaterPlugin) botStart() time.Time {
+    if p.bot != nil {
+        if t := p.bot.GetStartedAt(); !t.IsZero() {
+            return t
+        }
+    }
+    return p.startTime
+}
+
 func (p *TopicUpdaterPlugin) formatUptime() string {
-    duration := time.Since(p.startTime)
+    duration := time.Since(p.botStart())
+    if duration < time.Minute {
+        return fmt.Sprintf("%ds", int(duration.Seconds()))
+    }
     
     days := int(duration.Hours()) / 24
     hours := int(duration.Hours()) % 24
@@ -297,6 +323,7 @@ func (p *TopicUpdaterPlugin) HandleMessage(msg YnMIrC.Message) string {
     if msg.Command == "482" && len(msg.Params) >= 2 {
         channel := msg.Params[1]
         if p.isTargetChannel(channel) {
+            fmt.Printf("[TopicUpdater] 482: nincs op jog a(z) %s csatornában, topic nem állítható\n", channel)
             p.mutex.Lock()
             p.isOp[channel] = false
             p.updateInProgress[channel] = false
@@ -466,6 +493,25 @@ func (p *TopicUpdaterPlugin) SyncAllTopicsToDatabase() (int, error) {
     return count, nil
 }
 
+// SetConsoleChannel: slave console online cseréje panelről — új célcsatorna,
+// azonnali topicfrissítés (op esetén), újraindítás nélkül.
+func (p *TopicUpdaterPlugin) SetConsoleChannel(channel string) {
+    if channel == "" {
+        return
+    }
+    p.mutex.Lock()
+    p.targetChannels = []string{channel}
+    p.lastUpdate = time.Time{}
+    p.mutex.Unlock()
+    if p.cfg != nil {
+        p.cfg.ConsoleChannel = channel
+    }
+    go func() {
+        time.Sleep(3 * time.Second)
+        p.checkAndUpdateTopic()
+    }()
+}
+
 // Public methods
 func (p *TopicUpdaterPlugin) ForceUpdate() {
     go p.checkAndUpdateTopic()
@@ -505,8 +551,8 @@ func (p *TopicUpdaterPlugin) OnTick() []YnMIrC.Message {
     }
     p.mutex.RUnlock()
     
-    // Óránként ellenőrizzük, ha nem OP vagyunk a console channel-ben
-    if !consoleOp && now.Minute() == 0 && now.Second() < 10 {
+    // Ha még nem sikerült topicot állítani (pl. op később jött), 5 percenként újra.
+    if lastUpdate.IsZero() && now.Minute()%5 == 0 && now.Second() < 10 {
         go p.checkAndUpdateTopic()
     }
     

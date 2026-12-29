@@ -88,6 +88,9 @@ func (bm *BotManagerPlugin) sendUserReply(botName, channel, user, hostmask, repl
 // route back to this slave.
 func (bm *BotManagerPlugin) prepareSlaveMessage(botName, channel, user, hostmask, text string, isCommand bool) YnMIrC.Message {
 	account, mode := bm.resolveReplyContext(botName, user, hostmask)
+	if isBillCommand(text) {
+		mode = YnMIrC.ReplyModePrivate
+	}
 	msg := YnMIrC.Message{
 		Nick:      user,
 		Channel:   channel,
@@ -117,6 +120,9 @@ func (bm *BotManagerPlugin) sendSlaveCommandResponse(botName, channel, user, hos
 		return
 	}
 	account, mode := bm.resolveReplyContext(botName, user, hostmask)
+	if isBillCommand(text) {
+		mode = YnMIrC.ReplyModePrivate
+	}
 	isChannel := strings.HasPrefix(channel, "#") || strings.HasPrefix(channel, "&")
 	if isChannel && parseCommand(text) == "help" && mode != YnMIrC.ReplyModeChannel &&
 		strings.Contains(response, "\n") {
@@ -134,4 +140,19 @@ func (bm *BotManagerPlugin) sendSlaveCommandResponse(botName, channel, user, hos
 			YnMLang.T(lang, key, user, "!"))
 	}
 	bm.sendMultiLineResponseMode(botName, channel, user, mode, response)
+}
+
+// isBillCommand: számla parancsok slave hálózaton is mindig privátban
+// válaszolnak, a felhasználó reply mode beállításától függetlenül.
+func isBillCommand(text string) bool {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) == 0 {
+		return false
+	}
+	cmd := strings.ToLower(strings.TrimPrefix(fields[0], "!"))
+	switch cmd {
+	case "szamla", "számla", "szamlak", "viz", "víz", "villany", "aram", "áram", "gaz", "gáz", "kesz", "kész":
+		return true
+	}
+	return false
 }

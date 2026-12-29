@@ -63,6 +63,9 @@ const XPStatsURL = "https://ynm-go.ynm.hu/stats"
 
 // XPData tárolja egy user XP adatait egy csatornán
 type XPData struct {
+	// DisplayNick a nick utoljára látott pontos írásmódja (kis-/nagybetű).
+	// A map kulcs továbbra is kisbetűs az összehasonlításhoz.
+	DisplayNick string
 	XP          int
 	LastXPGain  int64 // Unix timestamp másodpercben
 	MsgCount    int
@@ -325,6 +328,7 @@ func (xm *XPManager) load() error {
         // KRITIKUS JAVÍTÁS: Normalizáljuk a csatorna nevet betöltéskor
         chanName := strings.ToLower(parts[0])
         nick := strings.ToLower(parts[1])
+        displayNick := parts[1] // tárolt pontos írásmód, régi soroknál kisbetűs marad
         
         xp, err1 := strconv.Atoi(parts[2])
         lastXpGain, err2 := strconv.ParseInt(parts[3], 10, 64)
@@ -368,6 +372,7 @@ func (xm *XPManager) load() error {
         }
         
         xm.db[chanName][nick] = &XPData{
+            DisplayNick: displayNick,
             XP:         xp,
             LastXPGain: lastXpGain,
             MsgCount:   msgCount,
@@ -593,7 +598,10 @@ func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelU
 		}
 		xm.db[chanLower][nickLower] = userData
 	}
-	
+	if strings.TrimSpace(nick) != "" {
+		userData.DisplayNick = strings.TrimSpace(nick)
+	}
+
 	// Óránkénti aktivitás: minden jogosult üzenet számít, cooldown alatt is.
 	userData.Hours[time.Now().Hour()]++
 	userData.LastSeen = now
@@ -653,8 +661,12 @@ func (xm *XPManager) saveUnsafe() error {
             for i, h := range data.Hours {
                 hourParts[i] = strconv.Itoa(h)
             }
+            displayNick := data.DisplayNick
+            if displayNick == "" {
+                displayNick = nick
+            }
             line := fmt.Sprintf("%s %s %d %d %d %d %d %s\n",
-                chanName, nick, data.XP, data.LastXPGain, data.MsgCount, data.Level, data.LastSeen, strings.Join(hourParts, ","))
+                chanName, displayNick, data.XP, data.LastXPGain, data.MsgCount, data.Level, data.LastSeen, strings.Join(hourParts, ","))
             if _, err := f.WriteString(line); err != nil {
                 f.Close()
                 os.Remove(tempFile)
@@ -702,6 +714,9 @@ func (xm *XPManager) SetXP(chanName, nick string, amount int) error {
 		xm.db[chanLower][nickLower] = userData
 	}
 	
+	if strings.TrimSpace(nick) != "" {
+		userData.DisplayNick = strings.TrimSpace(nick)
+	}
 	userData.XP = amount
 	userData.Level = xm.calculateLevel(chanName, amount)
 
@@ -765,12 +780,16 @@ func (xm *XPManager) TopXP(chanName string, limit int) []struct {
 	}
 	
 	for nick, data := range users {
+		displayNick := data.DisplayNick
+		if displayNick == "" {
+			displayNick = nick
+		}
 		list = append(list, struct {
 			Nick    string
 			XP      int
 			Level   int
 			MsgCount int
-		}{nick, data.XP, data.Level, data.MsgCount})
+		}{displayNick, data.XP, data.Level, data.MsgCount})
 	}
 
 	// Rendezés XP szerint csökkenő sorrendben
@@ -1089,8 +1108,12 @@ func (xm *XPManager) exportStatsUnsafe() error {
 				chanStats.HourlyActivity[h] += data.Hours[h]
 				export.HourlyTotals[h] += data.Hours[h]
 			}
+			displayNick := data.DisplayNick
+			if displayNick == "" {
+				displayNick = nick
+			}
 			export.Users = append(export.Users, xpStatsUser{
-				Nick:           nick,
+				Nick:           displayNick,
 				Channel:        chanName,
 				XP:             data.XP,
 				Level:          data.Level,

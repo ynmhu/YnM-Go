@@ -45,6 +45,7 @@ func main() {
 	
 	// Alkalmazás létrehozása
 	application := YnM.New(cfg)
+	monitor.SetNickProvider(application.CurrentNick)
 	
 	// Graceful shutdown a monitor számára
 	defer monitor.Shutdown()

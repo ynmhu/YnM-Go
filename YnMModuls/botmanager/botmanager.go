@@ -72,32 +72,37 @@ type MultiBotAPIConfig struct {
 }
 
 type SlaveConfig struct {
-	Enabled             *bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	AutoStart           bool            `yaml:"auto_start" json:"auto_start"`
-	Network             string          `yaml:"network,omitempty" json:"network,omitempty"`
-	Server              string          `yaml:"server" json:"server"`
-	Port                int             `yaml:"port" json:"port"`
-	SSL                 bool            `yaml:"ssl" json:"ssl"`
-	TLS                 *bool           `yaml:"tls,omitempty" json:"tls,omitempty"`
-	Nickname            string          `yaml:"nickname" json:"nickname"`
-	Username            string          `yaml:"username" json:"username"`
-	Realname            string          `yaml:"realname" json:"realname"`
-	Channels            []ChannelConfig `yaml:"channels" json:"channels"`
-	Plugins             map[string]bool `yaml:"plugins,omitempty" json:"plugins,omitempty"`
-	Commands            map[string]bool `yaml:"commands,omitempty" json:"commands,omitempty"`
-	RememberHost        *bool           `yaml:"remember_host,omitempty" json:"remember_host,omitempty"`
-	Language            string          `yaml:"language,omitempty" json:"language,omitempty"`
-	ServerPassword      string          `yaml:"server_password,omitempty" json:"server_password,omitempty"`
-	SASLUser            string          `yaml:"sasl_user,omitempty" json:"sasl_user,omitempty"`
-	SASLPass            string          `yaml:"sasl_pass,omitempty" json:"sasl_pass,omitempty"`
-	NickServBot         string          `yaml:"nickserv_bot,omitempty" json:"nickserv_bot,omitempty"`
-	NickServNick        string          `yaml:"nickserv_nick,omitempty" json:"nickserv_nick,omitempty"`
-	NickServPass        string          `yaml:"nickserv_pass,omitempty" json:"nickserv_pass,omitempty"`
-	UndernetUser        string          `yaml:"undernet_user,omitempty" json:"undernet_user,omitempty"`
-	UndernetPass        string          `yaml:"undernet_pass,omitempty" json:"undernet_pass,omitempty"`
-	UndernetModes       string          `yaml:"undernet_modes,omitempty" json:"undernet_modes,omitempty"`
-	TopicChannel        string          `yaml:"topic_channel,omitempty" json:"topic_channel,omitempty"`
-	TopicUpdateInterval string          `yaml:"topic_update_interval,omitempty" json:"topic_update_interval,omitempty"`
+	Enabled        *bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	AutoStart      bool            `yaml:"auto_start" json:"auto_start"`
+	Network        string          `yaml:"network,omitempty" json:"network,omitempty"`
+	Server         string          `yaml:"server" json:"server"`
+	Port           int             `yaml:"port" json:"port"`
+	SSL            bool            `yaml:"ssl" json:"ssl"`
+	TLS            *bool           `yaml:"tls,omitempty" json:"tls,omitempty"`
+	Nickname       string          `yaml:"nickname" json:"nickname"`
+	Username       string          `yaml:"username" json:"username"`
+	Realname       string          `yaml:"realname" json:"realname"`
+	Channels       []ChannelConfig `yaml:"channels" json:"channels"`
+	Plugins        map[string]bool `yaml:"plugins,omitempty" json:"plugins,omitempty"`
+	Commands       map[string]bool `yaml:"commands,omitempty" json:"commands,omitempty"`
+	RememberHost   *bool           `yaml:"remember_host,omitempty" json:"remember_host,omitempty"`
+	Language       string          `yaml:"language,omitempty" json:"language,omitempty"`
+	ServerPassword string          `yaml:"server_password,omitempty" json:"server_password,omitempty"`
+	SASLUser       string          `yaml:"sasl_user,omitempty" json:"sasl_user,omitempty"`
+	SASLPass       string          `yaml:"sasl_pass,omitempty" json:"sasl_pass,omitempty"`
+	NickServBot    string          `yaml:"nickserv_bot,omitempty" json:"nickserv_bot,omitempty"`
+	NickServNick   string          `yaml:"nickserv_nick,omitempty" json:"nickserv_nick,omitempty"`
+	NickServPass   string          `yaml:"nickserv_pass,omitempty" json:"nickserv_pass,omitempty"`
+	UndernetUser   string          `yaml:"undernet_user,omitempty" json:"undernet_user,omitempty"`
+	UndernetPass   string          `yaml:"undernet_pass,omitempty" json:"undernet_pass,omitempty"`
+	UndernetModes  string          `yaml:"undernet_modes,omitempty" json:"undernet_modes,omitempty"`
+	TopicChannel   string          `yaml:"topic_channel,omitempty" json:"topic_channel,omitempty"`
+	// ConsoleChannel: kötelező console csatorna (panelen állítható online).
+	// Üresen a slave nem menthető és nem indul el.
+	ConsoleChannel      string `yaml:"console_channel,omitempty" json:"console_channel,omitempty"`
+	TopicUpdateInterval string `yaml:"topic_update_interval,omitempty" json:"topic_update_interval,omitempty"`
+	// WebURL: console topic web linkje slave-enként; üres = fő bot YAML WebURL öröklése.
+	WebURL string `yaml:"web_url,omitempty" json:"web_url,omitempty"`
 	// DailyQuoteChannels: napi idézet (07:30) csatornái ezen a slave
 	// boton, pl. ["#pestiek"] Underneten. Üres = nem megy idézet.
 	DailyQuoteChannels []string `yaml:"daily_quote_channels,omitempty" json:"daily_quote_channels,omitempty"`
@@ -236,6 +241,10 @@ func (bm *BotManagerPlugin) Start() {
 		if err := bm.adminPlugin.Db.EnsureMultiBotRoles(); err != nil {
 			log.Printf("⚠️ Multi-bot roles table: %v", err)
 		}
+	}
+	// Meglévő slave-ek migrálása saját DB-be (adatvesztés nélkül).
+	for name, cfg := range bm.config.Slaves {
+		bm.syncSlaveDB(name, cfg)
 	}
 	go bm.startMultiBotAPI()
 	// ✅ ÚJ: Health check goroutine

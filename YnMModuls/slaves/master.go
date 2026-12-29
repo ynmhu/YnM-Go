@@ -205,7 +205,23 @@ func (sb *SlaveBot) processMasterMessage(msg MasterMessage) {
 			sb.config.Name, msg.Action, msg.User, msg.Message)
 
 		// Message mező tartalmazza a mode type-ot ("o", "h", "v")
-		if msg.Action == "mode" {
+		if msg.Action == "set_console" {
+			// Console csatorna online csere panelről, újraindítás nélkül.
+			ch := strings.TrimSpace(msg.Channel)
+			if strings.HasPrefix(ch, "#") {
+				sb.config.ConsoleChannel = ch
+				sb.config.TopicChannel = ch
+				if sb.ircClient != nil {
+					sb.ircClient.SetConsoleChannel(ch)
+				}
+				if sb.topicUpdater != nil {
+					sb.topicUpdater.SetConsoleChannel(ch)
+				}
+				log.Printf("[%s] 📟 Console csatorna online átállítva: %s", sb.config.Name, ch)
+			}
+		} else if msg.Action == "chanmode" {
+			sb.executeChanMode(msg.Channel, msg.Message, msg.Command, msg.User)
+		} else if msg.Action == "mode" {
 			modeType := msg.Message
 			if modeType == "" {
 				// Fallback: próbáljuk az action-ből kitalálni

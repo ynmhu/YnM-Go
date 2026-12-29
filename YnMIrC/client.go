@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,19 +30,19 @@ import (
 
 func NewClient(cfg *YnMConfig.Config) *Client {
 	c := &Client{
-		config:         cfg,
-		disconnectChan: make(chan struct{}, 1),
-		useSASL:        cfg.UseSASL,
-		saslUser:       cfg.SASLUser,
-		saslPass:       cfg.SASLPass,
-		channels:       make(map[string]*Channel),
-		nick:           cfg.NickName,
-		sendQueue:      make(chan string, 100),
-		sendDone:       make(chan struct{}),
-		whoisData:      make(map[string]*WhoisData),
-		whoisChannels:  make(map[string][]chan *WhoisData),
-		whoBotPrefix:   make(map[string]string),
-		activeBatches:  make(map[string]string),
+		config:          cfg,
+		disconnectChan:  make(chan struct{}, 1),
+		useSASL:         cfg.UseSASL,
+		saslUser:        cfg.SASLUser,
+		saslPass:        cfg.SASLPass,
+		channels:        make(map[string]*Channel),
+		nick:            cfg.NickName,
+		sendQueue:       make(chan string, 100),
+		sendDone:        make(chan struct{}),
+		whoisData:       make(map[string]*WhoisData),
+		whoisChannels:   make(map[string][]chan *WhoisData),
+		whoBotPrefix:    make(map[string]string),
+		activeBatches:   make(map[string]string),
 		channelJoinedAt: make(map[string]time.Time),
 		//messageDelay:   time.Duration(client.messageDelay) * time.Millisecond,
 		messageDelay: 1 * time.Second,
@@ -141,9 +142,11 @@ func (c *Client) GetChannels() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	channels := make([]string, 0, len(c.channels))
-	for name := range c.channels {
-		channels = append(channels, name)
+	for _, ch := range c.channels {
+		// Pontos írásmód (#YnM), nem a kisbetűs map kulcs.
+		channels = append(channels, ch.Name)
 	}
+	sort.Strings(channels)
 	return channels
 }
 
@@ -169,7 +172,33 @@ func (c *Client) GetUserModes(channel, nick string) string {
 	return ""
 }
 
-// YnMIrC/client.go - add hozzá:
+// IsOpInChannel: a bot saját op joga az adott csatornában (o/q/a).
+func (c *Client) IsOpInChannel(channel string) bool {
+	modes := c.GetUserModes(channel, c.GetNick())
+	return strings.ContainsAny(modes, "oqa")
+}
+
+// InChannel: bent van-e a bot a csatornában (saját user szerepel benne).
+func (c *Client) InChannel(channel string) bool {
+	for _, u := range c.GetChannelUsers(channel) {
+		if strings.EqualFold(u, c.GetNick()) {
+			return true
+		}
+	}
+	return false
+}
+
+// SetConsoleChannel: console csatorna online cseréje (slave panelről):
+// új console-ba azonnal belép (login előtt is szabad), régiből nem lép ki.
+func (c *Client) SetConsoleChannel(channel string) {
+	channel = strings.TrimSpace(channel)
+	if channel == "" || c.config == nil {
+		return
+	}
+	c.config.ConsoleChannel = channel
+	log.Printf("📟 Console csatorna online állítva: %s", channel)
+	c.Join(channel)
+}
 
 func (c *Client) GetChannelUserHostmask(channel, nick string) string {
 	c.mu.RLock()
@@ -242,6 +271,12 @@ func (c *Client) Connect() error {
 	c.conn = conn
 	c.connected = true
 	c.loggedIn = false
+	c.registered = false
+	c.authComplete = false
+	c.authFailed = false
+	c.pendingJoins = nil
+	c.connectGen++
+	gen := c.connectGen
 	c.reconnecting = false
 	c.connectedAt = time.Now()
 	c.activeBatches = make(map[string]string)
@@ -251,6 +286,7 @@ func (c *Client) Connect() error {
 	c.mu.Unlock()
 
 	go c.readLoop()
+	go c.loginGateWatchdog(gen)
 
 	if c.config.ServerPassword != "" {
 		c.SendRaw("PASS " + c.config.ServerPassword)
@@ -293,6 +329,10 @@ func (c *Client) DisconnectWithReason(manual bool, reason string) {
 	}
 	c.connected = false
 	c.loggedIn = false
+	c.registered = false
+	c.authComplete = false
+	c.pendingJoins = nil
+	c.connectGen++
 	c.channels = make(map[string]*Channel)
 	c.mu.Unlock()
 
@@ -379,6 +419,14 @@ func (c *Client) SendRaw(msg string) error {
 	// SendMessage. Route those through the same command reply route so
 	// a slave-origin answer never leaves on the main connection.
 	upper := strings.ToUpper(msg)
+	// Login kapu: nyers JOIN sem mehet ki login előtt (csak console).
+	if strings.HasPrefix(upper, "JOIN ") {
+		rest := strings.TrimSpace(msg[len("JOIN "):])
+		channel := strings.Fields(rest)[0]
+		channel = strings.Split(channel, ",")[0]
+		c.queueOrSendJoin(msg, channel)
+		return nil
+	}
 	for _, command := range []string{"PRIVMSG ", "NOTICE "} {
 		if strings.HasPrefix(upper, command) {
 			rest := msg[len(command):]
@@ -478,7 +526,7 @@ func (c *Client) Join(channel string) {
 	c.mu.RUnlock()
 
 	if !alreadyIn {
-		c.SendRaw("JOIN " + channel)
+		c.queueOrSendJoin("JOIN "+channel, channel)
 	}
 }
 

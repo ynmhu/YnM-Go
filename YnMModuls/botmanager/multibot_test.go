@@ -68,7 +68,7 @@ func TestStoreCRUDPreservesOtherSectionsAndSecrets(t *testing.T) {
 	}
 	cfg := SlaveConfig{
 		Enabled: boolPtr(false), Network: "Undernet", Server: "eu.undernet.org", Port: 6667,
-		Nickname: "YnM-Go", Username: "YnM", Realname: "YnM-Go",
+		Nickname: "YnM-Go", Username: "YnM", Realname: "YnM-Go", ConsoleChannel: "#YnM",
 		Channels:     []ChannelConfig{{Name: "#Magyar", Plugins: map[string]bool{"admin": true}}},
 		UndernetUser: "markus", UndernetPass: "secret-value",
 	}
@@ -152,5 +152,16 @@ func TestDenialNoticeOnceThenSilence(t *testing.T) {
 	}
 	if !bm.markDenialNotice("undernet", "Neved67", "Neved67!o@cloak.example") {
 		t.Fatal("after expiry the denial should be announced once again")
+	}
+}
+
+func TestValidateSlaveConfigConsoleMandatory(t *testing.T) {
+	cfg := SlaveConfig{Server: "irc.example.org", Port: 6667, Nickname: "YnM-Go", Username: "YnM", Realname: "YnM-Go"}
+	if err := validateSlaveConfig("teszt", cfg); err == nil {
+		t.Fatal("console csatorna nélkül a slave nem menthető")
+	}
+	cfg.ConsoleChannel = "#YnM"
+	if err := validateSlaveConfig("teszt", cfg); err != nil {
+		t.Fatalf("#YnM console mellett hiba: %v", err)
 	}
 }

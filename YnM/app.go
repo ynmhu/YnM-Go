@@ -213,6 +213,14 @@ func (a *App) initialize() error {
 	return nil
 }
 
+// CurrentNick a bot valódi IRC nickje pontos írásmóddal (001 alapján).
+func (a *App) CurrentNick() string {
+	if a.bot == nil {
+		return ""
+	}
+	return a.bot.GetNick()
+}
+
 func (a *App) RegisterPlugins() error {
 	return a.pluginManager.RegisterAll(a.bot, a.config)
 }
@@ -221,8 +229,11 @@ func (a *App) validateConfig() error {
 	if a.config.LogDir == "" {
 		// log.Fatal("Log könyvtár nincs megadva a configban!")
 	}
-	if a.config.ConsoleChannel == "" {
-		// log.Fatal("A 'console_channel' nincs megadva a config.yaml‑ben!")
+	if strings.TrimSpace(a.config.ConsoleChannel) == "" {
+		return fmt.Errorf("console csatorna kötelező, de üres/hiányzik: írd be az YnMConfig/ynm.yaml fájlba, pl. Console: \"#YnM\" (console_channel kulcs is jó) — enélkül a bot nem indul el")
+	}
+	if !strings.HasPrefix(strings.TrimSpace(a.config.ConsoleChannel), "#") {
+		return fmt.Errorf("console csatorna érvénytelen (%q): # jellel kell kezdődnie az YnMConfig/ynm.yaml Console kulcsában", a.config.ConsoleChannel)
 	}
 	return nil
 }

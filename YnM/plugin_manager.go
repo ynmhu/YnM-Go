@@ -143,68 +143,76 @@ func isDiscordChannelLatestMusic(channel string) bool {
 func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels []string) error {
 	// Define all available plugins with their config mapping
 	pluginStates := map[string]bool{
-		"ping":             cfg.Plugins.EnablePing,
-		"nameday":          cfg.Plugins.EnableNameDay,
-		"onthisday":        cfg.Plugins.EnableOnthisDay,
-		"ora":              cfg.Plugins.EnableOra,
-		"huntorrent":       cfg.Plugins.EnableHuntorrent,
-		"horoscope":        cfg.Plugins.EnableHoroscope,
-		"quote":            cfg.Plugins.EnableQuote,
-		"weather":          cfg.Plugins.EnableWeather,
-		"seen":             cfg.Plugins.EnableSeen,
-		"sms":              cfg.Plugins.EnableSms,
-		"alexa":            cfg.Plugins.EnableAlexa,
-		"status":           cfg.Plugins.EnableStatus,
-		"vicc":             cfg.Plugins.EnableVicc,
-		"xp":               cfg.Plugins.EnableXP,
-		"mp3":              cfg.Plugins.EnableMp3Scanner,
-		"monitor":          cfg.Plugins.EnableMonitor,
-		"link":             cfg.Plugins.EnableLink,
-		"forum":            cfg.Plugins.EnableForum,
-		"hirek":            cfg.Plugins.EnableHirek,
-		"bruteforce":       cfg.Plugins.EnableBruteforceAttack,
-		"resourcemonitor":  cfg.Plugins.EnableResourceMonitor,
-		"diskmonitor":      cfg.Plugins.EnableDiskMonitor,
-		"kapu":             cfg.Plugins.EnableKapu,
-		"mailwatch":        cfg.Plugins.EnableMailwatch,
-		"nctasks":          cfg.Plugins.EnableNCTasks,
-		"webhook":          cfg.Plugins.EnableWebhook,
-		"external":         cfg.Plugins.EnableExternalTrigger,
-		"movie":            cfg.Plugins.EnableMovie,
-		"movie_request":    cfg.Plugins.EnableMovieRequest,
-		"movie_completion": cfg.Plugins.EnableMovieCompletion,
-		"movie_deletion":   cfg.Plugins.EnableMovieDeletion,
-		"media_upload":     cfg.Plugins.EnableMediaUpload,
-		"media_ajanlat":    cfg.Plugins.EnableMediaAjanlat,
-		"joke":             cfg.Plugins.EnableJoke,
-		"jellyfin_info":    cfg.Plugins.EnableJellyfinInfo,
-		"media_activity":   cfg.Plugins.EnableMediaActivity,
-		"szekelyhon":       cfg.Plugins.EnableSzekelyhon,
-		"LegszebbNotak":    cfg.Plugins.EnableLatestMusic,
-		"Telegram":         cfg.Plugins.EnableTelegram,
-		"git":              cfg.Plugins.EnableGit,
-		"imdb":             cfg.Plugins.EnableImdb,
-		"xes0":             cfg.Plugins.EnableXes0,
-		"ssh":              cfg.Plugins.EnableSsh,
-		"nmap":             cfg.Plugins.EnableNmap,
-		"dns":              cfg.Plugins.EnableDns,
-		"chatgpt":          cfg.Plugins.EnableChatGPT,
-		"ip":               cfg.Plugins.EnableIp,
-		"pinghost":         cfg.Plugins.EnablePingHost,
-		"uptime":           cfg.Plugins.EnableUptime,
-		"learn":            cfg.Plugins.EnableLearn,
-		"youtube":          cfg.Plugins.EnableYouTube,
-		"debug":            cfg.Plugins.EnableDebug,
-		"control":          cfg.Plugins.EnableControl,
-		"update":           cfg.Plugins.EnableUnifiedUpdate,
-		"ctcp":             cfg.Plugins.EnableCTCP,
-		"botok":            cfg.Plugins.EnableBotManager,
-		"help":             cfg.Plugins.EnableHelp,
-		"shelltopic":       cfg.Plugins.EnableTopicUpdater,
-		"ynmapi":           cfg.Plugins.EnableYnMApi,
-		"services":         cfg.Plugins.EnableServiceManager,
-		"fail2ban":         cfg.Plugins.EnableFail2Ban,
-		"discord":          cfg.Plugins.EnableDiscord,
+		"ping":              cfg.Plugins.EnablePing,
+		"nameday":           cfg.Plugins.EnableNameDay,
+		"onthisday":         cfg.Plugins.EnableOnthisDay,
+		"ora":               cfg.Plugins.EnableOra,
+		"huntorrent":        cfg.Plugins.EnableHuntorrent,
+		"horoscope":         cfg.Plugins.EnableHoroscope,
+		"quote":             cfg.Plugins.EnableQuote,
+		"weather":           cfg.Plugins.EnableWeather,
+		"seen":              cfg.Plugins.EnableSeen,
+		"sms":               cfg.Plugins.EnableSms,
+		"alexa":             cfg.Plugins.EnableAlexa,
+		"status":            cfg.Plugins.EnableStatus,
+		"vicc":              cfg.Plugins.EnableVicc,
+		"xp":                cfg.Plugins.EnableXP,
+		"mp3":               cfg.Plugins.EnableMp3Scanner,
+		"monitor":           cfg.Plugins.EnableMonitor,
+		"link":              cfg.Plugins.EnableLink,
+		"forum":             cfg.Plugins.EnableForum,
+		"hirek":             cfg.Plugins.EnableHirek,
+		"bruteforce":        cfg.Plugins.EnableBruteforceAttack,
+		"resourcemonitor":   cfg.Plugins.EnableResourceMonitor,
+		"diskmonitor":       cfg.Plugins.EnableDiskMonitor,
+		"kapu":              cfg.Plugins.EnableKapu,
+		"mailwatch":         cfg.Plugins.EnableMailwatch,
+		"webhook":           cfg.Plugins.EnableWebhook,
+		"external":          cfg.Plugins.EnableExternalTrigger,
+		"movie":             cfg.Plugins.EnableMovie,
+		"movie_request":     cfg.Plugins.EnableMovieRequest,
+		"movie_completion":  cfg.Plugins.EnableMovieCompletion,
+		"movie_deletion":    cfg.Plugins.EnableMovieDeletion,
+		"media_upload":      cfg.Plugins.EnableMediaUpload,
+		"media_ajanlat":     cfg.Plugins.EnableMediaAjanlat,
+		"joke":              cfg.Plugins.EnableJoke,
+		"jellyfin_info":     cfg.Plugins.EnableJellyfinInfo,
+		"media_activity":    cfg.Plugins.EnableMediaActivity,
+		"szekelyhon":        cfg.Plugins.EnableSzekelyhon,
+		"LegszebbNotak":     cfg.Plugins.EnableLatestMusic,
+		"Telegram":          cfg.Plugins.EnableTelegram,
+		"git":               cfg.Plugins.EnableGit,
+		"imdb":              cfg.Plugins.EnableImdb,
+		"xes0":              cfg.Plugins.EnableXes0,
+		"ssh":               cfg.Plugins.EnableSsh,
+		"nmap":              cfg.Plugins.EnableNmap,
+		"dns":               cfg.Plugins.EnableDns,
+		"chatgpt":           cfg.Plugins.EnableChatGPT,
+		"ip":                cfg.Plugins.EnableIp,
+		"pinghost":          cfg.Plugins.EnablePingHost,
+		"uptime":            cfg.Plugins.EnableUptime,
+		"learn":             cfg.Plugins.EnableLearn,
+		"youtube":           cfg.Plugins.EnableYouTube,
+		"debug":             cfg.Plugins.EnableDebug,
+		"control":           cfg.Plugins.EnableControl,
+		"update":            cfg.Plugins.EnableUnifiedUpdate,
+		"ctcp":              cfg.Plugins.EnableCTCP,
+		"botok":             cfg.Plugins.EnableBotManager,
+		"help":              cfg.Plugins.EnableHelp,
+		"shelltopic":        cfg.Plugins.EnableTopicUpdater,
+		"ynmapi":            cfg.Plugins.EnableYnMApi,
+		"services":          cfg.Plugins.EnableServiceManager,
+		"fail2ban":          cfg.Plugins.EnableFail2Ban,
+		"discord":           cfg.Plugins.EnableDiscord,
+		"weeklyreport":      cfg.Plugins.EnableWeeklyReport,
+		"lista":             cfg.Plugins.EnableLista,
+		"emlekezteto":       cfg.Plugins.EnableEmlekezteto,
+		"otthon":            cfg.Plugins.EnableOtthon,
+		"idojaras_riasztas": cfg.Plugins.EnableIdojarasRiasztas,
+		"szavazas":          cfg.Plugins.EnableSzavazas,
+		"fordit":            cfg.Plugins.EnableFordit,
+		"nota":              cfg.Plugins.EnableNota,
+		"szamla":            cfg.Plugins.EnableSzamla,
 	}
 
 	// First, ensure all plugins exist in plugins table
@@ -797,14 +805,6 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		}
 	}
 
-	// Nextcloud Tasks Plugin (CalDAV VTODO figyelő, szabályok: YnMConfig/nctasks.yaml)
-	if cfg.Plugins.EnableNCTasks {
-		nctasksPlugin := ynm.NewNextcloudTasksPlugin(bot)
-		pm.scheduledPlugins = append(pm.scheduledPlugins, nctasksPlugin)
-		nctasksPlugin.Start()
-		log.Printf("✅ NCTasks plugin regisztrálva")
-	}
-
 	//		WebHook Plugin
 	if cfg.Plugins.EnableWebhook {
 		// Keressük meg a Discord plugint a regisztrált pluginok között
@@ -936,6 +936,46 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		uptimePlugin := YnMCmd.NewUptimePlugin(bot, ynmAdminPlugin, ynmAdminPlugin.Db)
 		pm.manager.Register(uptimePlugin)
 		log.Println("✅ Uptime plugin regisztrálva (oldalak + bot)")
+	}
+
+	// Heti jelentés + frissítésfigyelés (!heti, !frissites, vasárnap 19:00 #YnM)
+	if cfg.Plugins.EnableWeeklyReport {
+		weeklyPlugin := ynm.NewWeeklyReportPlugin(bot, ynmAdminPlugin, cfg)
+		pm.manager.Register(weeklyPlugin)
+		weeklyPlugin.Start()
+		log.Println("✅ WeeklyReport plugin regisztrálva")
+	}
+	if cfg.Plugins.EnableLista {
+		pm.manager.Register(ynm.NewListaPlugin(bot, ynmAdminPlugin))
+	}
+	if cfg.Plugins.EnableEmlekezteto {
+		emlekeztetoPlugin := ynm.NewEmlekeztetoPlugin(bot, ynmAdminPlugin)
+		pm.manager.Register(emlekeztetoPlugin)
+		emlekeztetoPlugin.Start()
+	}
+	if cfg.Plugins.EnableOtthon {
+		pm.manager.Register(ynm.NewOtthonPlugin(bot, ynmAdminPlugin, cfg))
+	}
+	if cfg.Plugins.EnableIdojarasRiasztas {
+		idojarasPlugin := ynm.NewIdojarasRiasztasPlugin(bot, ynmAdminPlugin, cfg)
+		pm.manager.Register(idojarasPlugin)
+		idojarasPlugin.Start()
+	}
+	if cfg.Plugins.EnableSzavazas {
+		szavazasPlugin := ynm.NewSzavazasPlugin(bot, ynmAdminPlugin)
+		pm.manager.Register(szavazasPlugin)
+		szavazasPlugin.Start()
+	}
+	if cfg.Plugins.EnableFordit {
+		pm.manager.Register(ynm.NewForditPlugin(bot, ynmAdminPlugin))
+	}
+	if cfg.Plugins.EnableNota {
+		pm.manager.Register(ynm.NewNotaPlugin(bot, ynmAdminPlugin))
+	}
+	if cfg.Plugins.EnableSzamla {
+		szamlaPlugin := ynm.NewSzamlaPlugin(bot, ynmAdminPlugin)
+		pm.manager.Register(szamlaPlugin)
+		szamlaPlugin.Start()
 	}
 
 	if cfg.Plugins.EnableServiceManager {
@@ -1465,11 +1505,6 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}, alreadyStopped bool)
 		}
 		log.Printf("🛑 Kapu plugin leállítva")
 
-	case *ynm.NextcloudTasksPlugin:
-		if !alreadyStopped {
-			p.Stop()
-		}
-		log.Printf("🛑 NCTasks plugin leállítva")
 	case *ynm.MailwatchPlugin:
 		if !alreadyStopped {
 			p.Stop()

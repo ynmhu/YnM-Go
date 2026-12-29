@@ -30,6 +30,11 @@ import (
 
 // Start - Slave bot indítása
 func (sb *SlaveBot) Start() error {
+	if sb.config.EffectiveConsoleChannel() == "" {
+		return fmt.Errorf("console csatorna kötelező, de nincs beállítva: állítsd be a panel Multi-bot menüjében (Console chan, pl. #YnM) — enélkül a slave nem indul el")
+	}
+	sb.config.ConsoleChannel = sb.config.EffectiveConsoleChannel()
+	sb.config.TopicChannel = sb.config.ConsoleChannel
 	// ✅ Csatorna nevek normalizálása RÖGTÖN az elején
 	sb.normalizeChannels()
 
@@ -57,18 +62,19 @@ func (sb *SlaveBot) Start() error {
 			Enabled:  sb.config.UndernetUser != "" || sb.config.UndernetModes != "",
 			Username: sb.config.UndernetUser, Password: sb.config.UndernetPass, Modes: sb.config.UndernetModes,
 		},
-		AutoJoinWithoutLogin: true,
+		AutoJoinWithoutLogin: false, // login előtt csak console szoba
 		Version:              "YnM-Go Multi-Bot 2.0",
-		ConsoleChannel:       sb.config.TopicChannel, // ← már normalizált
+		ConsoleChannel:       sb.config.ConsoleChannel,
 		TopicUpdateInterval:  sb.config.TopicUpdateInterval,
+		WebURL:               sb.config.WebURL,
 	}
 
 	sb.ircClient = YnMIrC.NewClient(ircConfig)
 	sb.ircClient.SetChannelModeHandler(&YnMIrC.EmptyChannelModeHandler{})
 	sb.setupIRCHandlers()
 
-	// ✅ Topic updater inicializálás ADMINPLUGIN NÉLKÜL
-	if sb.config.TopicChannel != "" {
+	// ✅ Topic updater a console csatornára (kötelező, fent ellenőrizve)
+	if sb.config.ConsoleChannel != "" {
 		log.Printf("[%s] 📋 Initializing topic updater for %s (interval: %s)",
 			sb.config.Name, sb.config.TopicChannel, sb.config.TopicUpdateInterval)
 
@@ -132,10 +138,9 @@ func (sb *SlaveBot) normalizeChannels() {
 		sb.config.Channels[i].Name = strings.ToLower(sb.config.Channels[i].Name)
 	}
 
-	// TopicChannel normalizálása
-	if sb.config.TopicChannel != "" {
-		sb.config.TopicChannel = strings.ToLower(sb.config.TopicChannel)
-	}
+	// Console/topic csatorna pontos írásmóddal marad (nem kisbetűsítjük).
+	sb.config.TopicChannel = strings.TrimSpace(sb.config.TopicChannel)
+	sb.config.ConsoleChannel = strings.TrimSpace(sb.config.ConsoleChannel)
 }
 
 // Stop - Slave bot leállítása

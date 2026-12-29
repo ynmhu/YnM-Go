@@ -37,6 +37,7 @@ type LatestMusicPlugin struct {
 	channels        []string
 	discordChannels []string
 	interval        time.Duration
+	dailyLimit      int
 	lastHash        string
 	mutex           sync.RWMutex
 	ticker          *time.Ticker
@@ -79,6 +80,10 @@ func NewLatestMusicPluginWithDiscord(bot *YnMIrC.Client, config *YnMConfig.Confi
 	}
 
 	interval := parseDurationMusic(config.LatestMusicInterval)
+	dailyLimit := config.LatestMusicDailyLimit
+	if dailyLimit <= 0 {
+		dailyLimit = 1
+	}
 
 	// ÚJ: Facebook konfiguráció beolvasása
 	facebookEnabled := false
@@ -106,6 +111,7 @@ func NewLatestMusicPluginWithDiscord(bot *YnMIrC.Client, config *YnMConfig.Confi
 		discord:            discordAdapter,
 		telegram:           telegramAdapter,
 		channels:           ircChannels,
+		dailyLimit:         dailyLimit,
 		discordChannels:    discordChannels,
 		interval:           interval,
 		stopChan:           make(chan struct{}),
@@ -251,17 +257,34 @@ func (p *LatestMusicPlugin) checkAndSendMusic() {
 		log.Printf("🎵 LatestMusic: alapállapot rögzítve (%d dal), régi dalokról nincs bejelentés", len(seen))
 		return
 	}
+	// Napi limit: naponta max dailyLimit bejelentés (alap 1), több feltöltés esetén is
+	loc, _ := time.LoadLocation("Europe/Bucharest")
+	today := time.Now().In(loc).Format("2006-01-02")
+	countFile := "data/latest_music_daily.txt"
+	count := 0
+	if b, err := os.ReadFile(countFile); err == nil {
+		parts := strings.Split(strings.TrimSpace(string(b)), " ")
+		if len(parts) == 2 && parts[0] == today {
+			fmt.Sscanf(parts[1], "%d", &count)
+		}
+	}
+	if count >= p.dailyLimit {
+		log.Printf("🎵 LatestMusic: napi limit (%d) elérve, %d új dal ma nem kerül bejelentésre", p.dailyLimit, len(newFiles))
+		return
+	}
+	if len(newFiles) > p.dailyLimit-count {
+		newFiles = newFiles[:p.dailyLimit-count]
+	}
+	_ = os.WriteFile(countFile, []byte(fmt.Sprintf("%s %d", today, count+len(newFiles))), 0644)
 	for _, rel := range newFiles {
 		info, err := os.Stat(filepath.Join(musicRoot, rel))
-		sizeMB := 0.0
 		added := ""
 		if err == nil {
-			sizeMB = float64(info.Size()) / 1024 / 1024
 			added = info.ModTime().Format("2006-01-02 15:04")
 		}
 		category := filepath.Dir(rel)
 		name := strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel))
-		msg := fmt.Sprintf("🎵 Új zene a Legszebb Nótákon: %s | Kategória: %s | Méret: %.1f MB | Hozzáadva: %s | https://legszebbnotak.hu", name, category, sizeMB, added)
+		msg := fmt.Sprintf("🎵 Új zene érkezett! 💿 %s | 📁 Kategória: %s | 📅 Hozzáadva: %s | 🎧 Hallgasd meg: https://legszebbnotak.hu #LegszebbNoták #ÚjZene", name, category, added)
 		log.Printf("🎵 Új zene bejelentve: %s", rel)
 		for _, ch := range p.channels {
 			p.bot.SendMessage(ch, msg)

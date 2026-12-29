@@ -15,6 +15,7 @@ package main
 import (
 	"encoding/json"
 	"git.ynm.hu/markus/YnM-Go/YnMCmd"
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"net"
 	"strings"
@@ -65,7 +66,17 @@ type SlaveConfig struct {
 	UndernetPass        string         `json:"undernet_pass,omitempty"`
 	UndernetModes       string         `json:"undernet_modes,omitempty"`
 	TopicChannel        string         `json:"topic_channel"`
+	ConsoleChannel      string         `json:"console_channel"`
 	TopicUpdateInterval string         `json:"topic_update_interval"`
+	WebURL              string         `json:"web_url"`
+}
+
+// EffectiveConsoleChannel: console_channel, régi topic_channel fallbackkal.
+func (c SlaveConfig) EffectiveConsoleChannel() string {
+	if strings.TrimSpace(c.ConsoleChannel) != "" {
+		return strings.TrimSpace(c.ConsoleChannel)
+	}
+	return strings.TrimSpace(c.TopicChannel)
 }
 
 func (c SlaveConfig) ChannelNames() []string {
@@ -116,6 +127,7 @@ type SlaveBot struct {
 	uptimeKeyPath  string // csak teszthez felülírható
 	uptimeLastErr  string
 	uptimeLoggedOK bool
+	slaveDB        *YnMDb.SlaveDB
 }
 
 // UserSession - Felhasználói session
@@ -157,8 +169,13 @@ func NewSlaveBot(config SlaveConfig, socketPath string) *SlaveBot {
 		config.Channels[i].Name = strings.ToLower(config.Channels[i].Name)
 	}
 
-	if config.TopicChannel != "" {
-		config.TopicChannel = strings.ToLower(config.TopicChannel)
+	config.TopicChannel = strings.TrimSpace(config.TopicChannel)
+	config.ConsoleChannel = strings.TrimSpace(config.ConsoleChannel)
+	if config.ConsoleChannel == "" {
+		config.ConsoleChannel = config.TopicChannel
+	}
+	if config.TopicChannel == "" {
+		config.TopicChannel = config.ConsoleChannel
 	}
 
 	return &SlaveBot{

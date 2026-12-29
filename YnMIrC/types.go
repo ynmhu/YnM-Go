@@ -262,6 +262,13 @@ type Client struct {
 	reconnecting     bool
 	loggedIn         bool
 	manualDisconnect bool
+	// Login kapu (login_gate.go): 001 + teljes azonosítás előtt
+	// csak a console szobába szabad belépni.
+	registered   bool
+	authComplete bool
+	authFailed   bool
+	pendingJoins []pendingJoin
+	connectGen   int
 	//Undernet
 	undernetLoginSent bool
 	undernetLoggedIn  bool

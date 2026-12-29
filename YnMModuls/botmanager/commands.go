@@ -588,6 +588,9 @@ func (bm *BotManagerPlugin) cmdStart(channel, name string) {
 }
 
 func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error {
+	if cfg.EffectiveConsoleChannel() == "" {
+		return fmt.Errorf("slave '%s' nem indul el: nincs console csatornája beállítva — állítsd be a panel Multi-bot menüjében (Console chan, pl. #YnM)", name)
+	}
 	slaveBinary := bm.config.BinaryPath
 	if slaveBinary == "" {
 		if exe, err := os.Executable(); err == nil {
@@ -645,7 +648,7 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 		"sasl_user":       cfg.SASLUser, "sasl_pass": cfg.SASLPass,
 		"nickserv_bot": cfg.NickServBot, "nickserv_nick": cfg.NickServNick, "nickserv_pass": cfg.NickServPass,
 		"undernet_user": cfg.UndernetUser, "undernet_pass": cfg.UndernetPass, "undernet_modes": cfg.UndernetModes,
-		"topic_channel": cfg.TopicChannel, "topic_update_interval": cfg.TopicUpdateInterval,
+		"topic_channel": cfg.TopicChannel, "console_channel": cfg.EffectiveConsoleChannel(), "topic_update_interval": cfg.TopicUpdateInterval, "web_url": bm.effectiveSlaveWebURL(cfg),
 	}
 	configData, err := json.Marshal(configWithName)
 	if err != nil {
@@ -1006,4 +1009,30 @@ func (bm *BotManagerPlugin) handleModeCommand(botName, channel, user, hostmask, 
 	bm.sendCommandToSlave(botName, commandMsg)
 	log.Printf("📤 Mode toggle sent: %s%s for %s on %s (new state: %v)",
 		modePrefix, modeType, targetUser, channel, newState)
+}
+
+// effectiveSlaveWebURL: slave saját web_url értéke, különben a fő bot
+// ynm.yaml WebURL kulcsa (slaves.yaml melletti fájlból), különben üres
+// (a slave ilyenkor az alapértelmezett linket használja).
+func (bm *BotManagerPlugin) effectiveSlaveWebURL(cfg SlaveConfig) string {
+	if strings.TrimSpace(cfg.WebURL) != "" {
+		return strings.TrimSpace(cfg.WebURL)
+	}
+	mainCfg := filepath.Join(filepath.Dir(bm.configPath), "ynm.yaml")
+	data, err := os.ReadFile(mainCfg)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "WebURL:") {
+			v := strings.TrimSpace(strings.TrimPrefix(t, "WebURL:"))
+			v = strings.Trim(v, "\"'")
+			if i := strings.Index(v, " #"); i >= 0 {
+				v = strings.TrimSpace(v[:i])
+			}
+			return v
+		}
+	}
+	return ""
 }

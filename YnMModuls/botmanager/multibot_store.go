@@ -2,11 +2,13 @@ package botmanager
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"gopkg.in/yaml.v3"
 )
 
@@ -165,26 +167,46 @@ func (bm *BotManagerPlugin) upsertBot(name string, cfg SlaveConfig, createOnly b
 	if slave, ok := bm.slaves[name]; ok && slave != nil {
 		slave.Config = bm.config.Slaves[name]
 	}
+	cfgCopy := bm.config.Slaves[name]
+	bm.mutex.Unlock()
+	bm.syncSlaveDB(name, cfgCopy)
+	// Console csatorna online átvétel futó slave-nél, újraindítás nélkül.
+	if exists && old.EffectiveConsoleChannel() != cfgCopy.EffectiveConsoleChannel() {
+		bm.sendCommandToSlave(name, map[string]interface{}{
+			"type": "command", "action": "set_console", "bot_name": name,
+			"channel": cfgCopy.EffectiveConsoleChannel(),
+		})
+		log.Printf("📟 Console csatorna online küldve slave-nek: %s -> %s", name, cfgCopy.EffectiveConsoleChannel())
+	}
+	bm.mutex.Lock()
 	return bm.publicConfigLocked(name, bm.config.Slaves[name]), nil
 }
 
 func (bm *BotManagerPlugin) deleteBot(name string) error {
-	bm.mutex.Lock()
-	if slave, ok := bm.slaves[name]; ok && slave != nil && slave.Status == "running" {
-		bm.mutex.Unlock()
-		return fmt.Errorf("stop the bot before deleting it")
-	}
-	if _, ok := bm.config.Slaves[name]; !ok {
-		bm.mutex.Unlock()
+	// Futó slave előbb leáll, utána config + saját DB törlődik.
+	bm.mutex.RLock()
+	slave, running := bm.slaves[name]
+	_, exists := bm.config.Slaves[name]
+	bm.mutex.RUnlock()
+	if !exists {
 		return fmt.Errorf("bot not found")
 	}
+	if running && slave != nil && slave.Status == "running" {
+		_ = bm.stopSlaveAsync(name)
+	}
+	bm.mutex.Lock()
 	if err := bm.writeSlaveConfig(name, nil); err != nil {
 		bm.mutex.Unlock()
 		return err
 	}
 	err := bm.reloadConfigLocked()
+	delete(bm.slaves, name)
 	bm.mutex.Unlock()
-	return err
+	if err != nil {
+		return err
+	}
+	// A bot minden adata törlődik a saját adatbázisával együtt.
+	return YnMDb.DeleteSlaveDB(bm.dataDir, name)
 }
 
 // publicConfigLocked is publicConfig without re-taking bm.mutex.
@@ -198,7 +220,7 @@ func (bm *BotManagerPlugin) publicConfigLocked(name string, cfg SlaveConfig) Pub
 		Nickname: cfg.Nickname, Username: cfg.Username, Realname: cfg.Realname,
 		Channels: cfg.Channels, Plugins: cfg.Plugins, Commands: cfg.Commands,
 		RememberHost: cfg.RememberHostEnabled(), Language: cfg.Language,
-		TopicChannel: cfg.TopicChannel, TopicUpdateInterval: cfg.TopicUpdateInterval,
+		TopicChannel: cfg.TopicChannel, ConsoleChannel: cfg.EffectiveConsoleChannel(), TopicUpdateInterval: cfg.TopicUpdateInterval,
 		HasServerPassword: cfg.ServerPassword != "", SASLUser: cfg.SASLUser,
 		HasSASLPassword: cfg.SASLPass != "", NickServBot: cfg.NickServBot, NickServNick: cfg.NickServNick,
 		HasNickServPassword: cfg.NickServPass != "", UndernetUser: cfg.UndernetUser,
@@ -223,6 +245,8 @@ func (bm *BotManagerPlugin) publicConfigLocked(name string, cfg SlaveConfig) Pub
 			p.StartedAt = slave.StartedAt.Format("2006-01-02T15:04:05Z07:00")
 		}
 	}
+	info := YnMDb.SlaveDBInfoFor(bm.dataDir, name)
+	p.DBSize, p.DBChannels, p.DBRights = info.Size, len(info.Channels), info.Rights
 	return p
 }
 

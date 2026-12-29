@@ -381,6 +381,12 @@ func (bm *BotManagerPlugin) processSlaveMessage(conn net.Conn, message string) {
 			return
 		}
 
+		// ✅ CHANMODE PARANCS: !mode +nt a slave saját hálózatán
+		if cmdName == "mode" {
+			bm.handleChanModeCommand(msg.BotName, msg.Channel, msg.User, msg.Hostmask, msg.Message)
+			return
+		}
+
 		// ✅ OP PARANCS
 		if strings.HasPrefix(msg.Message, "!op") || strings.HasPrefix(msg.Message, "!o ") || msg.Message == "!o" {
 			log.Printf("👑 OP command detected: %s", msg.Message)

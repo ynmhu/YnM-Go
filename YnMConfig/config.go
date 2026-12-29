@@ -23,13 +23,15 @@ import (
 )
 
 type Config struct {
-	Server                string        `yaml:"Server"`
-	Port                  string        `yaml:"Port"`
-	NickName              string        `yaml:"NickName"`
-	UserName              string        `yaml:"UserName"`
-	RealName              string        `yaml:"RealName"`
-	Channels              []string      `yaml:"Channels"`
-	ConsoleChannel        string        `yaml:"Console"`
+	Server         string   `yaml:"Server"`
+	Port           string   `yaml:"Port"`
+	NickName       string   `yaml:"NickName"`
+	UserName       string   `yaml:"UserName"`
+	RealName       string   `yaml:"RealName"`
+	Channels       []string `yaml:"Channels"`
+	ConsoleChannel string   `yaml:"Console"`
+	// ConsoleChannelAlias: console_channel kulcs is elfogadott (Console az elsődleges).
+	ConsoleChannelAlias   string        `yaml:"console_channel"`
 	ConsoleKey            string        `yaml:"ConsoleKey"`
 	LogDir                string        `yaml:"LogDir"`
 	DataDir               string        `yaml:"data_dir"`
@@ -53,7 +55,10 @@ type Config struct {
 	// Undernet
 	Undernet            UndernetConfig `yaml:"Undernet"`
 	TopicUpdateInterval string         `yaml:"shell_topic_update"`
-	TopicOtherChannels  []string       `yaml:"shell_topic_channels"`
+	// WebURL: console topic "Web:" linkje, YAML-ban állítható (saját domain).
+	// Üres/érvénytelen esetén DefaultWebURL. Verzió/uptime nem állítható.
+	WebURL             string   `yaml:"WebURL"`
+	TopicOtherChannels []string `yaml:"shell_topic_channels"`
 
 	// 🔐 SASL mezők:
 	UseSASL  bool   `yaml:"SASL"`
@@ -174,8 +179,9 @@ type Config struct {
 	ShutdownMessageText           string        `yaml:"shutdownmessage_text"`
 
 	// LegszebbNotak
-	LatestMusicChannels []string `yaml:"latest_music_channels"`
-	LatestMusicInterval string   `yaml:"latest_music_interval"`
+	LatestMusicChannels   []string `yaml:"latest_music_channels"`
+	LatestMusicInterval   string   `yaml:"latest_music_interval"`
+	LatestMusicDailyLimit int      `yaml:"latest_music_daily_limit"`
 	// Telegram automatikus posztolás
 	Telegram TelegramConfig `yaml:"telegram"`
 	// Facebook konfiguráció
@@ -191,6 +197,28 @@ type Config struct {
 
 	//Alexa
 	AlexaNodeRed string `yaml:"alexa_nodered_url"`
+
+	// Home Assistant (!otthon plugin). Token: HA -> Profil -> Biztonság ->
+	// Hosszú élettartamú hozzáférési token. Alapból üres.
+	HAURL   string `yaml:"ha_url"`
+	HAToken string `yaml:"ha_token"`
+
+	// Időjárás-riasztás küszöbök Csíkszeredára (0 = alapérték).
+	// Hangüzenet átírás (WhatsApp bridge -> bot /transcribe -> OpenRouter).
+	// Alapból kikapcsolva; shared_secret mindkét configba ugyanaz kell.
+	Transcribe struct {
+		Enabled      bool   `yaml:"enabled"`
+		SharedSecret string `yaml:"shared_secret"`
+		Model        string `yaml:"model"`
+		Language     string `yaml:"language"`
+	} `yaml:"transcribe"`
+
+	IdojarasRiasztas struct {
+		FagyC   float64 `yaml:"fagy_c"`
+		SzelKmh float64 `yaml:"szel_kmh"`
+		HoCm    float64 `yaml:"ho_cm"`
+		EsoMm   float64 `yaml:"eso_mm"`
+	} `yaml:"idojaras_riasztas"`
 }
 
 type PluginConfig struct {
@@ -216,7 +244,6 @@ type PluginConfig struct {
 	EnableResourceMonitor  bool `yaml:"enable_resource_monitor"`
 	EnableDiskMonitor      bool `yaml:"enable_disk_monitor"`
 	EnableKapu             bool `yaml:"enable_kapu"`
-	EnableNCTasks          bool `yaml:"enable_nctasks"`
 	EnableMailwatch        bool `yaml:"enable_mailwatch"`
 	EnableWebhook          bool `yaml:"enable_webhook"`
 	EnableExternalTrigger  bool `yaml:"enable_ExTrigger"`
@@ -269,6 +296,15 @@ type PluginConfig struct {
 	EnableMp3Scanner         bool `yaml:"enable_mp3scanner"`
 	EnableCopyrightWatch     bool `yaml:"enable_copyright_watch"`
 	EnableTransmission       bool `yaml:"enable_transmission"`
+	EnableWeeklyReport       bool `yaml:"enable_weeklyreport"`
+	EnableLista              bool `yaml:"enable_lista"`
+	EnableEmlekezteto        bool `yaml:"enable_emlekezteto"`
+	EnableOtthon             bool `yaml:"enable_otthon"`
+	EnableIdojarasRiasztas   bool `yaml:"enable_idojaras_riasztas"`
+	EnableSzavazas           bool `yaml:"enable_szavazas"`
+	EnableFordit             bool `yaml:"enable_fordit"`
+	EnableNota               bool `yaml:"enable_nota"`
+	EnableSzamla             bool `yaml:"enable_szamla"`
 }
 
 type YnMApiConfig struct {
@@ -630,6 +666,10 @@ func Load(filename string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, err
 	}
+	cfg.ConsoleChannel = strings.TrimSpace(cfg.ConsoleChannel)
+	if cfg.ConsoleChannel == "" {
+		cfg.ConsoleChannel = strings.TrimSpace(cfg.ConsoleChannelAlias)
+	}
 	return &cfg, nil
 }
 
@@ -669,4 +709,28 @@ type ArrConfig struct {
 	SonarrURL    string `yaml:"sonarr_url"`
 	SonarrAPIKey string `yaml:"sonarr_api_key"`
 	ProfileID    int    `yaml:"profile_id"`
+}
+
+// DefaultWebURL a console topic alapértelmezett web linkje.
+const DefaultWebURL = "https://ynm-go.ynm.hu"
+
+// EffectiveWebURL: a beállított WebURL, ha érvényes http/https link,
+// különben az alapértelmezett. Szemetet sosem írunk a topicba.
+func (c *Config) EffectiveWebURL() string {
+	if c == nil {
+		return DefaultWebURL
+	}
+	u := strings.TrimSpace(c.WebURL)
+	if u == "" || strings.ContainsAny(u, " \t\r\n") {
+		return DefaultWebURL
+	}
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+		return DefaultWebURL
+	}
+	host := u[strings.Index(u, "://")+3:]
+	if host == "" || strings.HasPrefix(host, "/") || !strings.Contains(host, ".") {
+		return DefaultWebURL
+	}
+	return u
 }

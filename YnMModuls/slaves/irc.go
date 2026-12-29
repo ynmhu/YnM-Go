@@ -64,6 +64,10 @@ func (sb *SlaveBot) setupIRCHandlers() {
 	}
 
 	sb.ircClient.OnLoginSuccess = func() { sb.joinChannels() }
+	sb.ircClient.OnChannelJoined = func(channel string) {
+		go sb.restoreChannelSettings(channel)
+	}
+	_ = sb.openDB()
 	go func() {
 		time.Sleep(8 * time.Second)
 		sb.joinChannels()
@@ -105,6 +109,9 @@ func (sb *SlaveBot) handleKick(msg YnMIrC.Message) {
 
 // handlePrivmsg - PRIVMSG kezelése
 func (sb *SlaveBot) handlePrivmsg(msg YnMIrC.Message) {
+	if db := sb.openDB(); db != nil && msg.Channel != "" {
+		_ = db.TouchActivity(msg.Channel, msg.Nick)
+	}
 	// ✅ EGYSZER logoljunk
 	log.Printf("[%s] 💬 Message from %s in %s: %s",
 		sb.config.Name, msg.Nick, msg.Channel, redactLogin(msg.Text))
@@ -255,8 +262,21 @@ func (sb *SlaveBot) ircConnectionManager() {
 				RealName:              sb.config.Realname,
 				Channels:              sb.config.ChannelNames(),
 				ReconnectOnDisconnect: 5,
-				UseSASL:               false,
-				Version:               "YnM-Go Slave Bot 1.0",
+				ServerPassword:        sb.config.ServerPassword,
+				UseSASL:               sb.config.SASLUser != "" && sb.config.SASLPass != "",
+				SASLUser:              sb.config.SASLUser,
+				SASLPass:              sb.config.SASLPass,
+				NickServLogin:         sb.config.NickServPass != "",
+				NickservBotnick:       sb.config.NickServBot,
+				NickservNick:          sb.config.NickServNick,
+				NickservPass:          sb.config.NickServPass,
+				Undernet: YnMConfig.UndernetConfig{
+					Enabled:  sb.config.UndernetUser != "" || sb.config.UndernetModes != "",
+					Username: sb.config.UndernetUser, Password: sb.config.UndernetPass, Modes: sb.config.UndernetModes,
+				},
+				AutoJoinWithoutLogin: false,
+				ConsoleChannel:       sb.config.EffectiveConsoleChannel(),
+				Version:              "YnM-Go Slave Bot 1.0",
 			}
 
 			// Régi kliens leállítása

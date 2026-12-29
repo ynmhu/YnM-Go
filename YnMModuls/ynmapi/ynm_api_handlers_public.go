@@ -143,7 +143,7 @@ func (p *YnMApiPlugin) handleBotStats(w http.ResponseWriter, r *http.Request) {
         "disk_usage":           diskUsage,
         "network_traffic":      networkTraffic,
         "thread_count":         threadCount,
-        "nick":                 nick,
+        "nick":                 func() string { if n := p.client.GetNick(); n != "" { return n }; return nick }(),
         "version":              version,
         "go_version":           goVersion,
         "bot_uptime":           formatDurationHuman(time.Since(p.startedAt).Truncate(time.Second)),

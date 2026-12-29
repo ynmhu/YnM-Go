@@ -167,7 +167,13 @@ func (sb *SlaveBot) sendUptimeHeartbeat(connected, register bool) {
 	if key == "" {
 		return
 	}
+	// Valódi IRC nick pontos írásmóddal (001 alapján), nem config név.
+	nick := sb.config.Nickname
+	if sb.ircClient != nil && sb.ircClient.GetNick() != "" {
+		nick = sb.ircClient.GetNick()
+	}
 	_, code, err := sb.uptimeRequest("/heartbeat", key, map[string]interface{}{
+		"nick":           nick,
 		"uptime_seconds": int64(time.Since(sb.startTime).Seconds()),
 		"version":        owner.YnMVersion,
 		"irc_server":     sb.uptimePublicServer(),

@@ -77,10 +77,35 @@ func setPluginInConfig(name string, enabled bool) error {
 	if !re.Match(data) {
 		return fmt.Errorf("plugin nem található a configban: %s", name)
 	}
-	// backup configról kapcsolás előtt
-	_ = os.WriteFile(cfgPath+".bak-plugins", data, 0600)
+	// backup configról kapcsolás előtt; ha a backup nem sikerül, nem írunk
+	if err := os.WriteFile(cfgPath+".bak-plugins", data, 0600); err != nil {
+		return fmt.Errorf("backup nem sikerült, config változatlan: %w", err)
+	}
 	newData := re.ReplaceAll(data, []byte("${1}"+val))
-	return os.WriteFile(cfgPath, newData, 0600)
+	// Atomikus írás: temp fájl + fsync + rename, félbemaradt írás nem
+	// hagyhat sérült configot.
+	tmp, err := os.CreateTemp("YnMConfig", ".ynm.yaml.tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(newData); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, cfgPath)
 }
 
 func (p *YnMApiPlugin) handlePlugins(w http.ResponseWriter, r *http.Request) {

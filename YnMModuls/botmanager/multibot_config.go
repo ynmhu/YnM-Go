@@ -3,6 +3,7 @@ package botmanager
 import (
 	"encoding/json"
 	"fmt"
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"regexp"
 	"sort"
 	"strings"
@@ -62,6 +63,14 @@ func (c ChannelConfig) IsEnabled() bool { return c.Enabled == nil || *c.Enabled 
 func boolPtr(v bool) *bool { return &v }
 
 func (cfg SlaveConfig) IsEnabled() bool { return cfg.Enabled == nil || *cfg.Enabled }
+
+// EffectiveConsoleChannel: console_channel, régi topic_channel fallbackkal.
+func (cfg SlaveConfig) EffectiveConsoleChannel() string {
+	if strings.TrimSpace(cfg.ConsoleChannel) != "" {
+		return strings.TrimSpace(cfg.ConsoleChannel)
+	}
+	return strings.TrimSpace(cfg.TopicChannel)
+}
 func (cfg SlaveConfig) UseTLS() bool {
 	if cfg.TLS != nil {
 		return *cfg.TLS
@@ -140,6 +149,12 @@ func validateSlaveConfig(name string, cfg SlaveConfig) error {
 	if cfg.TopicChannel != "" && !strings.HasPrefix(cfg.TopicChannel, "#") {
 		return fmt.Errorf("topic_channel must start with #")
 	}
+	if cfg.EffectiveConsoleChannel() == "" {
+		return fmt.Errorf("console csatorna kötelező: add meg a Console chan mezőt (pl. #YnM), enélkül a slave nem menthető és nem indul el")
+	}
+	if !strings.HasPrefix(cfg.EffectiveConsoleChannel(), "#") {
+		return fmt.Errorf("console csatorna # jellel kell kezdődjön (pl. #YnM)")
+	}
 	for _, ch := range cfg.DailyQuoteChannels {
 		n := strings.TrimSpace(ch)
 		if len(n) < 2 || (n[0] != '#' && n[0] != '&') || strings.ContainsAny(n, " \t\r\n,") {
@@ -170,6 +185,14 @@ func normalizeSlaveConfig(cfg *SlaveConfig) {
 		cfg.Channels[i].Name = strings.TrimSpace(cfg.Channels[i].Name)
 		cfg.Channels[i].Plugins = normalizeSwitchMap(cfg.Channels[i].Plugins)
 		cfg.Channels[i].Commands = normalizeSwitchMap(cfg.Channels[i].Commands)
+	}
+	cfg.ConsoleChannel = strings.TrimSpace(cfg.ConsoleChannel)
+	cfg.TopicChannel = strings.TrimSpace(cfg.TopicChannel)
+	if cfg.ConsoleChannel == "" {
+		cfg.ConsoleChannel = cfg.TopicChannel
+	}
+	if cfg.TopicChannel == "" {
+		cfg.TopicChannel = cfg.ConsoleChannel
 	}
 	cfg.Plugins = normalizeSwitchMap(cfg.Plugins)
 	cfg.Commands = normalizeSwitchMap(cfg.Commands)
@@ -224,6 +247,7 @@ type PublicSlaveConfig struct {
 	RememberHost        bool            `json:"remember_host"`
 	Language            string          `json:"language,omitempty"`
 	TopicChannel        string          `json:"topic_channel,omitempty"`
+	ConsoleChannel      string          `json:"console_channel,omitempty"`
 	TopicUpdateInterval string          `json:"topic_update_interval,omitempty"`
 	DailyQuoteChannels  []string        `json:"daily_quote_channels,omitempty"`
 	HasServerPassword   bool            `json:"has_server_password"`
@@ -239,6 +263,9 @@ type PublicSlaveConfig struct {
 	PID                 int             `json:"pid,omitempty"`
 	SocketConnected     bool            `json:"socket_connected"`
 	StartedAt           string          `json:"started_at,omitempty"`
+	DBSize              int64           `json:"db_size,omitempty"`
+	DBChannels          int             `json:"db_channels,omitempty"`
+	DBRights            int             `json:"db_rights,omitempty"`
 }
 
 func (bm *BotManagerPlugin) publicConfig(name string, cfg SlaveConfig) PublicSlaveConfig {
@@ -248,7 +275,7 @@ func (bm *BotManagerPlugin) publicConfig(name string, cfg SlaveConfig) PublicSla
 		Nickname: cfg.Nickname, Username: cfg.Username, Realname: cfg.Realname,
 		Channels: cfg.Channels, Plugins: cfg.Plugins, Commands: cfg.Commands,
 		RememberHost: cfg.RememberHostEnabled(), Language: cfg.Language,
-		TopicChannel: cfg.TopicChannel, TopicUpdateInterval: cfg.TopicUpdateInterval,
+		TopicChannel: cfg.TopicChannel, ConsoleChannel: cfg.EffectiveConsoleChannel(), TopicUpdateInterval: cfg.TopicUpdateInterval,
 		DailyQuoteChannels: cfg.DailyQuoteChannels,
 		HasServerPassword:  cfg.ServerPassword != "", SASLUser: cfg.SASLUser,
 		HasSASLPassword: cfg.SASLPass != "", NickServBot: cfg.NickServBot, NickServNick: cfg.NickServNick,
@@ -277,6 +304,8 @@ func (bm *BotManagerPlugin) publicConfig(name string, cfg SlaveConfig) PublicSla
 		}
 	}
 	bm.mutex.RUnlock()
+	info := YnMDb.SlaveDBInfoFor(bm.dataDir, name)
+	p.DBSize, p.DBChannels, p.DBRights = info.Size, len(info.Channels), info.Rights
 	return p
 }
 

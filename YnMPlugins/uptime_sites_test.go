@@ -73,12 +73,3 @@ func TestMp3ScannerStopIdempotent(t *testing.T) {
 	p.Stop()
 	p.Stop() // nem pánikolhat: close of closed channel
 }
-
-func TestNCTaskAuthError(t *testing.T) {
-	if !isNCTaskAuthError(errors.New("váratlan HTTP státusz 401: unauthorized")) {
-		t.Fatal("401 auth hibának számít")
-	}
-	if isNCTaskAuthError(errors.New("váratlan HTTP státusz 500")) {
-		t.Fatal("500 nem auth hiba")
-	}
-}
