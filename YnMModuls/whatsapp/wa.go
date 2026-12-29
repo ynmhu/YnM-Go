@@ -30,7 +30,7 @@ var blockedWhatsAppCommands = map[string]bool{
 var directReplyCommands = map[string]bool{
 	"szamla": true, "számla": true, "szamlak": true, "számlák": true, "viz": true, "víz": true,
 	"villany": true, "aram": true, "áram": true, "gaz": true, "gáz": true,
-	"kesz": true, "kész": true, "whoami": true, "web": true, "add": true,
+	"kesz": true, "kész": true, "whoami": true, "web": true, "add": true, "join": true,
 }
 
 // isYnmInfoText reports "!ynm info ..." — account data, so the
@@ -149,6 +149,9 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	}
 	targetChannel, isAllowed := p.cfg.channelForGroupJID(v.Info.Chat.String())
 	if !isAllowed {
+		// Private DM: only join-request answers and admin !join
+		// commands are handled; other DMs stay ignored.
+		p.handleWhatsAppDM(v)
 		return
 	}
 	senderPhone := extractPhoneNumberFromMessage(v)
@@ -245,8 +248,9 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	}
 	p.storeRecentMessage(v.Info.ID, displayName, targetChannel, text)
 
-	// !add carries a phone number: never relay it to IRC, only run it.
-	if isAddCommandText(plainText(msg)) {
+	// !add carries a phone number and !join replies carry phone/
+	// answer data: never relay them to IRC, only run them (DM reply).
+	if isAddCommandText(plainText(msg)) || isJoinCommandText(plainText(msg)) {
 		go p.dispatch(targetChannel, senderPhone, displayName, plainText(msg), true)
 		return
 	}
@@ -268,6 +272,60 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	go p.dispatch(targetChannel, senderPhone, displayName, plain, true)
 }
 
+// handleWhatsAppDM handles private messages only for join-request
+// screening: an applicant's answer to the trilingual question, or an
+// admin/owner !join command. Everything else in DM is ignored.
+func (p *Plugin) handleWhatsAppDM(v *events.Message) {
+	if v.Info.IsFromMe || v.Info.IsGroup {
+		return
+	}
+	if v.Info.Chat.Server != types.DefaultUserServer && v.Info.Chat.Server != types.HiddenUserServer {
+		return
+	}
+	msg := unwrapMessage(v.Message)
+	text := plainText(msg)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	senderPhone := ""
+	for _, jid := range []types.JID{v.Info.Sender, v.Info.SenderAlt, v.Info.Chat} {
+		if jid.Server == types.DefaultUserServer && jid.User != "" {
+			senderPhone = jid.User
+			break
+		}
+	}
+	if senderPhone == "" && v.Info.Sender.Server == types.HiddenUserServer && p.waClient != nil {
+		if pn, err := p.waClient.Store.LIDs.GetPNForLID(p.ctx, v.Info.Sender); err == nil && !pn.IsEmpty() {
+			senderPhone = pn.User
+		}
+	}
+	senderJIDs := []string{
+		v.Info.Sender.ToNonAD().String(),
+		v.Info.Chat.ToNonAD().String(),
+	}
+	if !v.Info.SenderAlt.IsEmpty() {
+		senderJIDs = append(senderJIDs, v.Info.SenderAlt.ToNonAD().String())
+	}
+
+	if isJoinCommandText(text) {
+		nick, account, hostmask := p.identityFor(senderPhone)
+		go func() {
+			reply, handled := p.handleJoinCommand(YnMIrC.Message{
+				Sender: hostmask, Nick: nick, Hostmask: hostmask,
+				Channel: "", Text: text, Source: "whatsapp",
+				SourceID: senderPhone, Account: account,
+			})
+			if handled && reply != "" {
+				if client := p.joinClientOrNil(); client != nil && client.IsConnected() {
+					_ = p.sendJoinDM(client, v.Info.Chat, reply)
+				}
+			}
+		}()
+		return
+	}
+	go p.handleJoinAnswerDM(senderJIDs, senderPhone, v.Info.PushName, text)
+}
+
 // dispatch runs one WhatsApp message through the bot's command
 // dispatch with the sender's mapped identity and sends the reply
 // back to WhatsApp (group, or DM for sensitive commands).
@@ -279,6 +337,15 @@ func (p *Plugin) dispatch(channel, senderPhone, displayName, text string, isComm
 		return
 	}
 	nick, account, hostmask := p.identityFor(senderPhone)
+	if isCommand && cmd == "join" {
+		reply, _ := p.handleJoinCommand(YnMIrC.Message{
+			Sender: hostmask, Nick: nick, Hostmask: hostmask,
+			Channel: channel, Text: text, Source: "whatsapp",
+			SourceID: senderPhone, Account: account,
+		})
+		p.sendReply(channel, senderPhone, reply, true)
+		return
+	}
 	if isCommand && cmd == "add" {
 		reply, _ := p.handleAddCommand(YnMIrC.Message{
 			Sender: hostmask, Nick: nick, Hostmask: hostmask,

@@ -90,6 +90,12 @@ type Plugin struct {
 	waClient *whatsmeow.Client
 	store    *sentStore
 
+	// Join-request screening (private store + group-admin state).
+	joinClient     joinWhatsAppClient
+	joinStore      *joinStore
+	joinAdminMutex sync.Mutex
+	joinGroupAdmin map[string]joinAdminState
+
 	recentMessages map[string]*recentMessage
 	messageMutex   sync.RWMutex
 
@@ -138,6 +144,7 @@ func New(cfg *Config, dispatcher Dispatcher) *Plugin {
 		queueWake:      make(chan struct{}, 1),
 		rateTracker:    make(map[string][]time.Time),
 		ircMsgTracker:  make(map[string]time.Time),
+		joinGroupAdmin: make(map[string]joinAdminState),
 		stopped:        make(chan struct{}),
 	}
 }
@@ -164,6 +171,7 @@ func (p *Plugin) Start() {
 		}
 		go p.sendQueueWorker()
 		go p.cleanupLoop()
+		go p.joinRequestLoop()
 		if p.waClient.Store.ID == nil {
 			log.Println("⚠️ WhatsApp: nincs tárolt session, párosítás kell (QR) — modul várakozik")
 			return
@@ -187,6 +195,9 @@ func (p *Plugin) Stop() {
 		if p.store != nil {
 			p.store.close()
 		}
+		if p.joinStore != nil {
+			p.joinStore.close()
+		}
 		log.Println("🛑 WhatsApp modul leállítva")
 	})
 }
@@ -207,6 +218,18 @@ func (p *Plugin) initWhatsApp() error {
 	}
 	p.store = store
 	p.store.cleanup()
+
+	if p.cfg.joinRequestsEnabled() {
+		joinStore, err := openJoinStore(p.cfg.JoinRequests.DBPath)
+		if err != nil {
+			return err
+		}
+		p.joinStore = joinStore
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			_ = os.Chmod(p.cfg.JoinRequests.DBPath+suffix, 0o600)
+		}
+		log.Println("WhatsApp join-request screening ready (!join list/approve/reject/status, admin/owner)")
+	}
 	log.Printf("WhatsApp sent-message store ready (%d stored messages)", store.count())
 
 	dbPath := p.cfg.DatabasePath
@@ -233,6 +256,7 @@ func (p *Plugin) initWhatsApp() error {
 	}
 	clientLog := waLog.Stdout("Client", "ERROR", true)
 	p.waClient = whatsmeow.NewClient(deviceStore, clientLog)
+	p.joinClient = joinClientAdapter{p.waClient}
 	p.waClient.AddEventHandler(p.handleWhatsAppMessage)
 	p.waClient.AddEventHandler(p.handleWhatsAppEvents)
 	return nil
@@ -324,6 +348,21 @@ func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 	// IRC channel/private and is never relayed to WhatsApp: it
 	// carries a phone number.
 	if reply, handled := p.handleAddCommand(msg); handled {
+		return reply
+	}
+	// !join (admin/owner join-request decisions) is never relayed to
+	// WhatsApp; the reply is private (phone/answer data). Decisions
+	// call WhatsApp, so answer asynchronously when a reply route exists.
+	if isJoinCommandText(msg.Text) {
+		if msg.ReplyFunc != nil {
+			go func() {
+				if reply, handled := p.handleJoinCommand(msg); handled && reply != "" {
+					msg.ReplyFunc(reply)
+				}
+			}()
+			return "📥 !join feldolgozás, a válasz privátban érkezik."
+		}
+		reply, _ := p.handleJoinCommand(msg)
 		return reply
 	}
 	channel := msg.Channel

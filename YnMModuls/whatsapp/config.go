@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -24,6 +25,20 @@ type Identity struct {
 	Account  string `yaml:"account"`
 	Nick     string `yaml:"nick"`
 	Hostmask string `yaml:"hostmask"`
+}
+
+// JoinRequestConfig controls WhatsApp group join-request screening:
+// pending requests get one private HU/RO/EN question, answers are
+// stored privately and an admin/owner decides with !join.
+type JoinRequestConfig struct {
+	// Enabled defaults to true when omitted.
+	Enabled *bool `yaml:"enabled"`
+	// PollSeconds between pending-request checks (default 45).
+	PollSeconds int `yaml:"poll_seconds"`
+	// ExpiryHours before an unanswered question expires (default 24).
+	ExpiryHours int `yaml:"expiry_hours"`
+	// DBPath is the private join-request store (0600).
+	DBPath string `yaml:"db_path"`
 }
 
 type TranscribeConfig struct {
@@ -68,6 +83,8 @@ type Config struct {
 		RateLimit        int  `yaml:"rate_limit"` // msgs/min/sender, 0 = off
 	} `yaml:"security"`
 
+	JoinRequests JoinRequestConfig `yaml:"join_requests"`
+
 	Transcribe TranscribeConfig `yaml:"transcribe"`
 
 	DebugBridge bool `yaml:"debug_bridge"`
@@ -103,6 +120,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if cfg.SentDBPath == "" {
 		cfg.SentDBPath = filepath.Join(filepath.Dir(cfg.DatabasePath), "sent_messages.db")
+	}
+	if cfg.JoinRequests.DBPath == "" {
+		cfg.JoinRequests.DBPath = filepath.Join(filepath.Dir(cfg.DatabasePath), "join_requests.db")
 	}
 	if len(cfg.GroupChannels) == 0 {
 		return nil, fmt.Errorf("whatsapp config: group_channels is empty")
@@ -206,4 +226,35 @@ func (c *Config) groupJIDForChannel(channel string) (string, bool) {
 func (c *Config) isMappedChannel(channel string) bool {
 	_, ok := c.groupJIDForChannel(channel)
 	return ok
+}
+
+// joinRequestsEnabled defaults to true: screening is on unless the
+// private config explicitly disables it.
+func (c *Config) joinRequestsEnabled() bool {
+	return c.JoinRequests.Enabled == nil || *c.JoinRequests.Enabled
+}
+
+func (c *Config) joinPollInterval() time.Duration {
+	seconds := c.JoinRequests.PollSeconds
+	if seconds <= 0 {
+		seconds = 45
+	}
+	if seconds < 15 {
+		seconds = 15
+	}
+	if seconds > 600 {
+		seconds = 600
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (c *Config) joinExpiry() time.Duration {
+	hours := c.JoinRequests.ExpiryHours
+	if hours <= 0 {
+		hours = 24
+	}
+	if hours > 168 {
+		hours = 168
+	}
+	return time.Duration(hours) * time.Hour
 }

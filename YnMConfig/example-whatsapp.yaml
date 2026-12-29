@@ -55,6 +55,19 @@ features:
   reactions: false
   relay_commands: true     # WhatsApp !parancsok a bot dispatchén át
 
+# Csatlakozási kérelmek szűrése (admin jóváhagyásos csoportoknál):
+# a bot privátban HU/RO/EN kérdést küld a jelentkezőnek (honnan
+# kapta a linket, miért akar csatlakozni), a választ privát DB-ben
+# tárolja, admint/ownert WhatsApp DM-ben értesít, döntés chaten:
+#   !join list | !join approve <id> | !join reject <id> | !join status
+# Feltétel: a bot száma csoportadmin legyen. Telefonszám/válasz csak
+# admin/owner privát válaszban és DM-ben látszik, logba nem kerül.
+join_requests:
+  enabled: true
+  poll_seconds: 45
+  expiry_hours: 24
+  db_path: "data/whatsapp/join_requests.db"
+
 security:
   validate_mentions: true
   rate_limit: 20           # üzenet/perc/küldő, 0 = kikapcsolva

@@ -16,4 +16,7 @@ func TestIsYnmInfoCommandPrivate(t *testing.T) {
 	if !isPrivateReplyCommand("!számlák") {
 		t.Error("bills must stay private")
 	}
+	if !isPrivateReplyCommand("!join list") {
+		t.Error("join requests (phone/answer data) must stay private")
+	}
 }

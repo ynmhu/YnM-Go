@@ -139,6 +139,7 @@ var commandList = []CommandCategory{
 		Name: "Admin parancsok", MinLevel: 3,
 		Commands: map[string]CommandInfo{
 			"!ok":             {Desc: "Filmkérés teljesítettnek jelölése: !ok <PIN>", MinLevel: 3},
+			"!join":           {Desc: "WhatsApp csatlakozási kérelmek (admin/owner, privát): !join list | !join approve <id> | !join reject <id> | !join status", MinLevel: 3},
 			"!del":            {Desc: "Filmkérés törlése: !del <PIN>", MinLevel: 3},
 			"!ping":           {Desc: "Bot ping válasz", MinLevel: 3},
 			"!pinghost":       {Desc: "Host pingelése: !pinghost <host>", MinLevel: 3},

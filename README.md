@@ -339,6 +339,12 @@ layer (`YnMDb/`), its own IRC client (`YnMIrC/`) and HU/EN/RO language files
   process): group↔channel relay with link previews, `!clear` revoke,
   commands run from WhatsApp with phone→account identity mapping and
   the same permissions as IRC, working even while IRC is down.
+  Join-request screening for admin-approval groups: applicants get one
+  private HU/RO/EN question (where did you get the invite link, why do
+  you want to join), answers are stored privately, admins/owner are
+  notified by WhatsApp DM and decide with `!join list|approve|reject|status`
+  (bot number must be a group admin; phone/answer only ever shown
+  privately to admin/owner).
   Private config `YnMConfig/whatsapp.yaml` (0600, gitignored — phone
   numbers/group IDs never enter the repo; see
   `YnMConfig/example-whatsapp.yaml`) (`enable_whatsapp`)

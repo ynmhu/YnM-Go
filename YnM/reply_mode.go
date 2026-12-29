@@ -16,7 +16,7 @@ var alwaysPrivateCommands = map[string]bool{
 	"forgetpass": true, "setmail": true, "addhost": true, "delhost": true,
 	"sessiondebug": true, "debugsession": true, "web": true,
 	"szamla": true, "számla": true, "szamlak": true, "számlák": true, "viz": true, "víz": true,
-	"villany": true, "aram": true, "áram": true, "gaz": true, "gáz": true, "kesz": true, "kész": true, "add": true,
+	"villany": true, "aram": true, "áram": true, "gaz": true, "gáz": true, "kesz": true, "kész": true, "add": true, "join": true,
 }
 
 var bareCommands = map[string]bool{
