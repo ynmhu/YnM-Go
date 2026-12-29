@@ -62,16 +62,25 @@ func TestFormatInfoDisplayWhatsAppSource(t *testing.T) {
 	defer func() { mappedGroupName = old }()
 
 	p := testInfoPlugin(t)
-	// Even the owner gets no IRC host and no phone on WhatsApp.
+	// Owner on WhatsApp: no IRC host/console/room names, but the
+	// mapped phone is shown in the private info reply.
 	out := p.formatInfoDisplay("whatsapp", "owner", testUserInfo(), "Not Set", testChannels)
-	for _, banned := range []string{"Host:", "izabella.ynm.hu", "#Csalad", "#csalad", "#magyar", "Console Channel", "40111111111", "WhatsApp:"} {
+	for _, banned := range []string{"Host:", "izabella.ynm.hu", "#Csalad", "#csalad", "#magyar", "Console Channel"} {
 		if strings.Contains(out, banned) {
-			t.Errorf("whatsapp info must not contain %q: %s", banned, out)
+			t.Errorf("whatsapp owner info must not contain %q: %s", banned, out)
 		}
 	}
-	for _, want := range []string{"Nick: Iza", "Groups:", "Család csoport: mod", "Magyar csoport: mod"} {
+	for _, want := range []string{"Nick: Iza", "Groups:", "Család csoport: mod", "Magyar csoport: mod", "WhatsApp: +40111111111"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("whatsapp info must contain %q: %s", want, out)
+			t.Errorf("whatsapp owner info must contain %q: %s", want, out)
+		}
+	}
+
+	// Non-owner roles on WhatsApp never see the phone.
+	for _, role := range []string{"admin", "mod", "vip", "user", ""} {
+		out := p.formatInfoDisplay("whatsapp", role, testUserInfo(), "Not Set", testChannels)
+		if strings.Contains(out, "40111111111") || strings.Contains(out, "WhatsApp:") {
+			t.Errorf("whatsapp %s info must hide phone: %s", role, out)
 		}
 	}
 }

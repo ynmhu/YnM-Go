@@ -31,14 +31,12 @@ import (
 
 // whatsappPhoneSuffix returns the " | WhatsApp: +<number>" info
 // field for targetNick from the private phone->account identity
-// mapping. Source-dependent (Márkus): the number is shown only on
-// an IRC info request by the owner, and only if a mapping exists.
-// On WhatsApp requests, and for admin/mod/vip/user requesters, the
-// field is omitted entirely. The reply itself is private.
+// mapping. The number is shown only to the owner (IRC or WhatsApp),
+// and only if a mapping exists. For admin/mod/vip/user requesters
+// the field is omitted entirely. The info reply itself is private,
+// so the number never appears in a channel or WhatsApp group.
 func (p *YnmAdminPlugin) whatsappPhoneSuffix(source, requesterRole, targetNick string) string {
-	if strings.EqualFold(source, "whatsapp") {
-		return ""
-	}
+	_ = source
 	if !strings.EqualFold(strings.TrimSpace(requesterRole), "owner") {
 		return ""
 	}
@@ -79,8 +77,8 @@ func channelDisplayName(source, channel string) string {
 // formatInfoDisplay builds the !ynm info line with source-dependent
 // fields: on WhatsApp requests the IRC host and console channel are
 // hidden and mapped channels show the real WhatsApp group name; the
-// WhatsApp phone number appears only for owner requests over IRC
-// (see whatsappPhoneSuffix).
+// WhatsApp phone number appears only for owner requests, on either
+// source, in the private info reply (see whatsappPhoneSuffix).
 func (p *YnmAdminPlugin) formatInfoDisplay(source, requesterRole string, info *YnMDb.UserInfo, passDisplay string, channelsRoles map[string]string) string {
 	isWhatsApp := strings.EqualFold(source, "whatsapp")
 	channels := make([]string, 0, len(channelsRoles))
