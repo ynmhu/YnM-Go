@@ -119,6 +119,18 @@ func (p *YnMApiPlugin) requireRoleOrLocalhost(handler http.HandlerFunc, allowedR
            strings.HasPrefix(remoteAddr, "[::1]:") ||
            strings.HasPrefix(remoteAddr, "localhost:") {
             
+            // Ha a localhost hivo (pl. a panel PHP) ervenyes session tokent
+            // kuld, az identitast abbol allitjuk be: a Bot Control
+            // owner-ellenorzese X-Username alapjan dont, enelkul a panel
+            // owner hivasa is 403-at kapott. Ervenyes token felulirja a
+            // kuldott X-Username fejlecet; token nelkul a regi localhost
+            // viselkedes marad (panel belso hivasok X-Username-szel).
+            if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+                if username := p.validateSessionToken(strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))); username != "" {
+                    r.Header.Set("X-Username", username)
+                }
+            }
+
             fmt.Printf("[YnMApI] ✅ Localhost bypass: %s %s\n", r.Method, r.URL.Path)
             handler(w, r)
             return
