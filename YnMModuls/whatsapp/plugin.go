@@ -369,6 +369,23 @@ func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 	if !p.cfg.isMappedChannel(channel) {
 		return ""
 	}
+	// !topic <szöveg> from IRC: post+pins in the mapped WhatsApp
+	// group (WhatsApp has no channel topic; the pin is its place).
+	if cmd := parseTopicCommand(msg.Text); cmd.isCommand {
+		if !p.topicScopeAllowed(msg) {
+			return "⛔ !topic: csak admin/owner használhatja."
+		}
+		if cmd.unpin || strings.TrimSpace(cmd.text) == "" {
+			return "📌 IRC-ről: !topic <szöveg> — kiírja és kitűzi a WhatsApp csoportban. Levenni WhatsAppon lehet reply + !unpin paranccsal."
+		}
+		go func() {
+			summary := p.executeTopicPin(channel, cmd, nil, msg.Nick)
+			if p.dispatcher != nil {
+				p.dispatcher.SendIRC(channel, summary)
+			}
+		}()
+		return ""
+	}
 	if p.dispatcher != nil && msg.Nick == p.dispatcher.BotNick() {
 		return "" // bot's own lines relay via RelayOutgoing
 	}
@@ -734,6 +751,13 @@ func (p *Plugin) sendToWhatsAppDirect(channel, senderNick, message string) error
 // sendWhatsAppText sends one message with mentions/link preview and
 // records it for !clear. originalText is used for URL/mention parsing.
 func (p *Plugin) sendWhatsAppText(jid types.JID, channel, senderNick, text, originalText string) error {
+	_, err := p.sendWhatsAppTextID(jid, channel, senderNick, text, originalText)
+	return err
+}
+
+// sendWhatsAppTextID is sendWhatsAppText plus the sent message ID
+// (needed to pin the bot's own topic message).
+func (p *Plugin) sendWhatsAppTextID(jid types.JID, channel, senderNick, text, originalText string) (string, error) {
 	mentions := p.parseMentions(originalText)
 	url := extractFirstURL(originalText)
 
@@ -776,7 +800,7 @@ func (p *Plugin) sendWhatsAppText(jid types.JID, channel, senderNick, text, orig
 	defer cancel()
 	resp, err := p.waClient.SendMessage(ctx, jid, msg)
 	if err != nil {
-		return fmt.Errorf("send to %s: %w", channel, err)
+		return "", fmt.Errorf("send to %s: %w", channel, err)
 	}
 	if resp.ID != "" && p.store != nil {
 		p.store.add(sentMessage{
@@ -785,7 +809,7 @@ func (p *Plugin) sendWhatsAppText(jid types.JID, channel, senderNick, text, orig
 		})
 		p.storeRecentMessage(resp.ID, senderNick, channel, originalText)
 	}
-	return nil
+	return resp.ID, nil
 }
 
 // sendReply delivers a command reply to the WhatsApp group, or as a

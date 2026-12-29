@@ -163,12 +163,20 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	msg := unwrapMessage(v.Message)
 
 	// Own messages (bridge account from a linked device): only
-	// !clear is honoured; everything else is ignored (loop guard).
+	// !clear and !topic/!unpin are honoured; everything else is
+	// ignored (loop guard).
 	if v.Info.IsFromMe {
 		if text := plainText(msg); text != "" {
 			if cmd := parseClearCommand(text); cmd.isCommand && cmd.valid {
 				log.Printf("!clear received from WhatsApp account in %s", targetChannel)
 				go p.executeClear(targetChannel, cmd)
+			} else if cmd := parseTopicCommand(text); cmd.isCommand {
+				log.Printf("!topic received from WhatsApp account in %s", targetChannel)
+				key := quotedMessageKey(msg, v.Info.Chat)
+				go func() {
+					summary := p.executeTopicPin(targetChannel, cmd, key, "")
+					p.sendReply(targetChannel, "", summary, false)
+				}()
 			}
 		}
 		return
@@ -189,6 +197,33 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 					}
 				}()
 			}
+			return
+		}
+	}
+
+	// !topic / !unpin from a WhatsApp admin/owner: pin/unpin in the
+	// group (reply quotes the target, or text is posted+pinned).
+	// Not relayed to IRC as a command; the summary goes to both.
+	if text := plainText(msg); text != "" {
+		if cmd := parseTopicCommand(text); cmd.isCommand {
+			nick, account, hostmask := p.identityFor(senderPhone)
+			ircMsg := YnMIrC.Message{
+				Sender: hostmask, Nick: nick, Hostmask: hostmask,
+				Channel: targetChannel, Text: text, Source: "whatsapp",
+				SourceID: senderPhone, Account: account,
+			}
+			if !p.topicScopeAllowed(ircMsg) {
+				p.sendReply(targetChannel, senderPhone, "⛔ !topic: csak admin/owner használhatja.", true)
+				return
+			}
+			key := quotedMessageKey(msg, v.Info.Chat)
+			go func() {
+				summary := p.executeTopicPin(targetChannel, cmd, key, nick)
+				p.sendReply(targetChannel, senderPhone, summary, false)
+				if p.dispatcher != nil {
+					p.dispatcher.SendIRC(targetChannel, summary)
+				}
+			}()
 			return
 		}
 	}
