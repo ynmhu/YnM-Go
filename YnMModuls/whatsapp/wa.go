@@ -365,6 +365,11 @@ func (p *Plugin) handleWhatsAppDM(v *events.Message) {
 // dispatch with the sender's mapped identity and sends the reply
 // back to WhatsApp (group, or DM for sensitive commands).
 func (p *Plugin) dispatch(channel, senderPhone, displayName, text string, isCommand bool) {
+	if isCommand {
+		// "Bot is typing" in the group while the command runs; the
+		// reply (group or private DM) clears it.
+		p.sendTypingGroup(channel)
+	}
 	cmd := commandName(text)
 	if isCommand && blockedWhatsAppCommands[cmd] {
 		p.sendReply(channel, senderPhone,

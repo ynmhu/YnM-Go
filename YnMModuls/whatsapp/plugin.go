@@ -112,6 +112,10 @@ type Plugin struct {
 	rateTracker map[string][]time.Time
 	rateMutex   sync.Mutex
 
+	// Private-reply group warning throttle (channel+phone -> last).
+	privateWarnMutex sync.Mutex
+	privateWarnLast  map[string]time.Time
+
 	ircMsgTracker map[string]time.Time
 	trackerMutex  sync.Mutex
 
@@ -134,18 +138,19 @@ type Plugin struct {
 func New(cfg *Config, dispatcher Dispatcher) *Plugin {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Plugin{
-		cfg:            cfg,
-		cfgPath:        DefaultConfigPath,
-		dispatcher:     dispatcher,
-		ctx:            ctx,
-		cancel:         cancel,
-		recentMessages: make(map[string]*recentMessage),
-		previewCache:   make(map[string]*previewCacheEntry),
-		queueWake:      make(chan struct{}, 1),
-		rateTracker:    make(map[string][]time.Time),
-		ircMsgTracker:  make(map[string]time.Time),
-		joinGroupAdmin: make(map[string]joinAdminState),
-		stopped:        make(chan struct{}),
+		cfg:             cfg,
+		cfgPath:         DefaultConfigPath,
+		dispatcher:      dispatcher,
+		ctx:             ctx,
+		cancel:          cancel,
+		recentMessages:  make(map[string]*recentMessage),
+		previewCache:    make(map[string]*previewCacheEntry),
+		queueWake:       make(chan struct{}, 1),
+		rateTracker:     make(map[string][]time.Time),
+		privateWarnLast: make(map[string]time.Time),
+		ircMsgTracker:   make(map[string]time.Time),
+		joinGroupAdmin:  make(map[string]joinAdminState),
+		stopped:         make(chan struct{}),
 	}
 }
 
@@ -594,6 +599,9 @@ func (p *Plugin) parseMentions(message string) []string {
 		var phone string
 		if _, exists := p.cfg.Contacts[mentioned]; exists {
 			phone = mentioned
+		} else if isPhoneNumber(mentioned) {
+			// Raw WhatsApp mention format: @<phone number>.
+			phone = mentioned
 		} else if number, exists := p.phoneByNick(mentioned); exists {
 			phone = number
 		}
@@ -812,13 +820,92 @@ func (p *Plugin) sendWhatsAppTextID(jid types.JID, channel, senderNick, text, or
 	return resp.ID, nil
 }
 
+// isPhoneNumber reports a bare international phone number (digits
+// only, plausible length) as used in WhatsApp @mentions.
+func isPhoneNumber(s string) bool {
+	if len(s) < 7 || len(s) > 15 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// privateReplyWarning is the bold red group notice posted when a
+// group command's answer went as a private (secret) DM instead.
+// WhatsApp has no red text; the red circle + warning sign carry it,
+// *...* is WhatsApp bold, and @<phone> is a real mention.
+func privateReplyWarning(phone string) string {
+	return "🔴⚠️ @" + phone + " *Privát üzenetben válaszoltam, mert titkos információkat tartalmaz.*"
+}
+
+// privateWarnCooldown stops multi-line / multi-reply secret answers
+// from repeating the group warning for the same person.
+const privateWarnCooldown = 30 * time.Second
+
+func (p *Plugin) shouldWarnPrivateReply(channel, phone string, now time.Time) bool {
+	if channel == "" || phone == "" {
+		return false
+	}
+	p.privateWarnMutex.Lock()
+	defer p.privateWarnMutex.Unlock()
+	if p.privateWarnLast == nil {
+		p.privateWarnLast = make(map[string]time.Time)
+	}
+	key := channel + "|" + phone
+	if last, ok := p.privateWarnLast[key]; ok && now.Sub(last) < privateWarnCooldown {
+		return false
+	}
+	p.privateWarnLast[key] = now
+	return true
+}
+
+// sendTyping shows the "typing..." indicator in one WhatsApp chat.
+// Sending the actual message clears it; WhatsApp also expires it on
+// its own, so no explicit paused presence is needed.
+func (p *Plugin) sendTyping(jid types.JID) {
+	if p.waClient == nil || !p.waClient.IsConnected() || jid.IsEmpty() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
+	defer cancel()
+	_ = p.waClient.SendChatPresence(ctx, jid, types.ChatPresenceComposing, types.ChatPresenceMediaText)
+}
+
+// sendTypingGroup shows typing in the WhatsApp group mapped to an
+// IRC channel (where the command was written).
+func (p *Plugin) sendTypingGroup(channel string) {
+	jidStr, ok := p.cfg.groupJIDForChannel(channel)
+	if !ok {
+		return
+	}
+	if jid, err := types.ParseJID(jidStr); err == nil {
+		p.sendTyping(jid)
+	}
+}
+
+// sendTypingDM shows typing in the sender's private chat, where a
+// secret reply is about to land.
+func (p *Plugin) sendTypingDM(phone string) {
+	if phone == "" {
+		return
+	}
+	p.sendTyping(types.NewJID(phone, types.DefaultUserServer))
+}
+
 // sendReply delivers a command reply to the WhatsApp group, or as a
-// direct message for sensitive commands (bills, account).
+// direct message for sensitive commands (bills, account). A direct
+// (secret) reply also posts a bold red warning into the group,
+// mentioning who asked, so the group sees why nothing appeared.
 func (p *Plugin) sendReply(channel, senderPhone, text string, direct bool) {
 	if text == "" {
 		return
 	}
 	if direct && senderPhone != "" {
+		p.sendTypingDM(senderPhone)
 		jid := types.NewJID(senderPhone, types.DefaultUserServer)
 		for _, line := range strings.Split(text, "\n") {
 			line = strings.TrimSpace(line)
@@ -829,8 +916,12 @@ func (p *Plugin) sendReply(channel, senderPhone, text string, direct bool) {
 				log.Printf("WhatsApp direct reply failed (%s): %v", channel, err)
 			}
 		}
+		if p.shouldWarnPrivateReply(channel, senderPhone, time.Now()) {
+			p.sendToWhatsApp(channel, "", privateReplyWarning(senderPhone))
+		}
 		return
 	}
+	p.sendTypingGroup(channel)
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {

@@ -4,6 +4,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExtractFirstURL(t *testing.T) {
@@ -161,5 +162,49 @@ func TestIsYnmInfoText(t *testing.T) {
 		if isYnmInfoText(text) {
 			t.Errorf("isYnmInfoText(%q) = true", text)
 		}
+	}
+}
+
+func TestPrivateReplyWarning(t *testing.T) {
+	got := privateReplyWarning("40700000000")
+	for _, want := range []string{"🔴", "⚠️", "@40700000000", "*Privát üzenetben válaszoltam, mert titkos információkat tartalmaz.*"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("privateReplyWarning = %q, missing %q", got, want)
+		}
+	}
+}
+
+func TestShouldWarnPrivateReplyCooldown(t *testing.T) {
+	p := &Plugin{}
+	now := time.Now()
+	if !p.shouldWarnPrivateReply("#magyar", "40700000000", now) {
+		t.Fatal("first warning should go out")
+	}
+	if p.shouldWarnPrivateReply("#magyar", "40700000000", now.Add(time.Second)) {
+		t.Fatal("repeat within cooldown should be suppressed")
+	}
+	if !p.shouldWarnPrivateReply("#magyar", "40711111111", now.Add(time.Second)) {
+		t.Fatal("another person should still get a warning")
+	}
+	if !p.shouldWarnPrivateReply("#csalad", "40700000000", now.Add(time.Second)) {
+		t.Fatal("another channel should still get a warning")
+	}
+	if !p.shouldWarnPrivateReply("#magyar", "40700000000", now.Add(privateWarnCooldown+time.Second)) {
+		t.Fatal("warning should go out again after cooldown")
+	}
+	if p.shouldWarnPrivateReply("", "40700000000", now) || p.shouldWarnPrivateReply("#magyar", "", now) {
+		t.Fatal("empty channel/phone must not warn")
+	}
+}
+
+func TestParseMentionsRawPhone(t *testing.T) {
+	p := &Plugin{cfg: &Config{Contacts: map[string]string{"40722222222": "Betti"}}}
+	got := p.parseMentions("🔴⚠️ @40700000000 *Privát üzenetben válaszoltam* @Betti")
+	want := []string{"40700000000@s.whatsapp.net", "40722222222@s.whatsapp.net"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("parseMentions = %v, want %v", got, want)
+	}
+	if isPhoneNumber("Betti") || isPhoneNumber("123") || !isPhoneNumber("40700000000") {
+		t.Error("isPhoneNumber wrong")
 	}
 }
