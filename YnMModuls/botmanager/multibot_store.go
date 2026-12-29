@@ -149,6 +149,9 @@ func (bm *BotManagerPlugin) upsertBot(name string, cfg SlaveConfig, createOnly b
 	if err := validateSlaveConfig(name, cfg); err != nil {
 		return PublicSlaveConfig{}, err
 	}
+	if err := bm.slaveChannelConflictError(name, cfg); err != nil {
+		return PublicSlaveConfig{}, err
+	}
 	bm.mutex.Lock()
 	defer bm.mutex.Unlock()
 	old, exists := bm.config.Slaves[name]

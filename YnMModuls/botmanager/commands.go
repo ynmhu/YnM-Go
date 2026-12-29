@@ -588,6 +588,9 @@ func (bm *BotManagerPlugin) cmdStart(channel, name string) {
 }
 
 func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error {
+	if err := bm.slaveChannelConflictError(name, cfg); err != nil {
+		return err
+	}
 	if cfg.EffectiveConsoleChannel() == "" {
 		return fmt.Errorf("slave '%s' nem indul el: nincs console csatornája beállítva — állítsd be a panel Multi-bot menüjében (Console chan, pl. #YnM)", name)
 	}

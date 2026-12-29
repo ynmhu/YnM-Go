@@ -250,6 +250,9 @@ func (bm *BotManagerPlugin) Start() {
 	// ✅ ÚJ: Health check goroutine
 	go bm.healthCheckLoop()
 
+	for _, conflict := range bm.allChannelConflicts() {
+		log.Printf("⚠️ Csatorna-ütközés: %s", conflict)
+	}
 	bm.autoStartSlaves()
 
 	//log.Printf("✅ [BOTMANAGER] Start() befejezve")

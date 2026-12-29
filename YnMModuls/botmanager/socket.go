@@ -187,6 +187,10 @@ func (bm *BotManagerPlugin) processSlaveMessage(conn net.Conn, message string) {
 			}
 		}
 
+		if bm.slaveDispatchBlocked(msg.BotName, channel) {
+			log.Printf("🔇 Slave help eldobva (csatorna-kizárólagosság): %s %s", msg.BotName, channel)
+			return
+		}
 		log.Printf("📖 Help request from slave: %s (channel: %s, user: %s, for_slave: %v)",
 			msg.BotName, channel, user, forSlave)
 
@@ -246,6 +250,10 @@ func (bm *BotManagerPlugin) processSlaveMessage(conn net.Conn, message string) {
 			log.Printf("⚠️ Response is empty - user has no permission or command not found")
 		}
 	case "message":
+		if bm.slaveDispatchBlocked(msg.BotName, msg.Channel) {
+			log.Printf("🔇 Slave üzenet eldobva (csatorna-kizárólagosság, a fő bot vagy másik slave az elsődleges): %s %s", msg.BotName, msg.Channel)
+			return
+		}
 		log.Printf("📩 [%s/%s] %s: %s",
 			msg.BotName, msg.Channel, msg.User, redactLogin(msg.Message))
 
