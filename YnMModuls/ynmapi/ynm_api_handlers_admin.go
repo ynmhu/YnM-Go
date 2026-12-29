@@ -20,7 +20,33 @@ import (
 	"strings"
     "crypto/md5"
     "encoding/hex"
+
+    "git.ynm.hu/markus/YnM-Go/YnMModuls/whatsapp"
 )
+
+// whatsappPhoneForNick returns the WhatsApp phone mapped to nick.
+// Private data: only call for admin/owner callers, never log it.
+func whatsappPhoneForNick(nick string) (string, bool) {
+    if plugin := whatsapp.Console(); plugin != nil {
+        return plugin.PhoneForNick(nick)
+    }
+    return whatsapp.LookupPhoneForNick(whatsapp.DefaultConfigPath, nick)
+}
+
+// normalizeWhatsAppPhoneInput strips formatting, returns digits only.
+func normalizeWhatsAppPhoneInput(s string) (string, bool) {
+    var b strings.Builder
+    for _, r := range s {
+        if r >= '0' && r <= '9' {
+            b.WriteRune(r)
+        }
+    }
+    digits := strings.TrimPrefix(b.String(), "00")
+    if len(digits) < 7 || len(digits) > 15 {
+        return "", false
+    }
+    return digits, true
+}
 
 func (p *YnMApiPlugin) handleStats(w http.ResponseWriter, r *http.Request) {
     w.Header().Set("Content-Type", "application/json")
@@ -94,6 +120,10 @@ func (p *YnMApiPlugin) handleUsersList(w http.ResponseWriter, r *http.Request) {
         LastSeen  string `json:"last_seen"`
         LastLogin string `json:"last_login"`
         Invites   int    `json:"invites"`
+        // WhatsAppPhone/Hostmask only filled for admin/owner callers.
+        WhatsAppPhone    string `json:"whatsapp_phone,omitempty"`
+        WhatsAppHostmask string `json:"whatsapp_hostmask,omitempty"`
+        ChannelRoles     string `json:"channel_roles,omitempty"`
     }
     
     username := r.Header.Get("X-Username")
@@ -170,6 +200,34 @@ func (p *YnMApiPlugin) handleUsersList(w http.ResponseWriter, r *http.Request) {
         users = append(users, u)
     }
 
+    // Channel roles per nick (#magyar: mod | #csalad: vip).
+    if chanRows, err := db.Query(`SELECT nick, channel, role FROM channel_users ORDER BY channel`); err == nil {
+        rolesByNick := map[string][]string{}
+        for chanRows.Next() {
+            var cnick, channel, crole string
+            if err := chanRows.Scan(&cnick, &channel, &crole); err == nil {
+                key := strings.ToLower(cnick)
+                rolesByNick[key] = append(rolesByNick[key], channel+": "+crole)
+            }
+        }
+        chanRows.Close()
+        for i := range users {
+            if parts := rolesByNick[strings.ToLower(users[i].Nick)]; len(parts) > 0 {
+                users[i].ChannelRoles = strings.Join(parts, " | ")
+            }
+        }
+    }
+
+    // WhatsApp phone is private: admin/owner callers only.
+    if effectiveRole == "admin" || effectiveRole == "owner" {
+        for i := range users {
+            if phone, ok := whatsappPhoneForNick(users[i].Nick); ok {
+                users[i].WhatsAppPhone = "+" + phone
+                users[i].WhatsAppHostmask = "*!*@" + phone + ".whatsapp"
+            }
+        }
+    }
+
     fmt.Printf("[YnMApi] ✅ Loaded %d users\n", len(users))
 
     w.Header().Set("Content-Type", "application/json")
@@ -226,10 +284,45 @@ func (p *YnMApiPlugin) handleUsersAdd(w http.ResponseWriter, r *http.Request) {
         return
     }
     
+    // Optional WhatsApp binding (panel equivalent of !add).
+    // Phone numbers are private: only admin/owner may set one.
+    whatsappPhone, _ := reqData["whatsapp_phone"].(string)
+    whatsappPhone = strings.TrimSpace(whatsappPhone)
+    if whatsappPhone != "" {
+        if callerRole != "admin" && callerRole != "owner" {
+            sendJSON(w, http.StatusForbidden, map[string]interface{}{
+                "success": false,
+                "error":   "WhatsApp telefonszámot csak admin/owner köthet felhasználóhoz",
+            })
+            return
+        }
+        digits, ok := normalizeWhatsAppPhoneInput(whatsappPhone)
+        if !ok {
+            sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+                "success": false,
+                "error":   "Érvénytelen WhatsApp telefonszám (országhívóval, pl. +407...)",
+            })
+            return
+        }
+        whatsappPhone = digits
+        if whatsapp.Console() == nil {
+            sendJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
+                "success": false,
+                "error":   "WhatsApp modul nem fut, a szám most nem köthető",
+            })
+            return
+        }
+        // WhatsApp-only user: synthetic hostmask stands in for IRC.
+        if !hostmaskOk || hostmask == "" {
+            hostmask = "*!*@" + whatsappPhone + ".whatsapp"
+            hostmaskOk = true
+        }
+    }
+
     if !hostmaskOk || hostmask == "" {
         sendJSON(w, http.StatusBadRequest, map[string]interface{}{
             "success": false,
-            "error":   "Hostmask is required",
+            "error":   "Hostmask is required (vagy adj meg WhatsApp telefonszámot)",
         })
         return
     }
@@ -259,6 +352,14 @@ func (p *YnMApiPlugin) handleUsersAdd(w http.ResponseWriter, r *http.Request) {
         role = r
     }
     
+    if whatsappPhone != "" && strings.EqualFold(role, "owner") {
+        sendJSON(w, http.StatusForbidden, map[string]interface{}{
+            "success": false,
+            "error":   "Owner WhatsApp kötése panelről nem adható meg",
+        })
+        return
+    }
+
     lang := "en"
     if l, ok := reqData["lang"].(string); ok && l != "" {
         lang = l
@@ -312,6 +413,18 @@ func (p *YnMApiPlugin) handleUsersAdd(w http.ResponseWriter, r *http.Request) {
     
     // 8. Get new user ID
     userID, _ := result.LastInsertId()
+
+    // 8b. WhatsApp binding, if a phone number was given.
+    if whatsappPhone != "" {
+        if err := whatsapp.Console().LinkUser(nick, whatsappPhone, role, username); err != nil {
+            sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
+                "success": false,
+                "error":   "Felhasználó létrejött, de a WhatsApp kötés hibázott: " + err.Error(),
+                "user_id": userID,
+            })
+            return
+        }
+    }
     
     // 9. Audit log
     p.logAudit(username, "USER_ADDED", r.RemoteAddr, 
@@ -352,6 +465,34 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
     if err := json.NewDecoder(r.Body).Decode(&updateData); err != nil {
         http.Error(w, "Invalid JSON", http.StatusBadRequest)
         return
+    }
+
+    // WhatsApp binding change (panel equivalent of !add / !add del).
+    // Present-but-empty whatsapp_phone unlinks. Private data:
+    // only admin/owner callers may view or change it.
+    whatsappPhoneRaw, whatsappPhonePresent := updateData["whatsapp_phone"].(string)
+    var targetNick, targetRole string
+    if whatsappPhonePresent {
+        caller := r.Header.Get("X-Username")
+        callerRole := p.GetUserEffectiveRole(caller)
+        if callerRole != "admin" && callerRole != "owner" {
+            http.Error(w, "WhatsApp telefonszámot csak admin/owner módosíthat", http.StatusForbidden)
+            return
+        }
+        if err := db.QueryRow("SELECT nick, role FROM users WHERE id = ?", userID).Scan(&targetNick, &targetRole); err != nil {
+            http.Error(w, "User not found", http.StatusNotFound)
+            return
+        }
+        if strings.TrimSpace(whatsappPhoneRaw) != "" {
+            if _, ok := normalizeWhatsAppPhoneInput(whatsappPhoneRaw); !ok {
+                http.Error(w, "Érvénytelen WhatsApp telefonszám (országhívóval, pl. +407...)", http.StatusBadRequest)
+                return
+            }
+            if whatsapp.Console() == nil {
+                http.Error(w, "WhatsApp modul nem fut, a szám most nem köthető", http.StatusServiceUnavailable)
+                return
+            }
+        }
     }
     
     // Build UPDATE query dynamically
@@ -444,29 +585,63 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
         argCount++
     }
     
-    if len(setClauses) == 0 {
+    if len(setClauses) == 0 && !whatsappPhonePresent {
         http.Error(w, "No fields to update", http.StatusBadRequest)
         return
     }
-    
-    // Add user ID as last parameter
-    args = append(args, userID)
-    
-    // Execute UPDATE
-    query := fmt.Sprintf("UPDATE users SET %s WHERE id = $%d", 
-        strings.Join(setClauses, ", "), argCount)
-    
-    result, err := db.Exec(query, args...)
-    if err != nil {
-        fmt.Printf("[YnMApi] ❌ Update error: %v\n", err)
-        http.Error(w, err.Error(), http.StatusInternalServerError)
-        return
+
+    if len(setClauses) > 0 {
+        // Add user ID as last parameter
+        args = append(args, userID)
+
+        // Execute UPDATE
+        query := fmt.Sprintf("UPDATE users SET %s WHERE id = $%d",
+            strings.Join(setClauses, ", "), argCount)
+
+        result, err := db.Exec(query, args...)
+        if err != nil {
+            fmt.Printf("[YnMApi] ❌ Update error: %v\n", err)
+            http.Error(w, err.Error(), http.StatusInternalServerError)
+            return
+        }
+
+        rowsAffected, _ := result.RowsAffected()
+        if rowsAffected == 0 {
+            http.Error(w, "User not found", http.StatusNotFound)
+            return
+        }
     }
-    
-    rowsAffected, _ := result.RowsAffected()
-    if rowsAffected == 0 {
-        http.Error(w, "User not found", http.StatusNotFound)
-        return
+
+    // Apply the WhatsApp binding change, if any. Unchanged number
+    // is a no-op (the edit form always sends the field).
+    if whatsappPhonePresent {
+        plugin := whatsapp.Console()
+        currentPhone, _ := whatsappPhoneForNick(targetNick)
+        newDigits, _ := normalizeWhatsAppPhoneInput(whatsappPhoneRaw)
+        if newDigits == currentPhone {
+            // no change
+        } else if strings.EqualFold(targetRole, "owner") {
+            http.Error(w, "Owner WhatsApp kötése panelről nem módosítható", http.StatusForbidden)
+            return
+        } else if strings.TrimSpace(whatsappPhoneRaw) == "" {
+            if plugin != nil {
+                if _, linked := plugin.PhoneForNick(targetNick); linked {
+                    if err := plugin.UnlinkUser(targetNick); err != nil {
+                        http.Error(w, "WhatsApp kötés törlése hibázott: "+err.Error(), http.StatusInternalServerError)
+                        return
+                    }
+                }
+            }
+        } else {
+            role := targetRole
+            if newRole, ok := updateData["role"].(string); ok && newRole != "" {
+                role = newRole
+            }
+            if err := plugin.LinkUser(targetNick, whatsappPhoneRaw, role, r.Header.Get("X-Username")); err != nil {
+                http.Error(w, "WhatsApp kötés hibázott: "+err.Error(), http.StatusInternalServerError)
+                return
+            }
+        }
     }
     
     fmt.Printf("[YnMApi] ✅ User %s updated successfully\n", userID)

@@ -142,14 +142,59 @@ func (p *Plugin) handleAddCommand(msg YnMIrC.Message) (reply string, handled boo
 	return p.addUpsert(nick, phone, role, msg.Nick), true
 }
 
+// PhoneForNick returns the WhatsApp phone mapped to nick, if any.
+// Private data: callers must gate it (admin/owner only), never log it.
+func (p *Plugin) PhoneForNick(nick string) (string, bool) {
+	p.cfgMutex.Lock()
+	defer p.cfgMutex.Unlock()
+	return p.cfg.PhoneForNick(nick)
+}
+
+// LinkUser binds a WhatsApp phone number to a YnM account with the
+// given role — the panel equivalent of !add. Phone input may carry
+// +, spaces or dashes. The number is never logged.
+func (p *Plugin) LinkUser(nick, phoneInput, role, addedBy string) error {
+	if !validAddNick(nick) {
+		return fmt.Errorf("érvénytelen nick")
+	}
+	role, ok := normalizeAddRole(role)
+	if !ok {
+		return fmt.Errorf("ismeretlen jog (user|vip|mod|operator|admin)")
+	}
+	phone, ok := normalizePhoneInput(phoneInput)
+	if !ok {
+		return fmt.Errorf("érvénytelen WhatsApp telefonszám (országhívóval, pl. +407...)")
+	}
+	_, err := p.upsert(nick, phone, role, addedBy)
+	return err
+}
+
+// UnlinkUser removes the WhatsApp binding of nick — panel !add del.
+func (p *Plugin) UnlinkUser(nick string) error {
+	return p.deleteLink(nick)
+}
+
 func (p *Plugin) addUpsert(nick, phone, role, addedBy string) string {
+	prevRole, err := p.upsert(nick, phone, role, addedBy)
+	if err != nil {
+		return "⛔ !add: " + err.Error()
+	}
+	if prevRole != "" && !strings.EqualFold(prevRole, role) {
+		return fmt.Sprintf("✅ %s mentve: %s → %s jog. WhatsAppon a telefonszáma alapján ismeri fel a bot.",
+			nick, roleDisplayName(strings.ToLower(prevRole)), roleDisplayName(role))
+	}
+	return fmt.Sprintf("✅ %s mentve: %s jog. WhatsAppon a telefonszáma alapján ismeri fel a bot.",
+		nick, roleDisplayName(role))
+}
+
+func (p *Plugin) upsert(nick, phone, role, addedBy string) (string, error) {
 	p.cfgMutex.Lock()
 	defer p.cfgMutex.Unlock()
 
 	hostmask := whatsappHostmask(phone)
 	prevRole, err := p.dispatcher.UpsertWhatsAppUser(nick, hostmask, role, addedBy)
 	if err != nil {
-		return "⛔ !add: " + err.Error()
+		return "", err
 	}
 	// One phone -> one nick, one nick -> one phone: drop stale links.
 	for otherPhone, id := range p.cfg.Identities {
@@ -167,27 +212,29 @@ func (p *Plugin) addUpsert(nick, phone, role, addedBy string) string {
 	p.cfg.Contacts[phone] = nick
 	p.cfg.NickToJID[nick] = phone + "@s.whatsapp.net"
 	if err := p.saveConfigLocked(); err != nil {
-		return "⚠️ " + nick + " joga mentve (" + roleDisplayName(role) +
-			"), de a WhatsApp config mentése hibázott: " + err.Error()
+		return prevRole, fmt.Errorf("%s joga mentve (%s), de a WhatsApp config mentése hibázott: %w",
+			nick, roleDisplayName(role), err)
 	}
-	if prevRole != "" && !strings.EqualFold(prevRole, role) {
-		return fmt.Sprintf("✅ %s mentve: %s → %s jog. WhatsAppon a telefonszáma alapján ismeri fel a bot.",
-			nick, roleDisplayName(strings.ToLower(prevRole)), roleDisplayName(role))
-	}
-	return fmt.Sprintf("✅ %s mentve: %s jog. WhatsAppon a telefonszáma alapján ismeri fel a bot.",
-		nick, roleDisplayName(role))
+	return prevRole, nil
 }
 
 func (p *Plugin) addDelete(nick string) string {
+	if err := p.deleteLink(nick); err != nil {
+		return "⛔ !add del: " + err.Error()
+	}
+	return "✅ " + nick + " WhatsApp kötése és joga törölve (sima user, nincs joga)."
+}
+
+func (p *Plugin) deleteLink(nick string) error {
 	p.cfgMutex.Lock()
 	defer p.cfgMutex.Unlock()
 
 	phone, found := p.cfg.PhoneForNick(nick)
 	if !found {
-		return "⛔ !add del: " + nick + " nincs WhatsApp számhoz kötve."
+		return fmt.Errorf("%s nincs WhatsApp számhoz kötve", nick)
 	}
 	if err := p.dispatcher.RemoveWhatsAppUser(nick, whatsappHostmask(phone)); err != nil {
-		return "⛔ !add del: " + err.Error()
+		return err
 	}
 	delete(p.cfg.Identities, phone)
 	delete(p.cfg.Contacts, phone)
@@ -197,9 +244,9 @@ func (p *Plugin) addDelete(nick string) string {
 		}
 	}
 	if err := p.saveConfigLocked(); err != nil {
-		return "⚠️ " + nick + " joga törölve, de a WhatsApp config mentése hibázott: " + err.Error()
+		return fmt.Errorf("%s joga törölve, de a WhatsApp config mentése hibázott: %w", nick, err)
 	}
-	return "✅ " + nick + " WhatsApp kötése és joga törölve (sima user, nincs joga)."
+	return nil
 }
 
 func (p *Plugin) addListReply() string {
