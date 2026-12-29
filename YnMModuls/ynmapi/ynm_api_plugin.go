@@ -311,6 +311,7 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	// ===== PUBLIC ENDPOINTS =====
 	mux.HandleFunc("/", p.handleRootPage)
 	mux.HandleFunc(botPrefix+"/auth", corsHandler(p.handleAuth))
+	mux.HandleFunc(botPrefix+"/auth/oauth", corsHandler(p.handleAuthOAuth)) // loopback-only, panel OAuth
 	mux.HandleFunc(botPrefix+"/status", corsHandler(p.handleStatus))
 	mux.HandleFunc(botPrefix+"/bot-stats", corsHandler(p.handleBotStats))
 	mux.HandleFunc(botPrefix+"/uptime", corsHandler(p.handleUptime))

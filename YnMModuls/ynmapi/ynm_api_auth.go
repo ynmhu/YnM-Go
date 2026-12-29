@@ -16,6 +16,7 @@ import (
     "database/sql"
     "encoding/json"
     "fmt"
+    "net"
     "net/http"
     "strings"
     "time"
@@ -67,6 +68,84 @@ func (p *YnMApiPlugin) handleAuth(w http.ResponseWriter, r *http.Request) {
         w.WriteHeader(http.StatusUnauthorized)
     }
     json.NewEncoder(w).Encode(response)
+}
+
+// isLoopbackRemoteAddr: csak valódi loopback forrás (RemoteAddr alapján,
+// X-Forwarded-For szándékosan nem számít).
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+    host, _, err := net.SplitHostPort(remoteAddr)
+    if err != nil {
+        host = remoteAddr
+    }
+    host = strings.Trim(host, "[]")
+    ip := net.ParseIP(host)
+    return ip != nil && ip.IsLoopback()
+}
+
+// handleAuthOAuth: Authentik OAuth belépés a panel PHP felől.
+// CSAK loopbackról hívható (a panel szerveroldalon, Authentik userinfo
+// ellenőrzése után hívja); jelszót nem kér, meglévő bot usert követel.
+func (p *YnMApiPlugin) handleAuthOAuth(w http.ResponseWriter, r *http.Request) {
+    w.Header().Set("Content-Type", "application/json")
+    if r.Method != http.MethodPost {
+        w.WriteHeader(http.StatusMethodNotAllowed)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "Only POST requests"})
+        return
+    }
+    if !isLoopbackRemoteAddr(r.RemoteAddr) {
+        p.logAudit("", "🚫 OAUTH_DENIED", r.RemoteAddr, "OAuth auth endpoint is loopback-only")
+        w.WriteHeader(http.StatusForbidden)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "OAuth auth is only available from localhost"})
+        return
+    }
+    var req struct {
+        Username string `json:"username"`
+    }
+    if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+        w.WriteHeader(http.StatusBadRequest)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "Invalid JSON"})
+        return
+    }
+    username := strings.TrimSpace(req.Username)
+    if username == "" || len(username) > 64 {
+        w.WriteHeader(http.StatusBadRequest)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "Username required"})
+        return
+    }
+    db, err := p.getDB()
+    if err != nil || db == nil {
+        w.WriteHeader(http.StatusInternalServerError)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "Database not available"})
+        return
+    }
+    var userID int
+    var canonicalNick, role string
+    err = db.QueryRow(`
+        SELECT id, nick, role FROM users WHERE nick = ? COLLATE NOCASE
+    `, username).Scan(&userID, &canonicalNick, &role)
+    if err != nil {
+        p.logAudit(username, "❌ OAUTH", r.RemoteAddr, "OAuth login rejected: no such bot user")
+        w.WriteHeader(http.StatusUnauthorized)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "No bot user for this YnM Auth account"})
+        return
+    }
+    token := p.generateSessionToken(canonicalNick)
+    if token == "" {
+        w.WriteHeader(http.StatusInternalServerError)
+        json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "Session creation failed"})
+        return
+    }
+    p.updateLastLogin(canonicalNick)
+    p.logAudit(canonicalNick, "✅ OAUTH", r.RemoteAddr, fmt.Sprintf("OAuth login via YnM Auth, Role: %s", role))
+    json.NewEncoder(w).Encode(AuthResponse{
+        Success:   true,
+        Message:   "OAuth login successful",
+        Token:     token,
+        ExpiresIn: 3600,
+        Role:      role,
+        Username:  canonicalNick,
+        UserID:    userID,
+    })
 }
 
 // ✅ ÚJ függvény - user ID lekérése
