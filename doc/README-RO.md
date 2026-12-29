@@ -353,11 +353,11 @@ RealName: "Markus Lajos"
 
 SASL: true
 SASLUser: "YnM-Go"
-SASLPass: "parola"
+SASLPass: \"CHANGE_ME\"
 
 NickservBotnick: "NickServ"
 NickservNick: "YnM-Go"
-NickservPass: "parola"
+NickservPass: \"CHANGE_ME\"
 
 Autologin: true
 AutoJoinWithoutLogin: false

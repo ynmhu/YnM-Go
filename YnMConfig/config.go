@@ -640,9 +640,6 @@ func (c *ConsoleConfig) SetDefaults() {
 	if c.BindAddr == "" {
 		c.BindAddr = "127.0.0.1"
 	}
-	if c.Password == "" {
-		c.Password = "changeme"
-	}
 }
 
 // JellyfinAPI visszaadja a media modulok által használt Jellyfin API

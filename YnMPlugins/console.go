@@ -126,8 +126,7 @@ func NewPartylineConsole(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin, 
 		config.BindAddr = "127.0.0.1"
 	}
 	if config.Password == "" {
-		config.Password = "changeme"
-		log.Println("⚠️  FIGYELEM: Alapértelmezett console jelszó!")
+		log.Println("Console: no password configured, console login disabled")
 	}
 	
 	pc := &PartylineConsole{
@@ -234,7 +233,7 @@ func (pc *PartylineConsole) handleConnection(conn net.Conn) {
 	pc.writeLine(session, "Password: ")
 	if scanner.Scan() {
 		password := strings.TrimSpace(scanner.Text())
-		if password != pc.password {
+		if pc.password == "" || password != pc.password {
 			pc.writeLine(session, "❌ Invalid password\r\n")
 			return
 		}

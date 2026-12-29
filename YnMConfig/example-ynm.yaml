@@ -230,13 +230,13 @@ ConsoleKey: "Teszt"             # Csatorna jelszó, ha kell
 NickServLogin: false                            # Automatikus login NickServ-hez
 NickservBotnick: "NickServ"
 NickservNick: "YnM-Beta"
-NickservPass: "******"   # ⚠️ Biztonságosan tárold!
+NickservPass: \"CHANGE_ME\"   # ⚠️ Biztonságosan tárold!
 
 # ────────── Undernet (X service) ──────────
 Undernet:
   Enabled: false
   XUser: "YnM"
-  XPass: "******"
+  XPass: \"CHANGE_ME\"
   Modes: "+iwx"
 # ────────── SSL/TLS kapcsolat (opcionális) ──────────
 TLS: false                          # ha true, akkor TLS (SSL) kapcsolaton csatlakozik
