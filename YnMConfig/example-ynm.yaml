@@ -108,6 +108,7 @@ Plugins:
   enable_pinghost: false         # Ping specific hosts
   enable_uptime: false           # Show Uptime !uptime
   enable_discord: false          # Discord
+  enable_whatsapp: false         # WhatsApp modul (privát config: YnMConfig/whatsapp.yaml, 0600; minta: example-whatsapp.yaml)
   enable_joinmessage: false
   enable_joinmessage_discord: false
   # END:PLUGINS_NETWORK

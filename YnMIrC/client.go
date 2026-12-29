@@ -463,16 +463,29 @@ func (c *Client) SendNotice(target, text string) {
 
 // SendMessageDirect always sends on this connection, bypassing reply
 // routes. Dispatchers use it for the final, already-routed answer.
+// Channel messages also fire OnOutgoingChannelMessage (WhatsApp relay).
 func (c *Client) SendMessageDirect(target, text string) {
-	c.sendTextDirect("PRIVMSG", target, text)
+	c.sendTextDirect("PRIVMSG", target, text, true)
+}
+
+// SendMessageDirectNoRelay sends without firing the outgoing relay
+// hook. Transports use it for messages relayed INTO IRC, so they do
+// not loop back to the originating transport.
+func (c *Client) SendMessageDirectNoRelay(target, text string) {
+	c.sendTextDirect("PRIVMSG", target, text, false)
 }
 
 // SendNoticeDirect always sends a NOTICE on this connection.
 func (c *Client) SendNoticeDirect(target, text string) {
-	c.sendTextDirect("NOTICE", target, text)
+	c.sendTextDirect("NOTICE", target, text, false)
 }
 
-func (c *Client) sendTextDirect(command, target, text string) {
+func (c *Client) sendTextDirect(command, target, text string, relay bool) {
+	if relay && command == "PRIVMSG" && c.OnOutgoingChannelMessage != nil &&
+		(strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&")) {
+		// Async: the hook may queue/sleep and must not block sending.
+		go c.OnOutgoingChannelMessage(target, text)
+	}
 	c.messageMutex.Lock()
 	defer c.messageMutex.Unlock()
 

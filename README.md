@@ -335,6 +335,13 @@ layer (`YnMDb/`), its own IRC client (`YnMIrC/`) and HU/EN/RO language files
   to Discord channels; `!who` / `!discordinfo` in Discord (`enable_discord`)
 - **Telegram** — music and admin notifications posted to a Telegram
   channel/chat (`enable_telegram`)
+- **WhatsApp module** — built-in IRC↔WhatsApp bridge (whatsmeow, one
+  process): group↔channel relay with link previews, `!clear` revoke,
+  commands run from WhatsApp with phone→account identity mapping and
+  the same permissions as IRC, working even while IRC is down.
+  Private config `YnMConfig/whatsapp.yaml` (0600, gitignored — phone
+  numbers/group IDs never enter the repo; see
+  `YnMConfig/example-whatsapp.yaml`) (`enable_whatsapp`)
 - **WhatsApp webhook** — incoming Meta/WhatsApp messages forwarded to IRC
   (part of the webhook plugin, `enable_webhook`)
 - **Alexa / Node-RED** — voice announcements via Node-RED on highlights and

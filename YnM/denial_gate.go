@@ -60,6 +60,14 @@ func (pm *PluginManager) HandleMainMessage(msg YnMIrC.Message) (string, YnMIrC.M
 	if hostmask == "" {
 		hostmask = msg.Sender
 	}
+	// WhatsApp: mute by phone identity (own scope), level by the
+	// mapped account hostmask.
+	denialScope := "main"
+	denialHost := hostmask
+	if msg.Source == "whatsapp" && msg.SourceID != "" {
+		denialScope = "whatsapp"
+		denialHost = "*!*@" + msg.SourceID + ".whatsapp"
+	}
 	if pm.adminDB == nil || !strings.Contains(hostmask, "@") {
 		return pm.HandleMessage(msg), msg
 	}
@@ -70,10 +78,10 @@ func (pm *PluginManager) HandleMainMessage(msg YnMIrC.Message) (string, YnMIrC.M
 	}
 	level := pm.mainUserLevel(msg.Nick, hostmask, msg.Channel)
 
-	if active, err := pm.adminDB.DenialNoticeActive("main", hostmask); err == nil && active {
+	if active, err := pm.adminDB.DenialNoticeActive(denialScope, denialHost); err == nil && active {
 		if level >= need {
 			// Utólag jogot kapott: töröljük a listából, válaszolunk.
-			_ = pm.adminDB.ClearDenialNotice("main", hostmask)
+			_ = pm.adminDB.ClearDenialNotice(denialScope, denialHost)
 			log.Printf("🔊 Jogot kapott, némítás törölve: %s (%s)", msg.Nick, hostmask)
 		} else {
 			log.Printf("🔇 Jog nélküli parancs némítva a fő botnál (már szóltunk egyszer): %s !%s", msg.Nick, cmd)
@@ -82,7 +90,7 @@ func (pm *PluginManager) HandleMainMessage(msg YnMIrC.Message) (string, YnMIrC.M
 	}
 
 	if known && minLevel > 0 && level < minLevel {
-		first, err := pm.adminDB.MarkDenialNotice("main", hostmask)
+		first, err := pm.adminDB.MarkDenialNotice(denialScope, denialHost)
 		if err == nil && !first {
 			return "", msg
 		}
@@ -93,7 +101,7 @@ func (pm *PluginManager) HandleMainMessage(msg YnMIrC.Message) (string, YnMIrC.M
 	// Alparancs-szintű elutasítás (pl. !stats global, !xp del) is
 	// felkerül a listára, ha a felhasználónak nincs elég joga hozzá.
 	if strings.Contains(response, "⛔") && level < need {
-		if first, err := pm.adminDB.MarkDenialNotice("main", hostmask); err == nil && !first {
+		if first, err := pm.adminDB.MarkDenialNotice(denialScope, denialHost); err == nil && !first {
 			return "", msg
 		}
 	}

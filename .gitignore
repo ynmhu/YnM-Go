@@ -17,6 +17,7 @@
 !YnMConfig/example-web-api.yaml
 !YnMConfig/forum.yaml
 !YnMConfig/example-rss.yaml
+!YnMConfig/example-whatsapp.yaml
 !YnMConfig/.keep
 
 # Privát fájlformátumok, ne kerüljenek a repóba
@@ -64,3 +65,15 @@ Makefile
 .env
 .env.*
 !YnMConfig/slaves.example.yaml
+
+# WhatsApp privát config/session — SOHA nem kerülhet repóba
+# (telefonszámok, csoport azonosítók, session = belépési adat)
+YnMConfig/whatsapp.yaml
+whatsapp.yaml
+whatsapp.db
+whatsapp.db-wal
+whatsapp.db-shm
+sent_messages.db
+sent_messages.db-wal
+sent_messages.db-shm
+data/whatsapp/

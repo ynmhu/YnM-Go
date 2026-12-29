@@ -1,0 +1,98 @@
+package whatsapp
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeTempConfig(t *testing.T, content string, perm os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "whatsapp.yaml")
+	if err := os.WriteFile(path, []byte(content), perm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, perm); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const testConfigYAML = `
+database_path: "data/whatsapp/whatsapp.db"
+group_channels:
+  "111111111111111111@g.us": "#Magyar"
+contacts:
+  "40111111111": "TesztNick"
+identities:
+  "40111111111":
+    account: "TesztAccount"
+    nick: "TesztNick"
+    hostmask: "*!*@teszt.host"
+admins:
+  irc: ["TesztNick"]
+  whatsapp: ["40111111111"]
+features:
+  sender_prefix: false
+  relay_commands: true
+`
+
+func TestLoadConfigPrivate(t *testing.T) {
+	path := writeTempConfig(t, testConfigYAML, 0o600)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.senderPrefix() {
+		t.Fatal("sender_prefix false expected")
+	}
+	if ch, ok := cfg.channelForGroupJID("111111111111111111@g.us"); !ok || ch != "#Magyar" {
+		t.Fatalf("group mapping: %q %v", ch, ok)
+	}
+}
+
+func TestLoadConfigRejectsLoosePerms(t *testing.T) {
+	path := writeTempConfig(t, testConfigYAML, 0o644)
+	if _, err := LoadConfig(path); err == nil {
+		t.Fatal("0644 config must be refused (private data)")
+	}
+}
+
+func TestLoadConfigRejectsPlaceholder(t *testing.T) {
+	path := writeTempConfig(t, "group_channels:\n  \"CHANGE_ME@g.us\": \"#Magyar\"\n", 0o600)
+	if _, err := LoadConfig(path); err == nil {
+		t.Fatal("placeholder group JID must be refused")
+	}
+}
+
+func TestIdentityFor(t *testing.T) {
+	path := writeTempConfig(t, testConfigYAML, 0o600)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(cfg, nil)
+	nick, account, hostmask := p.identityFor("40111111111")
+	if nick != "TesztNick" || account != "TesztAccount" || hostmask != "*!*@teszt.host" {
+		t.Fatalf("mapped identity: %q %q %q", nick, account, hostmask)
+	}
+	nick, account, hostmask = p.identityFor("40222222222")
+	if nick != "WhatsApp" || account != "" || hostmask != "WhatsApp!whatsapp@40222222222.whatsapp" {
+		t.Fatalf("unmapped identity: %q %q %q", nick, account, hostmask)
+	}
+	if !p.isWhatsAppAdmin("40111111111") || p.isWhatsAppAdmin("40222222222") {
+		t.Fatal("whatsapp admin check wrong")
+	}
+}
+
+func TestCommandClassification(t *testing.T) {
+	if !blockedWhatsAppCommands[commandName("!login user pass")] {
+		t.Fatal("login must be blocked on WhatsApp")
+	}
+	if !directReplyCommands[commandName("!kesz viz")] {
+		t.Fatal("bill commands must reply direct")
+	}
+	if !isCommandText("!viz 500") || isCommandText("szia mindenki") {
+		t.Fatal("command detection wrong")
+	}
+}

@@ -54,6 +54,12 @@ type Message struct {
 	// the bot/network the command came from. It returns false when the
 	// reply could not be routed.
 	ReplyFunc func(text string) bool
+	// Source is the transport the message arrived on: "" or "irc"
+	// for the main IRC connection, "whatsapp" for the WhatsApp
+	// module. SourceID is the transport-native sender id (WhatsApp
+	// phone number); private, never logged or shown publicly.
+	Source   string
+	SourceID string
 }
 
 // DailyQuoteTarget egy slave bot csatornája, ahova a napi idézet megy
@@ -255,6 +261,11 @@ type Client struct {
 	OnNames         func(channel string, names []string)
 	OnWho           func(channel, nick, hostmask string)
 	OnEndOfWho      func(channel string)
+	// OnOutgoingChannelMessage fires for every channel PRIVMSG the
+	// bot itself sends (announcements, replies), so transports like
+	// WhatsApp can relay them. Not fired for relayed incoming
+	// transport messages (SendMessageDirectNoRelay).
+	OnOutgoingChannelMessage func(channel, text string)
 
 	mu               sync.RWMutex
 	connected        bool

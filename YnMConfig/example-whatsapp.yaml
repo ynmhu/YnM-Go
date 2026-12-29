@@ -1,0 +1,64 @@
+# WhatsApp modul — PRIVÁT config minta (placeholder értékekkel).
+#
+# A valódi config: YnMConfig/whatsapp.yaml — telefonszámokat,
+# WhatsApp csoport azonosítókat és identitás-leképezést tartalmaz,
+# ezért SOHA nem kerülhet repóba. Gitignore védi, joga 0600 kell
+# legyen (a bot elutasítja a lazább jogot).
+#
+# Másold ezt a fájlt YnMConfig/whatsapp.yaml néven, töltsd ki a
+# saját értékeiddel, majd: chmod 600 YnMConfig/whatsapp.yaml
+# Bekapcsolás: YnMConfig/ynm.yaml -> plugins: enable_whatsapp: true
+# (panel Pluginok menüben is kapcsolható, újraindítás után él.)
+
+# WhatsApp session adatbázis (whatsmeow) és elküldött-üzenet tár
+# (!clear). Mindkettő privát, 0600, 0700 könyvtárban.
+database_path: "data/whatsapp/whatsapp.db"
+sent_db_path: "data/whatsapp/sent_messages.db"
+
+# WhatsApp csoport JID -> IRC csatorna leképezés.
+group_channels:
+  "CHANGE_ME_GROUP_JID@g.us": "#Magyar"
+  # "CHANGE_ME_OTHER_GROUP_JID@g.us": "#Csalad"
+
+# Telefonszám (országhívóval, csak számjegyek) -> megjelenített nick.
+contacts:
+  "CHANGE_ME_PHONE": "Nick"
+
+# Telefonszám -> YnM fiók identitás. A hostmask a fiók ismert IRC
+# hostmaskja (*!*@host), így a meglévő owner/admin/mod/vip jogok
+# WhatsAppon is érvényesek.
+identities:
+  "CHANGE_ME_PHONE":
+    account: "CHANGE_ME_ACCOUNT"
+    nick: "CHANGE_ME_NICK"
+    hostmask: "*!*@CHANGE_ME_HOST"
+
+# IRC nick -> WhatsApp JID (mention átalakításhoz).
+nick_to_jid:
+  "CHANGE_ME_NICK": "CHANGE_ME_PHONE@s.whatsapp.net"
+
+admins:
+  irc:
+    - "CHANGE_ME_IRC_ADMIN_NICK"
+  whatsapp:
+    - "CHANGE_ME_PHONE"
+
+features:
+  url_previews: true       # link előnézet IRC -> WhatsApp irányban
+  sender_prefix: false     # <nick> előtag WhatsAppon (false = nincs)
+  reactions: false
+  relay_commands: true     # WhatsApp !parancsok a bot dispatchén át
+
+security:
+  validate_mentions: true
+  rate_limit: 20           # üzenet/perc/küldő, 0 = kikapcsolva
+
+# Hangüzenet átírás (fizetős, alapból KI; jóváhagyás kell hozzá).
+transcribe:
+  enabled: false
+  bot_url: ""
+  shared_secret: "CHANGE_ME"
+  max_seconds: 300
+  max_bytes: 10485760
+
+debug_bridge: false

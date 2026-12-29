@@ -62,6 +62,18 @@ func isMainCommand(msg YnMIrC.Message, myChar string) bool {
 // prepareMainMessage resolves account + reply mode for a main-network
 // message and installs the delayed-reply route used by async plugins.
 func (pm *PluginManager) prepareMainMessage(msg YnMIrC.Message) YnMIrC.Message {
+	if msg.Source == "whatsapp" {
+		// Identity (nick/account/hostmask) was resolved by the
+		// WhatsApp module from the private phone->account mapping;
+		// the reply route back to WhatsApp is already installed.
+		msg.IsCommand = isMainCommand(msg, "!")
+		if alwaysPrivateCommands[mainCommandName(msg.Text)] {
+			msg.ReplyMode = YnMIrC.ReplyModePrivate
+		} else {
+			msg.ReplyMode = YnMIrC.ReplyModeChannel
+		}
+		return msg
+	}
 	account := ""
 	mode := YnMIrC.DefaultReplyMode
 	myChar := "!"

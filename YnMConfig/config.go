@@ -41,6 +41,10 @@ type Config struct {
 	// DefaultLanguage: közös bot-alapnyelv (hu|ro|en), panel/API szinkronizálja.
 	// Hiányzó/érvénytelen értéknél angol az alap.
 	DefaultLanguage string `yaml:"default_language"`
+	// WhatsAppConfigPath: private WhatsApp module config (phone
+	// numbers, group JIDs, identities). Gitignored, mode 0600.
+	// Empty = YnMConfig/whatsapp.yaml.
+	WhatsAppConfigPath string `yaml:"whatsapp_config_path"`
 	Version         string
 	ServerPassword  string        `yaml:"server_password"`
 	Console         ConsoleConfig `yaml:"console"`
@@ -305,6 +309,7 @@ type PluginConfig struct {
 	EnableFordit             bool `yaml:"enable_fordit"`
 	EnableNota               bool `yaml:"enable_nota"`
 	EnableSzamla             bool `yaml:"enable_szamla"`
+	EnableWhatsApp           bool `yaml:"enable_whatsapp"`
 }
 
 type YnMApiConfig struct {

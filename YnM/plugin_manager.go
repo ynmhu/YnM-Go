@@ -24,6 +24,7 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/media"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/telegram"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/whatsapp"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/ynmapi"
 	ynm "git.ynm.hu/markus/YnM-Go/YnMPlugins"
 	"gopkg.in/yaml.v3"
@@ -213,6 +214,7 @@ func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels 
 		"fordit":            cfg.Plugins.EnableFordit,
 		"nota":              cfg.Plugins.EnableNota,
 		"szamla":            cfg.Plugins.EnableSzamla,
+		"whatsapp":          cfg.Plugins.EnableWhatsApp,
 	}
 
 	// First, ensure all plugins exist in plugins table
@@ -334,6 +336,22 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 			log.Printf("❌ Discord plugin indítási hiba: %v", err)
 		} else {
 			//log.Printf("✅ Discord plugin elindítva")
+		}
+	}
+	// WhatsApp modul (volt YnM-Bridge, egy folyamatban a bottal).
+	// Privát config: YnMConfig/whatsapp.yaml (0600, gitignore) —
+	// telefonszámok/csoport-ID-k soha nem kerülnek repóba/logba.
+	if cfg.Plugins.EnableWhatsApp {
+		waCfg, err := whatsapp.LoadConfig(cfg.WhatsAppConfigPath)
+		if err != nil {
+			log.Printf("⚠️ WhatsApp modul config hiba (kikapcsolva): %v", err)
+		} else {
+			waPlugin := whatsapp.New(waCfg, pm)
+			whatsapp.RegisterConsole(waPlugin)
+			pm.manager.Register(waPlugin)
+			bot.OnOutgoingChannelMessage = waPlugin.RelayOutgoing
+			waPlugin.Start()
+			log.Printf("✅ WhatsApp plugin regisztrálva")
 		}
 	}
 	// ========== YnM  PLUGINS ==========
@@ -1375,6 +1393,32 @@ func (pm *PluginManager) HandleDiscordMessage(msg discord.MessageInterface) stri
 	return pm.HandleMessage(ynmMsg)
 }
 
+// DispatchTransportMessage runs a WhatsApp-origin message through
+// the same dispatch + denial gate as main IRC traffic.
+func (pm *PluginManager) DispatchTransportMessage(msg YnMIrC.Message) string {
+	response, _ := pm.HandleMainMessage(msg)
+	return response
+}
+
+// SendIRC relays a WhatsApp message into IRC without looping it
+// back to WhatsApp through the outgoing hook.
+func (pm *PluginManager) SendIRC(channel, text string) {
+	if pm.client != nil {
+		pm.client.SendMessageDirectNoRelay(channel, text)
+	}
+}
+
+func (pm *PluginManager) IRCConnected() bool {
+	return pm.client != nil && pm.client.IsConnected()
+}
+
+func (pm *PluginManager) BotNick() string {
+	if pm.client == nil {
+		return ""
+	}
+	return pm.client.GetNick()
+}
+
 func (pm *PluginManager) Register(plugin Plugin) {
 	pm.manager.Register(plugin)
 }
@@ -1675,6 +1719,10 @@ func (pm *PluginManager) shutdownPlugin(plugin interface{}, alreadyStopped bool)
 	case *discord.DiscordPlugin:
 		p.Close()
 		log.Printf("🛑 Discord plugin leállítva")
+
+	case *whatsapp.Plugin:
+		p.Stop()
+		log.Printf("🛑 WhatsApp plugin leállítva")
 
 	// ============== CTCP Plugin ==============
 	case *CTCPPlugin:
