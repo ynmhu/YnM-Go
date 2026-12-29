@@ -1,7 +1,8 @@
 package ynmapi
 
-// Számla nyilvántartás admin API.
-// GET  /bills?month=2026-12  -> lista + havi összesítő (admin/owner)
+// Számla nyilvántartás API izolált felhasználói tárakkal + ACL-lel.
+// GET  /bills?month=2026-12[&owner=Joska] -> saját + ACL-lel megosztott lista
+// A bot owner mindent lát; admin más tárát csak ACL-lel.
 // POST /bills                -> számla vagy e-mail javaslat rögzítése
 // E-mail javaslat: {"category":"villany","amount_cents":12345,
 //   "due_date":"2027-01-15","provider":"Hidroelectrica","source":"email",
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS bills (
 	source TEXT NOT NULL DEFAULT 'manual',
 	external_id TEXT UNIQUE,
 	status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('proposed','unpaid','paid')),
+	owner_account TEXT NOT NULL DEFAULT 'Markus',
 	created_by TEXT NOT NULL,
 	created_at DATETIME NOT NULL,
 	paid_at DATETIME,
@@ -44,13 +46,28 @@ CREATE TABLE IF NOT EXISTS bills (
 );
 CREATE INDEX IF NOT EXISTS idx_bills_month ON bills(substr(COALESCE(due_date, created_at),1,7));
 CREATE INDEX IF NOT EXISTS idx_bills_status ON bills(status);
+CREATE TABLE IF NOT EXISTS bill_acl (
+	owner_account TEXT NOT NULL COLLATE NOCASE,
+	user_account TEXT NOT NULL COLLATE NOCASE,
+	can_view INTEGER NOT NULL DEFAULT 0,
+	can_edit INTEGER NOT NULL DEFAULT 0,
+	can_add INTEGER NOT NULL DEFAULT 0,
+	can_delete INTEGER NOT NULL DEFAULT 0,
+	can_pay INTEGER NOT NULL DEFAULT 0,
+	granted_by TEXT NOT NULL,
+	updated_at DATETIME NOT NULL,
+	PRIMARY KEY(owner_account, user_account)
+);
+CREATE INDEX IF NOT EXISTS idx_bill_acl_user ON bill_acl(user_account);
 `
 
-func openBillsDB() (*sql.DB, error) {
-	if dir := filepath.Dir(billsDBPath); dir != "." && dir != "" {
+func openBillsDB() (*sql.DB, error) { return openBillsDBAt(billsDBPath) }
+
+func openBillsDBAt(path string) (*sql.DB, error) {
+	if dir := filepath.Dir(path); dir != "." && dir != "" {
 		_ = os.MkdirAll(dir, 0700)
 	}
-	db, err := sql.Open("sqlite3", billsDBPath+"?_journal_mode=WAL&_sync=NORMAL&_timeout=5000")
+	db, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_sync=NORMAL&_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
@@ -59,22 +76,105 @@ func openBillsDB() (*sql.DB, error) {
 		return nil, err
 	}
 	_, _ = db.Exec("ALTER TABLE bills ADD COLUMN reminded_at DATETIME")
-	_ = os.Chmod(billsDBPath, 0600)
+	_, _ = db.Exec("ALTER TABLE bills ADD COLUMN owner_account TEXT NOT NULL DEFAULT 'Markus'")
+	_, _ = db.Exec(`UPDATE bills SET owner_account=created_by
+		WHERE (owner_account='' OR owner_account='Markus')
+		  AND created_by<>'' AND created_by<>'YnM' AND created_by<>'system'`)
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_bills_owner ON bills(owner_account)")
+	_ = os.Chmod(path, 0600)
 	return db, nil
 }
 
 type billJSON struct {
-	ID          int64  `json:"id"`
-	Category    string `json:"category"`
-	AmountCents int64  `json:"amount_cents"`
-	Currency    string `json:"currency"`
-	DueDate     string `json:"due_date,omitempty"`
-	Note        string `json:"note,omitempty"`
-	Provider    string `json:"provider,omitempty"`
-	Source      string `json:"source"`
-	Status      string `json:"status"`
-	CreatedBy   string `json:"created_by"`
-	CreatedAt   string `json:"created_at"`
+	ID           int64  `json:"id"`
+	Category     string `json:"category"`
+	AmountCents  int64  `json:"amount_cents"`
+	Currency     string `json:"currency"`
+	DueDate      string `json:"due_date,omitempty"`
+	Note         string `json:"note,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	Source       string `json:"source"`
+	Status       string `json:"status"`
+	OwnerAccount string `json:"owner_account"`
+	CreatedBy    string `json:"created_by"`
+	CreatedAt    string `json:"created_at"`
+}
+
+func billAPIRoleLevel(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner":
+		return 4
+	case "admin":
+		return 3
+	case "mod", "operator", "op":
+		return 2
+	case "vip":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// billAPIActor: bejelentkezett felhasználó; üres/system csak localhost
+// automatizálás (panel service / e-mail import), Markus tárára korlátozva.
+func (p *YnMApiPlugin) billAPIActor(r *http.Request) (string, int) {
+	username := strings.TrimSpace(r.Header.Get("X-Username"))
+	if username == "" || strings.EqualFold(username, "system") {
+		return "", 0
+	}
+	level := billAPIRoleLevel(p.GetUserEffectiveRole(username))
+	if level == 0 {
+		level = billAPIRoleLevel(p.getUserRole(username))
+	}
+	return username, level
+}
+
+func billAPIHasACL(db *sql.DB, workspace, actor, column string) bool {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM bill_acl
+		WHERE owner_account=? COLLATE NOCASE AND user_account=? COLLATE NOCASE AND `+column+`=1`,
+		workspace, actor).Scan(&n)
+	return err == nil && n > 0
+}
+
+// billAPICan: action = can_view/can_add/can_pay. Owner mindent,
+// tulajdonos (VIP+) a sajátját, más csak ACL-lel.
+func billAPICan(db *sql.DB, actor string, actorLevel int, workspace, column string) bool {
+	if actor == "" {
+		return strings.EqualFold(workspace, "Markus")
+	}
+	if actorLevel >= 4 {
+		return true
+	}
+	if strings.EqualFold(actor, workspace) && actorLevel >= 1 {
+		return true
+	}
+	return billAPIHasACL(db, workspace, actor, column)
+}
+
+func billAPIVisibleOwners(db *sql.DB, actor string, actorLevel int) []string {
+	if actor == "" {
+		return []string{"Markus"}
+	}
+	seen := map[string]bool{}
+	var owners []string
+	if actorLevel >= 1 {
+		owners = append(owners, actor)
+		seen[strings.ToLower(actor)] = true
+	}
+	rows, err := db.Query(`SELECT owner_account FROM bill_acl
+		WHERE user_account=? COLLATE NOCASE AND can_view=1 ORDER BY owner_account`, actor)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var owner string
+			if rows.Scan(&owner) == nil && !seen[strings.ToLower(owner)] {
+				seen[strings.ToLower(owner)] = true
+				owners = append(owners, owner)
+			}
+		}
+	}
+	return owners
 }
 
 func (p *YnMApiPlugin) handleBills(w http.ResponseWriter, r *http.Request) {
@@ -97,11 +197,45 @@ func (p *YnMApiPlugin) handleBills(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		actor, actorLevel := p.billAPIActor(r)
+		ownerFilter := strings.TrimSpace(r.URL.Query().Get("owner"))
 		query := `SELECT id, category, amount_cents, currency, COALESCE(due_date,''),
-			note, provider, source, status, created_by, created_at FROM bills`
+			note, provider, source, status, owner_account, created_by, created_at FROM bills WHERE 1=1`
 		var args []interface{}
+		if actorLevel < 4 {
+			owners := billAPIVisibleOwners(db, actor, actorLevel)
+			if ownerFilter != "" {
+				allowed := false
+				for _, o := range owners {
+					if strings.EqualFold(o, ownerFilter) {
+						allowed = true
+					}
+				}
+				if !allowed {
+					w.WriteHeader(http.StatusForbidden)
+					json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "nincs view jog ehhez a számlatárhoz"})
+					return
+				}
+				owners = []string{ownerFilter}
+			}
+			if len(owners) == 0 {
+				json.NewEncoder(w).Encode(map[string]interface{}{
+					"success": true, "month": month, "bills": []billJSON{},
+					"totals_cents": map[string]int64{"unpaid": 0, "paid": 0, "proposed": 0},
+				})
+				return
+			}
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(owners)), ",")
+			query += ` AND owner_account COLLATE NOCASE IN (` + placeholders + `)`
+			for _, o := range owners {
+				args = append(args, o)
+			}
+		} else if ownerFilter != "" {
+			query += ` AND owner_account=? COLLATE NOCASE`
+			args = append(args, ownerFilter)
+		}
 		if month != "" {
-			query += ` WHERE substr(COALESCE(due_date, created_at),1,7)=?`
+			query += ` AND substr(COALESCE(due_date, created_at),1,7)=?`
 			args = append(args, month)
 		}
 		query += ` ORDER BY COALESCE(due_date, created_at) DESC, id DESC LIMIT 200`
@@ -118,7 +252,7 @@ func (p *YnMApiPlugin) handleBills(w http.ResponseWriter, r *http.Request) {
 			var b billJSON
 			var created time.Time
 			if err := rows.Scan(&b.ID, &b.Category, &b.AmountCents, &b.Currency, &b.DueDate,
-				&b.Note, &b.Provider, &b.Source, &b.Status, &b.CreatedBy, &created); err != nil {
+				&b.Note, &b.Provider, &b.Source, &b.Status, &b.OwnerAccount, &b.CreatedBy, &created); err != nil {
 				continue
 			}
 			b.CreatedAt = created.Format("2006-01-02 15:04")
@@ -130,17 +264,18 @@ func (p *YnMApiPlugin) handleBills(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPost:
 		var req struct {
-			Category    string `json:"category"`
-			AmountCents int64  `json:"amount_cents"`
-			Currency    string `json:"currency"`
-			DueDate     string `json:"due_date"`
-			Note        string `json:"note"`
-			Provider    string `json:"provider"`
-			Source      string `json:"source"`
-			ExternalID  string `json:"external_id"`
-			Status      string `json:"status"`
-			CreatedBy   string `json:"created_by"`
-			Recipient   string `json:"recipient"`
+			Category     string `json:"category"`
+			AmountCents  int64  `json:"amount_cents"`
+			Currency     string `json:"currency"`
+			DueDate      string `json:"due_date"`
+			Note         string `json:"note"`
+			Provider     string `json:"provider"`
+			Source       string `json:"source"`
+			ExternalID   string `json:"external_id"`
+			Status       string `json:"status"`
+			CreatedBy    string `json:"created_by"`
+			Recipient    string `json:"recipient"`
+			OwnerAccount string `json:"owner_account"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -209,8 +344,21 @@ func (p *YnMApiPlugin) handleBills(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "túl hosszú mező"})
 			return
 		}
+		if req.OwnerAccount == "" {
+			req.OwnerAccount = "Markus"
+		}
+		actor, actorLevel := p.billAPIActor(r)
+		if !billAPICan(db, actor, actorLevel, req.OwnerAccount, "can_add") {
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "nincs add jog ehhez a számlatárhoz"})
+			return
+		}
 		if req.CreatedBy == "" {
-			req.CreatedBy = "YnM"
+			if actor != "" {
+				req.CreatedBy = actor
+			} else {
+				req.CreatedBy = "YnM"
+			}
 		}
 		var due, external interface{}
 		if req.DueDate != "" {
@@ -220,10 +368,10 @@ func (p *YnMApiPlugin) handleBills(w http.ResponseWriter, r *http.Request) {
 			external = req.ExternalID
 		}
 		res, err := db.Exec(`INSERT OR IGNORE INTO bills
-			(category, amount_cents, currency, due_date, note, provider, source, external_id, status, created_by, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			(category, amount_cents, currency, due_date, note, provider, source, external_id, status, owner_account, created_by, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			req.Category, req.AmountCents, req.Currency, due, req.Note, req.Provider,
-			req.Source, external, req.Status, req.CreatedBy, time.Now())
+			req.Source, external, req.Status, req.OwnerAccount, req.CreatedBy, time.Now())
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "mentési hiba"})
@@ -257,16 +405,20 @@ func (p *YnMApiPlugin) handleBillsConfirm(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Category    string `json:"category"`
-		Provider    string `json:"provider"`
-		Recipient   string `json:"recipient"`
-		ExternalID  string `json:"external_id"`
-		AmountCents int64  `json:"amount_cents"`
+		Category     string `json:"category"`
+		Provider     string `json:"provider"`
+		Recipient    string `json:"recipient"`
+		ExternalID   string `json:"external_id"`
+		AmountCents  int64  `json:"amount_cents"`
+		OwnerAccount string `json:"owner_account"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "hibás kérés"})
 		return
+	}
+	if req.OwnerAccount == "" {
+		req.OwnerAccount = "Markus"
 	}
 	category := strings.ToLower(strings.TrimSpace(req.Category))
 	provider := strings.ToLower(req.Provider)
@@ -293,17 +445,26 @@ func (p *YnMApiPlugin) handleBillsConfirm(w http.ResponseWriter, r *http.Request
 	}
 	defer db.Close()
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS bill_confirmations (
-		external_id TEXT PRIMARY KEY,
+		external_id TEXT NOT NULL,
+		owner_account TEXT NOT NULL DEFAULT 'Markus',
 		category TEXT NOT NULL,
-		processed_at DATETIME NOT NULL
+		processed_at DATETIME NOT NULL,
+		PRIMARY KEY(external_id, owner_account)
 	)`); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "adatbázis hiba"})
 		return
 	}
+	actor, actorLevel := p.billAPIActor(r)
+	if !billAPICan(db, actor, actorLevel, req.OwnerAccount, "can_pay") {
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "nincs pay jog ehhez a számlatárhoz"})
+		return
+	}
+	_, _ = db.Exec("ALTER TABLE bill_confirmations ADD COLUMN owner_account TEXT NOT NULL DEFAULT 'Markus'")
 	if req.ExternalID != "" {
-		res, err := db.Exec("INSERT OR IGNORE INTO bill_confirmations (external_id, category, processed_at) VALUES (?, ?, ?)",
-			req.ExternalID, category, time.Now())
+		res, err := db.Exec("INSERT OR IGNORE INTO bill_confirmations (external_id, owner_account, category, processed_at) VALUES (?, ?, ?, ?)",
+			req.ExternalID, req.OwnerAccount, category, time.Now())
 		if err == nil {
 			if n, _ := res.RowsAffected(); n == 0 {
 				json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "duplicate": true, "paid_count": 0})
@@ -316,12 +477,12 @@ func (p *YnMApiPlugin) handleBillsConfirm(w http.ResponseWriter, r *http.Request
 		cats = []string{"next", "next2"}
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(cats)), ",")
-	args := []interface{}{time.Now()}
+	args := []interface{}{time.Now(), req.OwnerAccount}
 	for _, c := range cats {
 		args = append(args, c)
 	}
 	query := `UPDATE bills SET status='paid', paid_at=?
-		WHERE category IN (` + placeholders + `) AND status IN ('unpaid','proposed')`
+		WHERE owner_account=? COLLATE NOCASE AND category IN (` + placeholders + `) AND status IN ('unpaid','proposed')`
 	// Összeg csak akkor szűr, ha nem NextGen (ott két különböző összeg van).
 	if req.AmountCents > 0 && category != "next" {
 		query += ` AND amount_cents=?`

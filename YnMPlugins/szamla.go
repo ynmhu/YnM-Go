@@ -1,6 +1,6 @@
 package ynm
 
-// !szamla számla-nyilvántartás (admin/owner, mindig privát válasz).
+// !szamla számla-nyilvántartás (izolált felhasználói tárak + ACL, privát válasz).
 // Példák:
 //   !viz 500
 //   !villany 123,45 2027-01-15
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS bills (
 	source TEXT NOT NULL DEFAULT 'manual',
 	external_id TEXT UNIQUE,
 	status TEXT NOT NULL DEFAULT 'unpaid' CHECK(status IN ('proposed','unpaid','paid')),
+	owner_account TEXT NOT NULL DEFAULT 'Markus',
 	created_by TEXT NOT NULL,
 	created_at DATETIME NOT NULL,
 	paid_at DATETIME,
@@ -55,20 +56,34 @@ CREATE TABLE IF NOT EXISTS bills (
 );
 CREATE INDEX IF NOT EXISTS idx_bills_month ON bills(substr(COALESCE(due_date, created_at),1,7));
 CREATE INDEX IF NOT EXISTS idx_bills_status ON bills(status);
+CREATE TABLE IF NOT EXISTS bill_acl (
+	owner_account TEXT NOT NULL COLLATE NOCASE,
+	user_account TEXT NOT NULL COLLATE NOCASE,
+	can_view INTEGER NOT NULL DEFAULT 0,
+	can_edit INTEGER NOT NULL DEFAULT 0,
+	can_add INTEGER NOT NULL DEFAULT 0,
+	can_delete INTEGER NOT NULL DEFAULT 0,
+	can_pay INTEGER NOT NULL DEFAULT 0,
+	granted_by TEXT NOT NULL,
+	updated_at DATETIME NOT NULL,
+	PRIMARY KEY(owner_account, user_account)
+);
+CREATE INDEX IF NOT EXISTS idx_bill_acl_user ON bill_acl(user_account);
 `
 
 type bill struct {
-	ID          int64
-	Category    string
-	AmountCents int64
-	Currency    string
-	DueDate     sql.NullString
-	Note        string
-	Provider    string
-	Source      string
-	Status      string
-	CreatedBy   string
-	CreatedAt   time.Time
+	ID           int64
+	Category     string
+	AmountCents  int64
+	Currency     string
+	DueDate      sql.NullString
+	Note         string
+	Provider     string
+	Source       string
+	Status       string
+	OwnerAccount string
+	CreatedBy    string
+	CreatedAt    time.Time
 }
 
 type SzamlaPlugin struct {
@@ -99,8 +114,13 @@ func newSzamlaPlugin(bot *YnMIrC.Client, admin *owner.YnmAdminPlugin, path strin
 		_ = db.Close()
 		return p
 	}
-	// Régi DB migráció: emlékeztető időpont oszlop.
+	// Régi DB migrációk: emlékeztető + izolált tulajdonos oszlop.
 	_, _ = db.Exec("ALTER TABLE bills ADD COLUMN reminded_at DATETIME")
+	_, _ = db.Exec("ALTER TABLE bills ADD COLUMN owner_account TEXT NOT NULL DEFAULT 'Markus'")
+	_, _ = db.Exec(`UPDATE bills SET owner_account=created_by
+		WHERE (owner_account='' OR owner_account='Markus')
+		  AND created_by<>'' AND created_by<>'YnM' AND created_by<>'system'`)
+	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_bills_owner ON bills(owner_account)")
 	_ = os.Chmod(path, 0600)
 	p.db = db
 	return p
@@ -143,7 +163,7 @@ func (p *SzamlaPlugin) sendDueReminders(now time.Time) int {
 	target := now.AddDate(0, 0, 2).Format("2006-01-02")
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	rows, err := p.db.Query(`SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, created_by, created_at
+	rows, err := p.db.Query(`SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, owner_account, created_by, created_at
 		FROM bills
 		WHERE due_date=? AND status IN ('unpaid','proposed') AND reminded_at IS NULL
 		ORDER BY id`, target)
@@ -155,7 +175,7 @@ func (p *SzamlaPlugin) sendDueReminders(now time.Time) int {
 	for rows.Next() {
 		var b bill
 		if err := rows.Scan(&b.ID, &b.Category, &b.AmountCents, &b.Currency, &b.DueDate,
-			&b.Note, &b.Provider, &b.Source, &b.Status, &b.CreatedBy, &b.CreatedAt); err == nil {
+			&b.Note, &b.Provider, &b.Source, &b.Status, &b.OwnerAccount, &b.CreatedBy, &b.CreatedAt); err == nil {
 			bills = append(bills, b)
 		}
 	}
@@ -166,7 +186,13 @@ func (p *SzamlaPlugin) sendDueReminders(now time.Time) int {
 		if b.Provider != "" {
 			provider = " (" + b.Provider + ")"
 		}
-		p.bot.SendMessageDirect("#Csalad", fmt.Sprintf(
+		// Izoláció: Márkus családi emlékeztetője #Csaladba megy,
+		// más felhasználó számlája csak neki privátban.
+		target := "#Csalad"
+		if !strings.EqualFold(b.OwnerAccount, "Markus") {
+			target = b.OwnerAccount
+		}
+		p.bot.SendMessageDirect(target, fmt.Sprintf(
 			"🧾 Emlékeztető: %s%s számla határideje 2 nap múlva (%s), összeg: %s. Fizetés után: !kesz %s",
 			billCategoryLabel(b.Category), provider, target,
 			formatBillAmount(b.AmountCents, b.Currency), b.Category))
@@ -287,25 +313,25 @@ func parseBillTail(fields []string) (dueDate, note string, err error) {
 	return dueDate, note, nil
 }
 
-func (p *SzamlaPlugin) addBill(category string, amountCents int64, dueDate, note, by string) (int64, error) {
+func (p *SzamlaPlugin) addBill(ownerAccount, category string, amountCents int64, dueDate, note, by string) (int64, error) {
 	var due interface{}
 	if dueDate != "" {
 		due = dueDate
 	}
 	res, err := p.db.Exec(`INSERT INTO bills
-		(category, amount_cents, currency, due_date, note, source, status, created_by, created_at)
-		VALUES (?, ?, 'RON', ?, ?, 'manual', 'unpaid', ?, ?)`,
-		category, amountCents, due, note, by, time.Now().In(bucharestLoc))
+		(category, amount_cents, currency, due_date, note, source, status, owner_account, created_by, created_at)
+		VALUES (?, ?, 'RON', ?, ?, 'manual', 'unpaid', ?, ?, ?)`,
+		category, amountCents, due, note, ownerAccount, by, time.Now().In(bucharestLoc))
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
 }
 
-func (p *SzamlaPlugin) listBills(month, category string, onlyProposed bool, limit int) ([]bill, error) {
-	query := `SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, created_by, created_at
-		FROM bills WHERE 1=1`
-	var args []interface{}
+func (p *SzamlaPlugin) listBills(ownerAccount, month, category string, onlyProposed bool, limit int) ([]bill, error) {
+	query := `SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, owner_account, created_by, created_at
+		FROM bills WHERE owner_account=? COLLATE NOCASE`
+	args := []interface{}{ownerAccount}
 	if month != "" {
 		query += ` AND substr(COALESCE(due_date, created_at),1,7)=?`
 		args = append(args, month)
@@ -328,7 +354,7 @@ func (p *SzamlaPlugin) listBills(month, category string, onlyProposed bool, limi
 	for rows.Next() {
 		var b bill
 		if err := rows.Scan(&b.ID, &b.Category, &b.AmountCents, &b.Currency, &b.DueDate,
-			&b.Note, &b.Provider, &b.Source, &b.Status, &b.CreatedBy, &b.CreatedAt); err != nil {
+			&b.Note, &b.Provider, &b.Source, &b.Status, &b.OwnerAccount, &b.CreatedBy, &b.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -368,11 +394,11 @@ func validBillMonth(s string) bool {
 	return err == nil
 }
 
-func (p *SzamlaPlugin) monthlySummary(month string) (string, error) {
+func (p *SzamlaPlugin) monthlySummary(ownerAccount, month string) (string, error) {
 	rows, err := p.db.Query(`SELECT category, status, COUNT(*), COALESCE(SUM(amount_cents),0)
 		FROM bills
-		WHERE substr(COALESCE(due_date, created_at),1,7)=?
-		GROUP BY category, status ORDER BY category, status`, month)
+		WHERE owner_account=? COLLATE NOCASE AND substr(COALESCE(due_date, created_at),1,7)=?
+		GROUP BY category, status ORDER BY category, status`, ownerAccount, month)
 	if err != nil {
 		return "", err
 	}
@@ -436,15 +462,15 @@ func (p *SzamlaPlugin) monthlySummary(month string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-const szamlaHelp = "🧾 Számlák (privát, admin): !számlák | !viz 500 | !villany 123,45 2027-01-15 | !gaz 250 | !szamla add internet 80 | !szamla lista | !szamla havi [2026-12] | !szamla fizetve <id> | !szamla torol <id> | !szamla javaslatok | !kesz viz"
+const szamlaHelp = "🧾 Számlák (privát, saját tár): !számlák | !viz 500 | !villany 123,45 2027-01-15 | !gaz 250 | !szamla add internet 80 | !szamla lista | !szamla havi [2026-12] | !szamla modosit <id> <összeg> [határidő] | !szamla fizetve <id> | !szamla torol <id> | !kesz viz | ACL: !szamla acl add <nick> view,pay | megosztott: !számlák @tulajdonos"
 
 // szamlakList a !számlák / !szamlak parancs listája: nyitott
 // (fizetendő + e-mail javaslat) számlák elöl határidő szerint,
 // utána a legutóbbi fizetettek, összesítővel.
-func (p *SzamlaPlugin) szamlakList() (string, error) {
+func (p *SzamlaPlugin) szamlakList(ownerAccount string) (string, error) {
 	query := func(where, order string, limit int) ([]bill, error) {
-		rows, err := p.db.Query(`SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, created_by, created_at
-			FROM bills WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
+		rows, err := p.db.Query(`SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, owner_account, created_by, created_at
+			FROM bills WHERE owner_account=? COLLATE NOCASE AND (`+where+`) ORDER BY `+order+` LIMIT ?`, ownerAccount, limit)
 		if err != nil {
 			return nil, err
 		}
@@ -453,7 +479,7 @@ func (p *SzamlaPlugin) szamlakList() (string, error) {
 		for rows.Next() {
 			var b bill
 			if err := rows.Scan(&b.ID, &b.Category, &b.AmountCents, &b.Currency, &b.DueDate,
-				&b.Note, &b.Provider, &b.Source, &b.Status, &b.CreatedBy, &b.CreatedAt); err != nil {
+				&b.Note, &b.Provider, &b.Source, &b.Status, &b.OwnerAccount, &b.CreatedBy, &b.CreatedAt); err != nil {
 				return nil, err
 			}
 			out = append(out, b)
@@ -512,24 +538,41 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if cmd != "szamla" && cmd != "szamlak" && cmd != "kesz" && !isCategory {
 		return ""
 	}
-	if !hasLevel(p.admin, msg, 3) {
-		return "⛔ Ehhez ADMIN jog kell ezen a szerveren/csatornában."
-	}
 	if p.db == nil {
 		return "🧾 Számla nyilvántartás nem elérhető (DB hiba)."
 	}
+	actor, actorLevel := p.billActor(msg)
+	if actor == "" {
+		return "⛔ Számlákhoz regisztrált YnM fiók kell (login vagy összekötött WhatsApp szám)."
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	by := msg.Account
-	if by == "" {
-		by = msg.Nick
-	}
-	if by == "" {
-		by = strings.Split(msg.Sender, "!")[0]
-	}
 	fields := strings.Fields(args)
 
+	// ACL kezelés: !szamla acl ...
+	if cmd == "szamla" && len(fields) > 0 && foldHU(fields[0]) == "acl" {
+		return p.handleBillACL(actor, actorLevel, fields[1:])
+	}
+
+	// Opcionális @tulajdonos jelölés a megosztott tárhoz.
+	workspace := actor
+	if len(fields) > 0 && strings.HasPrefix(fields[0], "@") {
+		owner, _, err := p.billCanonicalUser(fields[0])
+		if err != nil {
+			return "🧾 " + err.Error()
+		}
+		workspace = owner
+		fields = fields[1:]
+	}
+	perms := p.billPermissionsFor(actor, actorLevel, workspace)
+	deny := func(what string) string {
+		return fmt.Sprintf("⛔ Nincs %s jogod @%s számláihoz. A tulajdonos adhat: !szamla acl add %s %s", what, workspace, actor, what)
+	}
+
 	add := func(cat string, rest []string) string {
+		if !perms.Add {
+			return deny("add")
+		}
 		if len(rest) == 0 {
 			return szamlaHelp
 		}
@@ -541,7 +584,7 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 		if err != nil {
 			return "🧾 " + err.Error()
 		}
-		id, err := p.addBill(cat, amount, due, note, by)
+		id, err := p.addBill(workspace, cat, amount, due, note, actor)
 		if err != nil {
 			return "🧾 Mentési hiba: " + err.Error()
 		}
@@ -549,13 +592,16 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 		if due != "" {
 			dueText = ", határidő: " + due
 		}
-		return fmt.Sprintf("🧾 Mentve #%d: %s %s%s. Havi összesítő: !szamla havi",
-			id, billCategoryLabel(cat), formatBillAmount(amount, "RON"), dueText)
+		return fmt.Sprintf("🧾 Mentve #%d (@%s): %s %s%s. Lista: !számlák @%s",
+			id, workspace, billCategoryLabel(cat), formatBillAmount(amount, "RON"), dueText, workspace)
 	}
 
 	if cmd == "kesz" {
+		if !perms.Pay {
+			return deny("pay")
+		}
 		if len(fields) == 0 {
-			return "🧾 Használat: !kesz <kategória>, például !kesz viz"
+			return "🧾 Használat: !kesz [@tulajdonos] <kategória>, például !kesz viz"
 		}
 		cat := normalizeBillCategory(fields[0])
 		if cat == "" {
@@ -570,38 +616,41 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 			label = "🌐 NextGen + NextGen Erzsike"
 		}
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(cats)), ",")
-		args := make([]interface{}, 0, len(cats)+1)
+		queryArgs := []interface{}{workspace}
 		for _, c := range cats {
-			args = append(args, c)
+			queryArgs = append(queryArgs, c)
 		}
 		var total sql.NullInt64
 		var count int
 		_ = p.db.QueryRow(`SELECT COUNT(*), SUM(amount_cents) FROM bills
-			WHERE category IN (`+placeholders+`) AND status IN ('unpaid','proposed')`, args...).Scan(&count, &total)
+			WHERE owner_account=? COLLATE NOCASE AND category IN (`+placeholders+`) AND status IN ('unpaid','proposed')`, queryArgs...).Scan(&count, &total)
 		if count == 0 {
-			return fmt.Sprintf("✅ %s: nincs nyitott számla, maradék 0,00 RON.", label)
+			return fmt.Sprintf("✅ %s (@%s): nincs nyitott számla, maradék 0,00 RON.", label, workspace)
 		}
-		updateArgs := append([]interface{}{time.Now().In(bucharestLoc)}, args...)
+		updateArgs := append([]interface{}{time.Now().In(bucharestLoc), workspace}, queryArgs[1:]...)
 		if _, err := p.db.Exec(`UPDATE bills SET status='paid', paid_at=?
-			WHERE category IN (`+placeholders+`) AND status IN ('unpaid','proposed')`,
+			WHERE owner_account=? COLLATE NOCASE AND category IN (`+placeholders+`) AND status IN ('unpaid','proposed')`,
 			updateArgs...); err != nil {
 			return "🧾 Műveleti hiba: " + err.Error()
 		}
-		return fmt.Sprintf("✅ %s fizetve (%d számla, %s), maradék 0,00 RON.",
-			label, count, formatBillAmount(total.Int64, "RON"))
+		return fmt.Sprintf("✅ %s fizetve (@%s, %d számla, %s), maradék 0,00 RON.",
+			label, workspace, count, formatBillAmount(total.Int64, "RON"))
 	}
 
 	if isCategory {
 		if len(fields) == 0 {
+			if !perms.View {
+				return deny("view")
+			}
 			month := time.Now().In(bucharestLoc).Format("2006-01")
-			bills, err := p.listBills(month, category, false, 10)
+			bills, err := p.listBills(workspace, month, category, false, 10)
 			if err != nil {
 				return "🧾 Lekérdezési hiba: " + err.Error()
 			}
 			if len(bills) == 0 {
-				return fmt.Sprintf("%s: ebben a hónapban nincs számla. Mentés: !%s 500", billCategoryLabel(category), cmd)
+				return fmt.Sprintf("%s (@%s): ebben a hónapban nincs számla. Mentés: !%s 500", billCategoryLabel(category), workspace, cmd)
 			}
-			lines := []string{fmt.Sprintf("%s számlák (%s):", billCategoryLabel(category), month)}
+			lines := []string{fmt.Sprintf("%s számlák (@%s, %s):", billCategoryLabel(category), workspace, month)}
 			for _, b := range bills {
 				lines = append(lines, formatBillLine(b))
 			}
@@ -611,12 +660,14 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 	}
 
 	if cmd == "szamlak" {
-		// !számlák / !szamlak: nyitott + fizetett számlák listája.
-		list, err := p.szamlakList()
+		if !perms.View {
+			return deny("view")
+		}
+		list, err := p.szamlakList(workspace)
 		if err != nil {
 			return "🧾 Lekérdezési hiba: " + err.Error()
 		}
-		return list
+		return fmt.Sprintf("🧾 @%s számlái:\n%s", workspace, list)
 	}
 
 	if len(fields) == 0 {
@@ -625,10 +676,10 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 	sub := foldHU(fields[0])
 	switch sub {
 	case "segitseg", "help":
-		return szamlaHelp
+		return szamlaHelp + "\n" + billACLHelp
 	case "add", "uj", "hozzaad":
 		if len(fields) < 3 {
-			return "🧾 Használat: !szamla add <kategória> <összeg> [határidő] [megjegyzés]"
+			return "🧾 Használat: !szamla [@tulajdonos] add <kategória> <összeg> [határidő] [megjegyzés]"
 		}
 		cat := normalizeBillCategory(fields[1])
 		if cat == "" {
@@ -636,6 +687,9 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 		}
 		return add(cat, fields[2:])
 	case "lista", "list":
+		if !perms.View {
+			return deny("view")
+		}
 		month := ""
 		if len(fields) > 1 && foldHU(fields[1]) != "mind" {
 			month = fields[1]
@@ -643,16 +697,16 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 				return "🧾 Hibás hónap, formátum: !szamla lista 2026-12"
 			}
 		}
-		bills, err := p.listBills(month, "", false, 20)
+		bills, err := p.listBills(workspace, month, "", false, 20)
 		if err != nil {
 			return "🧾 Lekérdezési hiba: " + err.Error()
 		}
 		if len(bills) == 0 {
-			return "🧾 Nincs rögzített számla. Mentés: !viz 500"
+			return fmt.Sprintf("🧾 @%s: nincs rögzített számla. Mentés: !viz 500", workspace)
 		}
-		title := "🧾 Legutóbbi számlák:"
+		title := fmt.Sprintf("🧾 @%s legutóbbi számlái:", workspace)
 		if month != "" {
-			title = "🧾 Számlák " + month + ":"
+			title = fmt.Sprintf("🧾 @%s számlái %s:", workspace, month)
 		}
 		lines := []string{title}
 		for _, b := range bills {
@@ -660,6 +714,9 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 		}
 		return strings.Join(lines, "\n")
 	case "havi", "osszesito", "osszes":
+		if !perms.View {
+			return deny("view")
+		}
 		month := time.Now().In(bucharestLoc).Format("2006-01")
 		if len(fields) > 1 {
 			month = fields[1]
@@ -667,33 +724,94 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 				return "🧾 Hibás hónap, formátum: !szamla havi 2026-12"
 			}
 		}
-		summary, err := p.monthlySummary(month)
+		summary, err := p.monthlySummary(workspace, month)
 		if err != nil {
 			return "🧾 Lekérdezési hiba: " + err.Error()
 		}
-		return summary
+		return fmt.Sprintf("🧾 @%s\n%s", workspace, summary)
 	case "javaslatok", "javaslat":
-		bills, err := p.listBills("", "", true, 20)
+		if !perms.View {
+			return deny("view")
+		}
+		bills, err := p.listBills(workspace, "", "", true, 20)
 		if err != nil {
 			return "🧾 Lekérdezési hiba: " + err.Error()
 		}
 		if len(bills) == 0 {
-			return "📧 Nincs elfogadásra váró e-mail számlajavaslat."
+			return fmt.Sprintf("📧 @%s: nincs elfogadásra váró e-mail számlajavaslat.", workspace)
 		}
-		lines := []string{"📧 E-mail számlajavaslatok (elfogadás: !szamla elfogad <id>):"}
+		lines := []string{fmt.Sprintf("📧 @%s e-mail számlajavaslatok (elfogadás: !szamla @%s elfogad <id>):", workspace, workspace)}
 		for _, b := range bills {
 			lines = append(lines, formatBillLine(b))
 		}
 		return strings.Join(lines, "\n")
+	case "modosit", "edit", "szerkeszt":
+		if !perms.Edit {
+			return deny("edit")
+		}
+		if len(fields) < 3 {
+			return "🧾 Használat: !szamla [@tulajdonos] modosit <id> <összeg> [határidő|-] [megjegyzés]"
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || id <= 0 {
+			return "🧾 Hibás számla azonosító."
+		}
+		amount, err := parseBillAmount(fields[2])
+		if err != nil {
+			return "🧾 " + err.Error()
+		}
+		var due sql.NullString
+		var note string
+		err = p.db.QueryRow(`SELECT due_date, note FROM bills
+			WHERE id=? AND owner_account=? COLLATE NOCASE`, id, workspace).Scan(&due, &note)
+		if err != nil {
+			return fmt.Sprintf("🧾 #%d számla nem található @%s tárában.", id, workspace)
+		}
+		rest := fields[3:]
+		if len(rest) > 0 {
+			if rest[0] == "-" {
+				due = sql.NullString{}
+				rest = rest[1:]
+				note = strings.Join(rest, " ")
+			} else if _, e := time.Parse("2006-01-02", rest[0]); e == nil {
+				due = sql.NullString{String: rest[0], Valid: true}
+				note = strings.Join(rest[1:], " ")
+			} else {
+				note = strings.Join(rest, " ")
+			}
+			if len([]rune(note)) > 160 {
+				return "🧾 A megjegyzés túl hosszú."
+			}
+		}
+		var dueArg interface{}
+		if due.Valid && due.String != "" {
+			dueArg = due.String
+		}
+		if _, err := p.db.Exec(`UPDATE bills SET amount_cents=?, due_date=?, note=?
+			WHERE id=? AND owner_account=? COLLATE NOCASE`, amount, dueArg, note, id, workspace); err != nil {
+			return "🧾 Műveleti hiba: " + err.Error()
+		}
+		return fmt.Sprintf("✏️ #%d számla módosítva (@%s): %s.", id, workspace, formatBillAmount(amount, "RON"))
 	case "elfogad", "fizetve", "kifizetve", "kesz", "torol", "delete":
+		required := "edit"
+		allowed := perms.Edit
+		if sub == "fizetve" || sub == "kifizetve" || sub == "kesz" {
+			required, allowed = "pay", perms.Pay
+		}
+		if sub == "torol" || sub == "delete" {
+			required, allowed = "delete", perms.Delete
+		}
+		if !allowed {
+			return deny(required)
+		}
 		if len(fields) < 2 {
-			return "🧾 Használat: !szamla " + sub + " <id>"
+			return "🧾 Használat: !szamla [@tulajdonos] " + sub + " <id>"
 		}
 		id, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil || id <= 0 {
 			if sub == "kesz" {
-				// !szamla kesz viz forma
-				msg.Text = "!kesz " + fields[1]
+				// !szamla [@tulaj] kesz viz forma
+				msg.Text = "!kesz @" + workspace + " " + fields[1]
 				p.mu.Unlock()
 				defer p.mu.Lock()
 				return p.HandleMessage(msg)
@@ -703,27 +821,27 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 		var res sql.Result
 		switch sub {
 		case "elfogad":
-			res, err = p.db.Exec("UPDATE bills SET status='unpaid' WHERE id=? AND status='proposed'", id)
+			res, err = p.db.Exec("UPDATE bills SET status='unpaid' WHERE id=? AND owner_account=? COLLATE NOCASE AND status='proposed'", id, workspace)
 		case "fizetve", "kifizetve", "kesz":
-			res, err = p.db.Exec("UPDATE bills SET status='paid', paid_at=? WHERE id=? AND status IN ('unpaid','proposed')",
-				time.Now().In(bucharestLoc), id)
+			res, err = p.db.Exec("UPDATE bills SET status='paid', paid_at=? WHERE id=? AND owner_account=? COLLATE NOCASE AND status IN ('unpaid','proposed')",
+				time.Now().In(bucharestLoc), id, workspace)
 		default:
-			res, err = p.db.Exec("DELETE FROM bills WHERE id=?", id)
+			res, err = p.db.Exec("DELETE FROM bills WHERE id=? AND owner_account=? COLLATE NOCASE", id, workspace)
 		}
 		if err != nil {
 			return "🧾 Műveleti hiba: " + err.Error()
 		}
 		n, _ := res.RowsAffected()
 		if n == 0 {
-			return fmt.Sprintf("🧾 #%d számla nem található vagy már nem módosítható így.", id)
+			return fmt.Sprintf("🧾 #%d számla nem található @%s tárában vagy már nem módosítható így.", id, workspace)
 		}
 		switch sub {
 		case "elfogad":
-			return fmt.Sprintf("✅ #%d számlajavaslat elfogadva, fizetendőként mentve.", id)
+			return fmt.Sprintf("✅ #%d számlajavaslat elfogadva (@%s), fizetendőként mentve.", id, workspace)
 		case "fizetve", "kifizetve", "kesz":
-			return fmt.Sprintf("✅ #%d számla fizetve jelölve, maradék 0,00 RON.", id)
+			return fmt.Sprintf("✅ #%d számla fizetve jelölve (@%s), maradék 0,00 RON.", id, workspace)
 		default:
-			return fmt.Sprintf("🗑️ #%d számla törölve.", id)
+			return fmt.Sprintf("🗑️ #%d számla törölve (@%s).", id, workspace)
 		}
 	default:
 		// !szamla viz 500 short form

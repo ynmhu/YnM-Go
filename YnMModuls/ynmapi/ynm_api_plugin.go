@@ -376,8 +376,8 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	// ✅ ÚJ ENDPOINT hozzáadása:
 	mux.HandleFunc(botPrefix+"/users/effective-role", corsHandler(p.requireRoleOrLocalhost(p.handleEffectiveRole, "vip", "mod", "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/plugins", corsHandler(p.requireRoleOrLocalhost(p.handlePlugins, "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/bills", corsHandler(p.requireRoleOrLocalhost(p.handleBills, "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/bills/confirm", corsHandler(p.requireRoleOrLocalhost(p.handleBillsConfirm, "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/bills", corsHandler(p.requireRoleOrLocalhost(p.handleBills, "vip", "mod", "operator", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/bills/confirm", corsHandler(p.requireRoleOrLocalhost(p.handleBillsConfirm, "vip", "mod", "operator", "admin", "owner")))
 	// WhatsApp owner console: QR pairing, owner ONLY, no localhost bypass.
 	mux.HandleFunc(botPrefix+"/whatsapp/console", corsHandler(p.requireGlobalRole(p.handleWhatsAppConsole, "owner")))
 	// Hangüzenet átírás a WhatsApp bridge-nek: shared secret védelem, CORS nélkül.
