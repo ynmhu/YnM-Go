@@ -9,8 +9,9 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
-// Sensitive private commands always answer privately, whatever the
-// profile reply mode says.
+// Sensitive commands answer privately on WhatsApp, whatever the
+// profile reply mode says. On IRC the commands in this map also stay
+// private; !ynm info is the exception handled by resolveReplyMode.
 var alwaysPrivateCommands = map[string]bool{
 	"login": true, "logout": true, "setpass": true, "chgpass": true,
 	"forgetpass": true, "setmail": true, "addhost": true, "delhost": true,
@@ -27,8 +28,9 @@ var bareCommands = map[string]bool{
 }
 
 // isYnmInfoCommand reports "!ynm info ..." — account data (and, for
-// the owner over IRC, the WhatsApp number), so the reply is always
-// private, never in channel/group.
+// the owner, the WhatsApp number). WhatsApp always answers it in a
+// private DM; IRC follows the user's profile reply mode, so
+// !reply channel answers in the room (Márkus, 2026-12-29).
 func isYnmInfoCommand(text string) bool {
 	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) < 2 {
@@ -44,8 +46,29 @@ func isYnmInfoCommand(text string) bool {
 	return first == "ynm" && strings.EqualFold(fields[1], "info")
 }
 
-func isPrivateReplyCommand(text string) bool {
+// isSensitiveReplyCommand covers every command whose answer must go
+// privately on WhatsApp: the always-private set plus !ynm info.
+func isSensitiveReplyCommand(text string) bool {
 	return alwaysPrivateCommands[mainCommandName(text)] || isYnmInfoCommand(text)
+}
+
+// resolveReplyMode is source-dependent for sensitive answers:
+//   - WhatsApp: sensitive commands always answer in a private DM,
+//     everything else in the group.
+//   - IRC: !ynm info follows the profile reply mode (channel answers
+//     in the room, notice/private stay out of it); the other sensitive
+//     commands (bills, join, add, login/password, ...) stay private.
+func resolveReplyMode(source, text, profileMode string) string {
+	if source == "whatsapp" {
+		if isSensitiveReplyCommand(text) {
+			return YnMIrC.ReplyModePrivate
+		}
+		return YnMIrC.ReplyModeChannel
+	}
+	if alwaysPrivateCommands[mainCommandName(text)] {
+		return YnMIrC.ReplyModePrivate
+	}
+	return YnMIrC.ReplyModeOrDefault(profileMode)
 }
 
 func mainCommandName(text string) string {
@@ -89,11 +112,7 @@ func (pm *PluginManager) prepareMainMessage(msg YnMIrC.Message) YnMIrC.Message {
 		// WhatsApp module from the private phone->account mapping;
 		// the reply route back to WhatsApp is already installed.
 		msg.IsCommand = isMainCommand(msg, "!")
-		if isPrivateReplyCommand(msg.Text) {
-			msg.ReplyMode = YnMIrC.ReplyModePrivate
-		} else {
-			msg.ReplyMode = YnMIrC.ReplyModeChannel
-		}
+		msg.ReplyMode = resolveReplyMode(msg.Source, msg.Text, "")
 		return msg
 	}
 	account := ""
@@ -120,10 +139,7 @@ func (pm *PluginManager) prepareMainMessage(msg YnMIrC.Message) YnMIrC.Message {
 	}
 	msg.Account = account
 	msg.IsCommand = isMainCommand(msg, myChar)
-	if isPrivateReplyCommand(msg.Text) {
-		mode = YnMIrC.ReplyModePrivate
-	}
-	msg.ReplyMode = mode
+	msg.ReplyMode = resolveReplyMode(msg.Source, msg.Text, mode)
 	if msg.IsCommand && pm.client != nil {
 		routed := msg
 		msg.ReplyFunc = func(text string) bool {
