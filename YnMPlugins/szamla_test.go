@@ -46,11 +46,26 @@ func TestSzamlaStoreAndSummary(t *testing.T) {
 	if err != nil || len(bills) != 3 {
 		t.Fatalf("listBills len=%d err=%v", len(bills), err)
 	}
+	if _, err := p.db.Exec("UPDATE bills SET status='paid', paid_at=CURRENT_TIMESTAMP WHERE category='villany'"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := p.szamlakList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Nyitott számlák (2", "750,00 RON", "Fizetve (utolsó 1", "123,45 RON", "határidő: 2026-12-20", "fizetendő", "fizetve"} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("szamlakList missing %q:\n%s", want, list)
+		}
+	}
+	if strings.Index(list, "Víz") > strings.Index(list, "Villany") {
+		t.Fatalf("open bills must come before paid:\n%s", list)
+	}
 	summary, err := p.monthlySummary("2026-12")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Víz", "Villany", "623,45 RON", "javaslat"} {
+	for _, want := range []string{"Víz", "Villany", "500,00 RON", "javaslat"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}

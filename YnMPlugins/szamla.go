@@ -436,7 +436,69 @@ func (p *SzamlaPlugin) monthlySummary(month string) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-const szamlaHelp = "🧾 Számlák (privát, admin): !viz 500 | !villany 123,45 2027-01-15 | !gaz 250 | !szamla add internet 80 | !szamla lista | !szamla havi [2026-12] | !szamla fizetve <id> | !szamla torol <id> | !szamla javaslatok | !kesz viz"
+const szamlaHelp = "🧾 Számlák (privát, admin): !számlák | !viz 500 | !villany 123,45 2027-01-15 | !gaz 250 | !szamla add internet 80 | !szamla lista | !szamla havi [2026-12] | !szamla fizetve <id> | !szamla torol <id> | !szamla javaslatok | !kesz viz"
+
+// szamlakList a !számlák / !szamlak parancs listája: nyitott
+// (fizetendő + e-mail javaslat) számlák elöl határidő szerint,
+// utána a legutóbbi fizetettek, összesítővel.
+func (p *SzamlaPlugin) szamlakList() (string, error) {
+	query := func(where, order string, limit int) ([]bill, error) {
+		rows, err := p.db.Query(`SELECT id, category, amount_cents, currency, due_date, note, provider, source, status, created_by, created_at
+			FROM bills WHERE `+where+` ORDER BY `+order+` LIMIT ?`, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []bill
+		for rows.Next() {
+			var b bill
+			if err := rows.Scan(&b.ID, &b.Category, &b.AmountCents, &b.Currency, &b.DueDate,
+				&b.Note, &b.Provider, &b.Source, &b.Status, &b.CreatedBy, &b.CreatedAt); err != nil {
+				return nil, err
+			}
+			out = append(out, b)
+		}
+		return out, rows.Err()
+	}
+	open, err := query("status IN ('unpaid','proposed')",
+		"due_date IS NULL, due_date ASC, id ASC", 20)
+	if err != nil {
+		return "", err
+	}
+	paid, err := query("status='paid'",
+		"COALESCE(paid_at, created_at) DESC, id DESC", 10)
+	if err != nil {
+		return "", err
+	}
+	if len(open) == 0 && len(paid) == 0 {
+		return "🧾 Nincs rögzített számla. Mentés: !viz 500", nil
+	}
+	var openTotal, paidTotal int64
+	for _, b := range open {
+		openTotal += b.AmountCents
+	}
+	for _, b := range paid {
+		paidTotal += b.AmountCents
+	}
+	lines := []string{"🧾 Számlák:"}
+	if len(open) == 0 {
+		lines = append(lines, "✅ Nincs nyitott számla, maradék 0,00 RON.")
+	} else {
+		lines = append(lines, fmt.Sprintf("⏳ Nyitott számlák (%d, összesen %s):",
+			len(open), formatBillAmount(openTotal, "RON")))
+		for _, b := range open {
+			lines = append(lines, formatBillLine(b))
+		}
+	}
+	if len(paid) > 0 {
+		lines = append(lines, fmt.Sprintf("✅ Fizetve (utolsó %d, összesen %s):",
+			len(paid), formatBillAmount(paidTotal, "RON")))
+		for _, b := range paid {
+			lines = append(lines, formatBillLine(b))
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
 
 func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 	cmd, args, ok := parseBotCommand(msg.Text, ynmCmdPrefix(p.admin, msg))
@@ -546,6 +608,15 @@ func (p *SzamlaPlugin) HandleMessage(msg YnMIrC.Message) string {
 			return strings.Join(lines, "\n")
 		}
 		return add(category, fields)
+	}
+
+	if cmd == "szamlak" {
+		// !számlák / !szamlak: nyitott + fizetett számlák listája.
+		list, err := p.szamlakList()
+		if err != nil {
+			return "🧾 Lekérdezési hiba: " + err.Error()
+		}
+		return list
 	}
 
 	if len(fields) == 0 {

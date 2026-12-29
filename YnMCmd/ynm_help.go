@@ -151,7 +151,7 @@ var commandList = []CommandCategory{
 			"!tconfig":        {Desc: "Torrent RSS config: !tconfig [enable|disable|status|test]", MinLevel: 3, Aliases: []string{"!torrentconfig"}},
 			"!mp3scan":        {Desc: "MP3 ellenőrzés indítása", MinLevel: 3},
 			"!heti":           {Desc: "Heti jelentés azonnal (vasárnap 19:00-kor automatikus #YnM-be)", MinLevel: 3, Aliases: []string{"!weeklyreport"}},
-			"!szamla":         {Desc: "Számlák privátban: !viz 500 | !villany 123,45 | !gaz 250 | !szamla lista | !szamla havi | !kesz viz", MinLevel: 3, Aliases: []string{"!számla", "!szamlak", "!viz", "!víz", "!villany", "!aram", "!áram", "!gaz", "!gáz", "!kesz", "!kész"}},
+			"!szamla":         {Desc: "Számlák privátban: !viz 500 | !villany 123,45 | !gaz 250 | !számlák | !szamla lista | !szamla havi | !kesz viz", MinLevel: 3, Aliases: []string{"!számla", "!szamlak", "!számlák", "!viz", "!víz", "!villany", "!aram", "!áram", "!gaz", "!gáz", "!kesz", "!kész"}},
 			"!frissites":      {Desc: "Frissítés- és cert-állapot CT-nként", MinLevel: 3},
 			"!riasztas":       {Desc: "Időjárás-riasztás ellenőrzés Csíkszeredára", MinLevel: 3},
 			"!mp3info":        {Desc: "MP3 információ", MinLevel: 3},

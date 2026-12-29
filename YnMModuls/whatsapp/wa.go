@@ -28,7 +28,7 @@ var blockedWhatsAppCommands = map[string]bool{
 // Sensitive commands whose reply goes as a WhatsApp direct message,
 // not into the group (bills, account data).
 var directReplyCommands = map[string]bool{
-	"szamla": true, "számla": true, "szamlak": true, "viz": true, "víz": true,
+	"szamla": true, "számla": true, "szamlak": true, "számlák": true, "viz": true, "víz": true,
 	"villany": true, "aram": true, "áram": true, "gaz": true, "gáz": true,
 	"kesz": true, "kész": true, "whoami": true, "web": true,
 }
