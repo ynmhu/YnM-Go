@@ -14,6 +14,7 @@ package owner
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"log"
@@ -23,7 +24,111 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMLang"
 //	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMDb"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/whatsapp"
 )
+
+
+// whatsappPhoneSuffix returns the " | WhatsApp: +<number>" info
+// field for targetNick from the private phone->account identity
+// mapping. Source-dependent (Márkus): the number is shown only on
+// an IRC info request by the owner, and only if a mapping exists.
+// On WhatsApp requests, and for admin/mod/vip/user requesters, the
+// field is omitted entirely. The reply itself is private.
+func (p *YnmAdminPlugin) whatsappPhoneSuffix(source, requesterRole, targetNick string) string {
+	if strings.EqualFold(source, "whatsapp") {
+		return ""
+	}
+	if !strings.EqualFold(strings.TrimSpace(requesterRole), "owner") {
+		return ""
+	}
+	path := ""
+	if p.Cfg != nil {
+		path = p.Cfg.WhatsAppConfigPath
+	}
+	phone, ok := whatsapp.LookupPhoneForNick(path, targetNick)
+	if !ok || phone == "" {
+		return ""
+	}
+	if !strings.HasPrefix(phone, "+") {
+		phone = "+" + phone
+	}
+	return " | WhatsApp: " + phone
+}
+
+// mappedGroupName resolves an IRC channel to its real WhatsApp
+// group name (whatsapp.MappedGroupName); a var so tests can stub it.
+var mappedGroupName = whatsapp.MappedGroupName
+
+// channelDisplayName is the name shown for a channel in info: on
+// WhatsApp requests a mapped channel shows the real WhatsApp group
+// name, never the IRC room name (e.g. not #Csalad); if the group
+// name lookup fails, a generic label is used instead.
+func channelDisplayName(source, channel string) string {
+	if strings.EqualFold(source, "whatsapp") {
+		if name, mapped := mappedGroupName(channel); mapped {
+			if name != "" {
+				return name
+			}
+			return "WhatsApp csoport"
+		}
+	}
+	return channel
+}
+
+// formatInfoDisplay builds the !ynm info line with source-dependent
+// fields: on WhatsApp requests the IRC host and console channel are
+// hidden and mapped channels show the real WhatsApp group name; the
+// WhatsApp phone number appears only for owner requests over IRC
+// (see whatsappPhoneSuffix).
+func (p *YnmAdminPlugin) formatInfoDisplay(source, requesterRole string, info *YnMDb.UserInfo, passDisplay string, channelsRoles map[string]string) string {
+	isWhatsApp := strings.EqualFold(source, "whatsapp")
+	channels := make([]string, 0, len(channelsRoles))
+	for ch := range channelsRoles {
+		channels = append(channels, ch)
+	}
+	sort.Strings(channels)
+	entries := make([]string, 0, len(channels))
+	for _, ch := range channels {
+		entries = append(entries, fmt.Sprintf("%s: %s", channelDisplayName(source, ch), channelsRoles[ch]))
+	}
+	channelsStr := strings.Join(entries, " | ")
+	if channelsStr == "" {
+		channelsStr = "<none>"
+	} else {
+		channelsStr += " |"
+	}
+	channelsLabel := "Channels"
+	if isWhatsApp {
+		channelsLabel = "Groups"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Nick: %s | ", info.Nick)
+	if !isWhatsApp {
+		fmt.Fprintf(&b, "Host: %s | ", info.Hostmask)
+	}
+	fmt.Fprintf(&b, "Added by: %s | Lang: %s | MyChar: %s | Welcome: %s | Pass: %s | Role: %s | Email: %s | Created: %s | %s: %s",
+		info.AddedBy,
+		info.Lang,
+		nullToStr(info.MyChar),
+		nullToStr(info.Welcome),
+		passDisplay,
+		info.Role,
+		nullToStr(info.Email),
+		info.CreatedAt.Format("2006-01-02 15:04:05"),
+		channelsLabel,
+		channelsStr,
+	)
+	if !isWhatsApp {
+		consoleChannel := ""
+		if p.Cfg != nil {
+			consoleChannel = p.Cfg.ConsoleChannel
+		}
+		fmt.Fprintf(&b, " Console Channel: %s", consoleChannel)
+	}
+	b.WriteString(p.whatsappPhoneSuffix(source, requesterRole, info.Nick))
+	return b.String()
+}
 
 func (p *YnmAdminPlugin) handleSetCommand(fullHostmask, field, value string) string {
     hostmask := YnMModule.SimplifyHostmask(fullHostmask)
@@ -81,7 +186,7 @@ func (p *YnmAdminPlugin) handleSetCommand(fullHostmask, field, value string) str
 	}
 }
 
-func (p *YnmAdminPlugin) handleInfoCommand(fullHostmask string, args ...string) string {
+func (p *YnmAdminPlugin) handleInfoCommand(source, fullHostmask string, args ...string) string {
     // Hostmask alapú session kezelés
     effectiveUser, effectiveHost := p.GetEffectiveUser(fullHostmask)
     
@@ -114,13 +219,6 @@ func (p *YnmAdminPlugin) handleInfoCommand(fullHostmask string, args ...string) 
 		}
 
 		channelsRoles, _ := p.Db.GetUserChannelsRoles(targetInfo.Hostmask)
-		var channelsStr string
-		for ch, role := range channelsRoles {
-			channelsStr += fmt.Sprintf("%s: %s | ", ch, role)
-		}
-		if channelsStr == "" {
-			channelsStr = "<none>"
-		}
 
 		email, err := p.Db.GetUserMail(targetInfo.Nick)
 		if err == nil && email != "" {
@@ -128,20 +226,7 @@ func (p *YnmAdminPlugin) handleInfoCommand(fullHostmask string, args ...string) 
 		} else {
 			targetInfo.Email = nil      // ha nincs e-mail, akkor nil
 		}
-		return p.GetMessage(fullHostmask, YnMLang.MsgInfoDisplay,
-			targetInfo.Nick,
-			targetInfo.Hostmask,
-			targetInfo.AddedBy,
-			targetInfo.Lang,
-			nullToStr(targetInfo.MyChar),
-			nullToStr(targetInfo.Welcome),
-			passDisplay,
-			targetInfo.Role,
-			nullToStr(targetInfo.Email),
-			targetInfo.CreatedAt.Format("2006-01-02 15:04:05"),
-			channelsStr,
-			p.Cfg.ConsoleChannel,
-		)
+		return p.formatInfoDisplay(source, requesterInfo.Role, targetInfo, passDisplay, channelsRoles)
 	}
 
 	// Saját info (using effective user)
@@ -158,13 +243,6 @@ func (p *YnmAdminPlugin) handleInfoCommand(fullHostmask string, args ...string) 
 
 	// Saját csatorna-rangok
 	channelsRoles, _ := p.Db.GetUserChannelsRoles(effectiveInfo.Hostmask)
-	var channelsStr string
-	for ch, role := range channelsRoles {
-		channelsStr += fmt.Sprintf("%s: %s | ", ch, role)
-	}
-	if channelsStr == "" {
-		channelsStr = "<none>"
-	}
 
 	email, err := p.Db.GetUserMail(effectiveInfo.Nick)
 	if err == nil && email != "" {
@@ -174,20 +252,7 @@ func (p *YnmAdminPlugin) handleInfoCommand(fullHostmask string, args ...string) 
 	}
 
 
-	return p.GetMessage(fullHostmask, YnMLang.MsgInfoDisplay,
-		effectiveInfo.Nick,
-		effectiveInfo.Hostmask,
-		effectiveInfo.AddedBy,
-		effectiveInfo.Lang,
-		nullToStr(effectiveInfo.MyChar),
-		nullToStr(effectiveInfo.Welcome),
-		passDisplay,
-		effectiveInfo.Role,
-		nullToStr(effectiveInfo.Email),
-		effectiveInfo.CreatedAt.Format("2006-01-02 15:04:05"),
-		channelsStr,
-		p.Cfg.ConsoleChannel,
-	)
+	return p.formatInfoDisplay(source, requesterInfo.Role, effectiveInfo, passDisplay, channelsRoles)
 }
 
 func (p *YnmAdminPlugin) handleYnmCommand(fullHostmask string, message string) string {

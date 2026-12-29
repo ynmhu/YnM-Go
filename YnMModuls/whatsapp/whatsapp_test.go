@@ -150,3 +150,16 @@ func TestTruncateRunes(t *testing.T) {
 		t.Errorf("truncateRunes = %q", got)
 	}
 }
+
+func TestIsYnmInfoText(t *testing.T) {
+	for _, text := range []string{"!ynm info", "!ynm info Iza", ".ynm INFO x"} {
+		if !isYnmInfoText(text) {
+			t.Errorf("isYnmInfoText(%q) = false", text)
+		}
+	}
+	for _, text := range []string{"!ynm", "!ynm channels", "!info", "ynm info"} {
+		if isYnmInfoText(text) {
+			t.Errorf("isYnmInfoText(%q) = true", text)
+		}
+	}
+}

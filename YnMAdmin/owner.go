@@ -327,9 +327,9 @@ func (p *YnmAdminPlugin) HandleMessage(msg YnMIrC.Message) string {
         switch parts[1] {
         case "info":
             if len(parts) > 2 {
-                return p.handleInfoCommand(msg.Sender, parts[2])
+                return p.handleInfoCommand(msg.Source, msg.Sender, parts[2])
             }
-            return p.handleInfoCommand(msg.Sender)
+            return p.handleInfoCommand(msg.Source, msg.Sender)
         case "set":
             if len(parts) < 3 {
                 return p.GetSetUsage(nick, hasPrefix, prefix)

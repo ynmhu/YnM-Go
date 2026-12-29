@@ -96,3 +96,46 @@ func TestCommandClassification(t *testing.T) {
 		t.Fatal("command detection wrong")
 	}
 }
+
+func TestPhoneForNick(t *testing.T) {
+	cfg := &Config{
+		Contacts: map[string]string{"40222222222": "CsakKontakt"},
+		Identities: map[string]Identity{
+			"40111111111": {Account: "TesztAccount", Nick: "TesztNick", Hostmask: "*!*@teszt.host"},
+		},
+		NickToJID: map[string]string{"JidNick": "40333333333@s.whatsapp.net"},
+	}
+	cases := map[string]string{
+		"TesztAccount": "40111111111",
+		"tesztnick":    "40111111111",
+		"CsakKontakt":  "40222222222",
+		"JidNick":      "40333333333",
+	}
+	for nick, want := range cases {
+		if got, ok := cfg.PhoneForNick(nick); !ok || got != want {
+			t.Errorf("PhoneForNick(%q) = %q,%v want %q,true", nick, got, ok, want)
+		}
+	}
+	if _, ok := cfg.PhoneForNick("Ismeretlen"); ok {
+		t.Error("unknown nick must not resolve")
+	}
+	if _, ok := cfg.PhoneForNick(""); ok {
+		t.Error("empty nick must not resolve")
+	}
+}
+
+func TestLookupPhoneForNick(t *testing.T) {
+	path := writeTempConfig(t, testConfigYAML, 0o600)
+	if got, ok := LookupPhoneForNick(path, "TesztNick"); !ok || got != "40111111111" {
+		t.Errorf("LookupPhoneForNick = %q,%v", got, ok)
+	}
+	if _, ok := LookupPhoneForNick(path+".missing", "TesztNick"); ok {
+		t.Error("missing config must mean no mapping")
+	}
+}
+
+func TestSanitizeGroupName(t *testing.T) {
+	if got := sanitizeGroupName("Család\n| csoport\x03"); got != "Család / csoport" {
+		t.Errorf("sanitizeGroupName = %q", got)
+	}
+}

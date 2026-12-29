@@ -26,6 +26,28 @@ var bareCommands = map[string]bool{
 	"sessiondebug": true, "debugsession": true,
 }
 
+// isYnmInfoCommand reports "!ynm info ..." — account data (and, for
+// the owner over IRC, the WhatsApp number), so the reply is always
+// private, never in channel/group.
+func isYnmInfoCommand(text string) bool {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) < 2 {
+		return false
+	}
+	first := strings.ToLower(fields[0])
+	if !strings.HasPrefix(first, "!") && !strings.HasPrefix(first, ".") && !strings.HasPrefix(first, "-") {
+		return false
+	}
+	first = strings.TrimPrefix(first, "!")
+	first = strings.TrimPrefix(first, ".")
+	first = strings.TrimPrefix(first, "-")
+	return first == "ynm" && strings.EqualFold(fields[1], "info")
+}
+
+func isPrivateReplyCommand(text string) bool {
+	return alwaysPrivateCommands[mainCommandName(text)] || isYnmInfoCommand(text)
+}
+
 func mainCommandName(text string) string {
 	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) == 0 {
@@ -67,7 +89,7 @@ func (pm *PluginManager) prepareMainMessage(msg YnMIrC.Message) YnMIrC.Message {
 		// WhatsApp module from the private phone->account mapping;
 		// the reply route back to WhatsApp is already installed.
 		msg.IsCommand = isMainCommand(msg, "!")
-		if alwaysPrivateCommands[mainCommandName(msg.Text)] {
+		if isPrivateReplyCommand(msg.Text) {
 			msg.ReplyMode = YnMIrC.ReplyModePrivate
 		} else {
 			msg.ReplyMode = YnMIrC.ReplyModeChannel
@@ -98,7 +120,7 @@ func (pm *PluginManager) prepareMainMessage(msg YnMIrC.Message) YnMIrC.Message {
 	}
 	msg.Account = account
 	msg.IsCommand = isMainCommand(msg, myChar)
-	if alwaysPrivateCommands[mainCommandName(msg.Text)] {
+	if isPrivateReplyCommand(msg.Text) {
 		mode = YnMIrC.ReplyModePrivate
 	}
 	msg.ReplyMode = mode

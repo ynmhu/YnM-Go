@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -124,6 +125,58 @@ func LoadConfig(path string) (*Config, error) {
 		cfg.NickToJID = map[string]string{}
 	}
 	return &cfg, nil
+}
+
+// PhoneForNick reverse-looks-up the WhatsApp phone number mapped to
+// a YnM account/nick in the private config: identity mapping first
+// (account or nick), then contacts, then nick_to_jid. The result is
+// private data — callers must gate it (owner/admin only) and never
+// log it.
+func (c *Config) PhoneForNick(nick string) (string, bool) {
+	nick = strings.TrimSpace(nick)
+	if nick == "" {
+		return "", false
+	}
+	phones := make([]string, 0, len(c.Identities))
+	for phone := range c.Identities {
+		phones = append(phones, phone)
+	}
+	sort.Strings(phones)
+	for _, phone := range phones {
+		id := c.Identities[phone]
+		if strings.EqualFold(id.Account, nick) || strings.EqualFold(id.Nick, nick) {
+			return phone, true
+		}
+	}
+	phones = phones[:0]
+	for phone := range c.Contacts {
+		phones = append(phones, phone)
+	}
+	sort.Strings(phones)
+	for _, phone := range phones {
+		if strings.EqualFold(c.Contacts[phone], nick) {
+			return phone, true
+		}
+	}
+	for mappedNick, jid := range c.NickToJID {
+		if strings.EqualFold(mappedNick, nick) {
+			if phone := extractPhoneNumber(jid); phone != "" {
+				return phone, true
+			}
+		}
+	}
+	return "", false
+}
+
+// LookupPhoneForNick loads the private WhatsApp config and returns
+// the phone number mapped to nick, if any. A missing/unreadable
+// config simply means "no mapping" — never an error to show users.
+func LookupPhoneForNick(path, nick string) (string, bool) {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return "", false
+	}
+	return cfg.PhoneForNick(nick)
 }
 
 func (c *Config) senderPrefix() bool {

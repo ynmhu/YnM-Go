@@ -33,6 +33,20 @@ var directReplyCommands = map[string]bool{
 	"kesz": true, "kész": true, "whoami": true, "web": true,
 }
 
+// isYnmInfoText reports "!ynm info ..." — account data, so the
+// reply goes as a WhatsApp direct message, not into the group.
+func isYnmInfoText(text string) bool {
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) < 2 {
+		return false
+	}
+	first := strings.ToLower(fields[0])
+	if !strings.HasPrefix(first, "!") && !strings.HasPrefix(first, ".") && !strings.HasPrefix(first, "-") {
+		return false
+	}
+	return commandName(text) == "ynm" && strings.EqualFold(fields[1], "info")
+}
+
 func commandName(text string) string {
 	fields := strings.Fields(strings.TrimSpace(text))
 	if len(fields) == 0 {
@@ -258,7 +272,7 @@ func (p *Plugin) dispatch(channel, senderPhone, displayName, text string, isComm
 		return
 	}
 	nick, account, hostmask := p.identityFor(senderPhone)
-	direct := directReplyCommands[cmd]
+	direct := directReplyCommands[cmd] || isYnmInfoText(text)
 	ircMsg := YnMIrC.Message{
 		Sender:    hostmask,
 		Nick:      nick,

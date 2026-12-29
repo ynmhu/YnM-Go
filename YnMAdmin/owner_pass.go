@@ -258,11 +258,11 @@ func (p *YnmAdminPlugin) OnPrivMsg(nick, target, msg, hostmask string, isPrivate
             switch subcmd {
             case "info":
                 if len(subargs) > 0 {
-                    if response := p.handleInfoCommand(hostmask, subargs[0]); response != "" {
+                    if response := p.handleInfoCommand("irc", hostmask, subargs[0]); response != "" {
                         p.Bot.SendRaw(fmt.Sprintf("PRIVMSG %s :%s", nick, response))
                     }
                 } else {
-                    if response := p.handleInfoCommand(hostmask); response != "" {
+                    if response := p.handleInfoCommand("irc", hostmask); response != "" {
                         p.Bot.SendRaw(fmt.Sprintf("PRIVMSG %s :%s", nick, response))
                     }
                 }
