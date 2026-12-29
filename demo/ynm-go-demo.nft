@@ -1,0 +1,9 @@
+# YnM-Go-Demo izoláció: a demo felhasználó nem kezdeményezhet kapcsolatot
+# a belső hálózat felé (válaszforgalom / established mehet).
+table inet ynm_demo {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        meta skuid 999 ct state new ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop
+        meta skuid 999 ct state new ip6 daddr { fc00::/7, fe80::/10 } drop
+    }
+}

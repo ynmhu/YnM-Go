@@ -1,0 +1,11 @@
+database:
+  file: "./data/xp.db"
+  backup_dir: "./data/xp_backups"
+cooldown: "3s"
+backup_interval: "168h"
+default_xp_per_message: 1
+default_level_base: 100
+excluded_nicks:
+  - "YnM-Go-Demo"
+  - "ChanServ"
+  - "NickServ"

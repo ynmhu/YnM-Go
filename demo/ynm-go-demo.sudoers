@@ -1,0 +1,1 @@
+ynm-demo ALL=(root) NOPASSWD: /usr/bin/systemctl start ynm-go-demo.service, /usr/bin/systemctl stop ynm-go-demo.service

@@ -1,0 +1,40 @@
+[Unit]
+Description=YnM-Go-Demo (izolalt bemutato bot, LiberaChat #YnM-Go, max 30 perc)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ynm-demo
+Group=ynm-demo
+WorkingDirectory=/var/lib/ynm-go-demo/run
+ExecStart=/usr/local/lib/ynm-go-demo/YnM-Go
+Environment=HOME=/var/lib/ynm-go-demo/run
+Environment=YNM_MONITOR_API_URL=https://127.0.0.1:9/disabled
+Environment=YNM_UPTIME_API_URL=https://127.0.0.1:9/disabled
+RuntimeMaxSec=1800
+TimeoutStopSec=15
+KillSignal=SIGTERM
+Restart=no
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ynm-go-demo/run
+BindReadOnlyPaths=/usr/local/lib/ynm-go-demo/resolv.conf:/etc/resolv.conf
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 fc00::/7 fe80::/64 224.0.0.0/4 ff00::/8
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+LimitNOFILE=1024
+StandardOutput=journal
+StandardError=journal

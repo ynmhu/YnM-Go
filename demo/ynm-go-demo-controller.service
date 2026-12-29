@@ -1,0 +1,24 @@
+[Unit]
+Description=YnM-Go-Demo vezerlo (demo.ynm.hu)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ynm-demo
+Group=ynm-demo
+ExecStart=/usr/bin/python3 /usr/local/lib/ynm-go-demo/controller.py
+Restart=on-failure
+RestartSec=5
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ynm-go-demo
+MemoryMax=128M
+CPUQuota=25%
+TasksMax=32
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

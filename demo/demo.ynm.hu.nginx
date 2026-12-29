@@ -1,0 +1,62 @@
+# demo.ynm.hu — YnM-Go-Demo vezérlő (CT105 :4477)
+# Nincs Authentik: a belépés egyszerű nyilvános demo/demo a vezérlőben
+# (aláírt session cookie). Minden útvonal a vezérlőre proxyzik.
+# A "managed by Certbot" sorokat a Certbot írta, ne töröld őket.
+
+server {
+    server_name demo.ynm.hu;
+
+    # Cloudflare mögött $remote_addr a CF edge IP lenne (kérésenként
+    # változik), az IP-alapú rate limit/lehűléshez a valódi kliens IP kell.
+    # A snippet csak CF tartományból érkező peer esetén hisz a
+    # CF-Connecting-IP fejlécnek, közvetlen origin elérésnél nem hamisítható.
+    include /etc/nginx/snippets/cloudflare-real-ip.conf;
+    set_real_ip_from 2400:cb00::/32;
+    set_real_ip_from 2606:4700::/32;
+    set_real_ip_from 2803:f800::/32;
+    set_real_ip_from 2405:b500::/32;
+    set_real_ip_from 2405:8100::/32;
+    set_real_ip_from 2a06:98c0::/29;
+    set_real_ip_from 2c0f:f248::/32;
+
+    proxy_buffers 8 16k;
+    proxy_buffer_size 32k;
+    client_max_body_size 16k;
+
+    location / {
+        proxy_pass http://192.168.0.20:4477;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Cookie $http_cookie;
+        # Authentik fejlécek továbbra is ürítve: kliens nem hamisíthatja
+        proxy_set_header X-authentik-username "";
+        proxy_set_header X-authentik-groups "";
+        proxy_set_header X-authentik-email "";
+        proxy_set_header X-authentik-name "";
+        proxy_set_header X-authentik-uid "";
+    }
+
+    listen 443 ssl; # managed by Certbot
+    ssl_certificate /etc/letsencrypt/live/demo.ynm.hu/fullchain.pem; # managed by Certbot
+    ssl_certificate_key /etc/letsencrypt/live/demo.ynm.hu/privkey.pem; # managed by Certbot
+    include /etc/letsencrypt/options-ssl-nginx.conf; # managed by Certbot
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem; # managed by Certbot
+
+}
+
+
+server {
+    if ($host = demo.ynm.hu) {
+        return 301 https://$host$request_uri;
+    } # managed by Certbot
+
+
+    listen 80;
+    server_name demo.ynm.hu;
+    return 404; # managed by Certbot
+
+
+}

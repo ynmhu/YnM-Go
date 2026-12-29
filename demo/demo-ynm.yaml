@@ -1,0 +1,138 @@
+# YnM-Go-Demo — izolált bemutató példány, titok nélkül.
+# Minden aktiváláskor frissen készül. Éles config/session/DB nincs benne.
+default_language: "hu"
+Server: "irc.libera.chat"
+Port: "6667"
+TLSPort: "6697"
+TLS: true
+TLSServerName: "irc.libera.chat"
+NickName: "YnM-Go-Demo"
+UserName: "YnM-Go-Demo"
+RealName: "YnM-Go Demo - https://demo.ynm.hu"
+Channels:
+  - "#YnM-Go"
+Console: "#YnM-Go"
+ConsoleKey: ""
+AutoJoinWithoutLogin: true
+NickServLogin: false
+SASL: false
+WebURL: "https://demo.ynm.hu"
+LogDir: "./logs"
+data_dir: "./data"
+data_directory: "./data"
+ReconOnDiscon: "30s"
+Ping: "30s"
+debug_channel: "#YnM-Go"
+update_check:
+  enabled: false
+  auto_upgrade: false
+console:
+  enabled: false
+  port: 0
+  bind_addr: "127.0.0.1"
+discord:
+  enabled: false
+  channels: []
+joinmessage_channels:
+  - "#YnM-Go"
+joinmessage_detailed_channels: []
+joinmessage_online_only_channels:
+  - "#YnM-Go"
+joinmessage_delay: 5s
+shutdownmessage_text: "∿∿🤖∿∿ Demo vége, köszönöm a tesztet! https://demo.ynm.hu"
+QuotePlugin:
+  postTime: "07:30"
+  timezone: "Europe/Bucharest"
+  channel:
+    - "#YnM-Go"
+NevnapChannels:
+  - "#YnM-Go"
+JokeChannels:
+  - "#YnM-Go"
+Plugins:
+  enable_help: true
+  enable_ping: true
+  enable_quote: true
+  enable_vicc: true
+  enable_ora: true
+  enable_nameday: true
+  enable_horoscope: true
+  enable_weather: true
+  enable_seen: true
+  enable_xp: true
+  enable_lista: true
+  enable_szavazas: true
+  enable_fordit: true
+  enable_learn: true
+  enable_cycle: true
+  enable_ctcp: true
+  enable_joinmessage: true
+  enable_control: false
+  enable_update: false
+  enable_debug: false
+  enable_webauth: false
+  enable_autotopic: false
+  enable_service_m: false
+  enable_fail2ban: false
+  enable_mp3scanner: false
+  enable_copyright_watch: false
+  enable_botmanager: false
+  enable_webstatus: false
+  enable_yt: false
+  enable_forum: false
+  enable_webhook: false
+  enable_ExTrigger: false
+  enable_git: false
+  enable_link: false
+  enable_movie: false
+  enable_movie_request: false
+  enable_movie_completion: false
+  enable_movie_deletion: false
+  enable_media_upload: false
+  enable_media_ajanlat: false
+  enable_jellyfin_info: false
+  enable_media_activity: false
+  enable_latest_music: false
+  enable_telegram: false
+  enable_joke: false
+  enable_szekelyhon: false
+  enable_huntorrent: false
+  enable_chatgpt: false
+  enable_imdb: false
+  enable_sms: false
+  enable_status: false
+  enable_alexa: false
+  enable_monitor: false
+  enable_bruteforce: false
+  enable_resource_monitor: false
+  enable_disk_monitor: false
+  enable_kapu: false
+  enable_mailwatch: false
+  enable_ssh: false
+  enable_nmap: false
+  enable_dns: false
+  enable_ip: false
+  enable_pinghost: false
+  enable_uptime: false
+  enable_discord: false
+  enable_whatsapp: false
+  enable_joinmessage_discord: false
+  enable_autovoice: false
+  enable_mail: false
+  enable_xes0: false
+  enable_hirek: false
+  enable_ynmapi: false
+  enable_transmission: false
+  enable_weeklyreport: false
+  enable_emlekezteto: false
+  enable_otthon: false
+  enable_idojaras_riasztas: false
+  enable_nota: false
+  enable_szamla: false
+NevnapReggel: "07:30"
+NevnapEste: "21:40"
+JokeSendTime: "08:00"
+SzekelyhonChannels: []
+SzekelyhonInterval: 90m
+SzekelyhonStartHour: 7
+SzekelyhonEndHour: 22
