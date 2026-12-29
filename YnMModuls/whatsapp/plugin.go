@@ -197,7 +197,7 @@ func (p *Plugin) initWhatsApp() error {
 	} else {
 		dbPath += "&"
 	}
-	dbPath += "_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL"
+	dbPath += "_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL"
 
 	dbLog := waLog.Stdout("Database", "WARN", true)
 	container, err := sqlstore.New(p.ctx, "sqlite3", dbPath, dbLog)
