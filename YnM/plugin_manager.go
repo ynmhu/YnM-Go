@@ -28,6 +28,7 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/whatsapp"
 	"git.ynm.hu/markus/YnM-Go/YnMModuls/ynmapi"
 	ynm "git.ynm.hu/markus/YnM-Go/YnMPlugins"
+	"git.ynm.hu/markus/YnM-Go/internal/command"
 	"gopkg.in/yaml.v3"
 	"log"
 	"os"
@@ -119,6 +120,7 @@ type PluginManager struct {
 	// quotePlugin a napi idézet plugin; a BotManager bekötésekor
 	// slave küldőt kap (slaves.yaml daily_quote_channels).
 	quotePlugin *ynm.QuotePlugin
+	cfg         *YnMConfig.Config
 }
 
 func NewPluginManager(adminDB *YnMDb.AdminDB) *PluginManager {
@@ -216,6 +218,7 @@ func (pm *PluginManager) UpdatePluginStatesInDB(cfg *YnMConfig.Config, channels 
 		"nota":              cfg.Plugins.EnableNota,
 		"szamla":            cfg.Plugins.EnableSzamla,
 		"whatsapp":          cfg.Plugins.EnableWhatsApp,
+		"ai_providers":      cfg.Plugins.EnableAIProviders,
 	}
 
 	// First, ensure all plugins exist in plugins table
@@ -273,6 +276,8 @@ func isDiscordChannelNameDay(channel string) bool {
 
 func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) error {
 	pm.client = bot
+	pm.cfg = cfg
+	pm.seedChannelPlugins(cfg)
 	stopChan := make(chan struct{})
 	var channels []string
 	if cfg.ConsoleChannel != "" {
@@ -579,7 +584,14 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 		//log.Printf("✅ Service Monitor plugin regisztrálva")
 	}
 
-	//		ChatGPT Plugin
+	// AI providerek (!Muse !Claude !Deepseek !Gpt !Gemini, owner only,
+	// saját API kulcsok panelről, privát ai-providers.yaml 0600)
+	if cfg.Plugins.EnableAIProviders {
+		pm.manager.Register(ynm.NewAIProvidersPlugin(bot, ynmAdminPlugin))
+	}
+
+	//		ChatGPT Plugin (web AI chat; a !gpt parancsot az AI
+	// providerek plugin kezeli owner joggal)
 	if cfg.Plugins.EnableChatGPT {
 		chatGPTPlugin := ynm.NewChatGPTPlugin(
 			bot,
@@ -862,8 +874,8 @@ func (pm *PluginManager) RegisterAll(bot *YnMIrC.Client, cfg *YnMConfig.Config) 
 
 	// ===== YnMApI Plugin =====
 	if cfg.Plugins.EnableYnMApi {
-		// Give admin plugin time to fully initialize its database
-		time.Sleep(5 * time.Second)
+		// Nincs mesterséges várakozás: az YnMAPI DB retry backoffal vár,
+		// ha az admin DB még nem kész.
 
 		// Import már megtörtént, használjuk:
 		ynmapIPlugin := ynmapi.NewYnMApiPlugin(bot, cfg, ynmAdminPlugin)
@@ -1386,10 +1398,17 @@ func (pm *PluginManager) HandleMessage(msg YnMIrC.Message) string {
 }
 
 func (pm *PluginManager) HandleDiscordMessage(msg discord.MessageInterface) string {
+	text := msg.GetText()
+	if canon, ok := command.Normalize(text, []string{pm.BotNick(), "YnM-Go", "YnM-Beta"}, func(cmd string) bool {
+		_, known := YnMCmd.CommandMinLevel(cmd)
+		return known
+	}); ok {
+		text = canon
+	}
 	ynmMsg := YnMIrC.Message{
 		Nick:    msg.GetNick(),
 		Channel: msg.GetChannel(),
-		Text:    msg.GetText(),
+		Text:    text,
 	}
 
 	return pm.HandleMessage(ynmMsg)

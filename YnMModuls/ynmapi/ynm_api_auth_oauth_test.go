@@ -1,6 +1,7 @@
 package ynmapi
 
 import (
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,10 +42,21 @@ func TestHandleAuthOAuthRejectsNonLoopback(t *testing.T) {
 }
 
 func TestHandleAuthOAuthLoopbackValidation(t *testing.T) {
-	p := &YnMApiPlugin{}
+	cfg := &YnMConfig.YnMApiConfig{}
+	cfg.YnM.MasterToken = "test-service-token"
+	p := &YnMApiPlugin{config: cfg}
+	// Loopback service token nélkül: 403 (jelszó nélküli session tiltva).
+	req0 := httptest.NewRequest(http.MethodPost, "/api/auth/oauth", strings.NewReader(`{"username":"Markus"}`))
+	req0.RemoteAddr = "127.0.0.1:1234"
+	rec0 := httptest.NewRecorder()
+	p.handleAuthOAuth(rec0, req0)
+	if rec0.Code != http.StatusForbidden {
+		t.Fatalf("loopback no service token: got %d want 403", rec0.Code)
+	}
 	for _, body := range []string{`not-json`, `{"username":""}`, `{}`} {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/oauth", strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("X-YnM-Service-Token", "test-service-token")
 		rec := httptest.NewRecorder()
 		p.handleAuthOAuth(rec, req)
 		if rec.Code != http.StatusBadRequest {

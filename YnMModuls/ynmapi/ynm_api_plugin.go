@@ -30,11 +30,12 @@ import (
 )
 
 var RoleLevels = map[string]int{
-	"owner": 5,
-	"admin": 4,
-	"mod":   3,
-	"vip":   2,
-	"user":  1,
+	"owner":    5,
+	"admin":    4,
+	"mod":      3,
+	"operator": 3,
+	"vip":      2,
+	"user":     1,
 }
 
 // ===== STRUKTÚRÁK =====
@@ -315,19 +316,19 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	mux.HandleFunc(botPrefix+"/status", corsHandler(p.handleStatus))
 	mux.HandleFunc(botPrefix+"/bot-stats", corsHandler(p.handleBotStats))
 	mux.HandleFunc(botPrefix+"/uptime", corsHandler(p.handleUptime))
-	mux.HandleFunc(botPrefix+"/max-uses-options", corsHandler(p.requireRoleOrLocalhost(p.handleMaxUsesOptions)))
+	mux.HandleFunc(botPrefix+"/max-uses-options", corsHandler(p.requireRoleOrLocalhost(p.handleMaxUsesOptions, "user")))
 
 	// ===== USER ENDPOINTS (VIP+) =====
-	mux.HandleFunc(botPrefix+"/dashboard", corsHandler(p.requireRoleOrLocalhost(p.handleDashboard)))
-	mux.HandleFunc(botPrefix+"/profile", corsHandler(p.requireRoleOrLocalhost(p.handleProfile, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/profile/avatar", corsHandler(p.requireRoleOrLocalhost(p.handleProfileAvatar, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/permissions", corsHandler(p.requireRoleOrLocalhost(p.handlePermissions)))
+	mux.HandleFunc(botPrefix+"/dashboard", corsHandler(p.requireRoleOrLocalhost(p.handleDashboard, "user")))
+	mux.HandleFunc(botPrefix+"/profile", corsHandler(p.requireRoleOrLocalhost(p.handleProfile, "user")))
+	mux.HandleFunc(botPrefix+"/profile/avatar", corsHandler(p.requireRoleOrLocalhost(p.handleProfileAvatar, "user")))
+	mux.HandleFunc(botPrefix+"/permissions", corsHandler(p.requireRoleOrLocalhost(p.handlePermissions, "user")))
 
 	// ===== ADMIN ENDPOINTS (MOD+) =====
-	mux.HandleFunc(botPrefix+"/stats", corsHandler(p.requireRoleOrLocalhost(p.handleStats, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/audit", corsHandler(p.requireRoleOrLocalhost(p.handleAudit, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/audit-logs", corsHandler(p.requireRoleOrLocalhost(p.handleAuditLogs, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/users", corsHandler(p.requireRoleOrLocalhost(func(w http.ResponseWriter, r *http.Request) { p.handleUsers(w, r) }, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/stats", corsHandler(p.requireRoleOrLocalhost(p.handleStats, "vip")))
+	mux.HandleFunc(botPrefix+"/audit", corsHandler(p.requireRoleOrLocalhost(p.handleAudit, "vip")))
+	mux.HandleFunc(botPrefix+"/audit-logs", corsHandler(p.requireRoleOrLocalhost(p.handleAuditLogs, "user")))
+	mux.HandleFunc(botPrefix+"/users", corsHandler(p.requireRoleOrLocalhost(func(w http.ResponseWriter, r *http.Request) { p.handleUsers(w, r) }, "mod")))
 	mux.HandleFunc(botPrefix+"/users/", corsHandler(p.requireRoleOrLocalhost(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPut:
@@ -337,51 +338,54 @@ func (p *YnMApiPlugin) startHTTPServer() {
 		default:
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		}
-	}, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/database", corsHandler(p.requireRoleOrLocalhost(p.handleDatabase, "vip", "mod", "admin", "owner")))
+	}, "mod")))
+	mux.HandleFunc(botPrefix+"/database", corsHandler(p.requireRoleOrLocalhost(p.handleDatabase, "mod")))
 
 	// ===== BOT CONTROL ENDPOINTS (MOD+) =====
-	mux.HandleFunc(botPrefix+"/channels", corsHandler(p.requireRoleOrLocalhost(p.handleChannels, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/topic", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsTopic, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/mode", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsMode, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/bans", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsBans, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channels", corsHandler(p.requireRoleOrLocalhost(p.handleChannels, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/topic", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsTopic, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/mode", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsMode, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/bans", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsBans, "vip")))
 	mux.HandleFunc(botPrefix+"/channels/ban-remove", corsHandler(p.requireRoleOrLocalhost(p.handleChannelBanRemove, "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/sync", corsHandler(p.requireRoleOrLocalhost(p.handleChannelSync, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/detail", corsHandler(p.requireRoleOrLocalhost(p.handleChannelDetail, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/control", corsHandler(p.requireRoleOrLocalhost(p.handleBotControl, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/memory", corsHandler(p.requireRoleOrLocalhost(p.handleMemoryStats, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channels/sync", corsHandler(p.requireRoleOrLocalhost(p.handleChannelSync, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/detail", corsHandler(p.requireRoleOrLocalhost(p.handleChannelDetail, "vip")))
+	mux.HandleFunc(botPrefix+"/control", corsHandler(p.requireRoleOrLocalhost(p.handleBotControl, "owner")))
+	mux.HandleFunc(botPrefix+"/memory", corsHandler(p.requireRoleOrLocalhost(p.handleMemoryStats, "vip")))
 
 	// ===== CHANNEL USERS ENDPOINTS =====
-	mux.HandleFunc(botPrefix+"/channel-users", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsers, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channel-users/update", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsersUpdate, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channel-users/add", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsersAdd, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channel-users/delete", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsersDelete, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channel-users", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsers, "user")))
+	mux.HandleFunc(botPrefix+"/channel-users/update", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsersUpdate, "vip")))
+	mux.HandleFunc(botPrefix+"/channel-users/add", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsersAdd, "vip")))
+	mux.HandleFunc(botPrefix+"/channel-users/delete", corsHandler(p.requireRoleOrLocalhost(p.handleChannelUsersDelete, "vip")))
 	// ===== CHANNELS EXTENDED =====
-	mux.HandleFunc(botPrefix+"/channels/list-stats", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsListWithStats, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/full-detail", corsHandler(p.requireRoleOrLocalhost(p.handleChannelFullDetail, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/channels/with-users", corsHandler(p.requireRoleOrLocalhost(p.handleChannelWithUsers, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channels/list-stats", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsListWithStats, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/full-detail", corsHandler(p.requireRoleOrLocalhost(p.handleChannelFullDetail, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/with-users", corsHandler(p.requireRoleOrLocalhost(p.handleChannelWithUsers, "vip")))
 
 	// ===== CHANNEL USERS ENDPOINTS =====
 
 	// ===== DATABASE ENDPOINTS =====
-	mux.HandleFunc(botPrefix+"/database/passwords", corsHandler(p.requireRoleOrLocalhost(p.handleDatabasePasswords, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/database/stats", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseStats, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/database/passwords", corsHandler(p.requireRoleOrLocalhost(p.handleDatabasePasswords, "user")))
+	mux.HandleFunc(botPrefix+"/database/stats", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseStats, "user")))
 	mux.HandleFunc(botPrefix+"/database/delete-old-expired", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseDeleteOldExpired, "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/database/generate", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseGenerate, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/user/password/change", corsHandler(p.requireRoleOrLocalhost(p.handleUserPasswordChange, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/database/generate", corsHandler(p.requireRoleOrLocalhost(p.handleDatabaseGenerate, "user")))
+	mux.HandleFunc(botPrefix+"/user/password/change", corsHandler(p.requireRoleOrLocalhost(p.handleUserPasswordChange, "user")))
 	// ===== JELSZÓ KEZELÉS ENDPOINTS (MOD+) =====
 
-	mux.HandleFunc(botPrefix+"/password/change", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordChange, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/password/add", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordAdd, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/password/list", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordList, "vip", "mod", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/password/delete", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordDelete, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/password/change", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordChange, "user")))
+	mux.HandleFunc(botPrefix+"/password/add", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordAdd, "user")))
+	mux.HandleFunc(botPrefix+"/password/list", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordList, "user")))
+	mux.HandleFunc(botPrefix+"/password/delete", corsHandler(p.requireRoleOrLocalhost(p.handlePasswordDelete, "user")))
 	// ✅ ÚJ ENDPOINT hozzáadása:
-	mux.HandleFunc(botPrefix+"/users/effective-role", corsHandler(p.requireRoleOrLocalhost(p.handleEffectiveRole, "vip", "mod", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/users/effective-role", corsHandler(p.requireRoleOrLocalhost(p.handleEffectiveRole, "mod")))
 	mux.HandleFunc(botPrefix+"/plugins", corsHandler(p.requireRoleOrLocalhost(p.handlePlugins, "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/bills", corsHandler(p.requireRoleOrLocalhost(p.handleBills, "vip", "mod", "operator", "admin", "owner")))
-	mux.HandleFunc(botPrefix+"/bills/confirm", corsHandler(p.requireRoleOrLocalhost(p.handleBillsConfirm, "vip", "mod", "operator", "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/channel-plugins", corsHandler(p.requireRoleOrLocalhost(p.handleChannelPlugins, "admin", "owner")))
+	mux.HandleFunc(botPrefix+"/bills", corsHandler(p.requireRoleOrLocalhost(p.handleBills, "vip")))
+	mux.HandleFunc(botPrefix+"/bills/confirm", corsHandler(p.requireRoleOrLocalhost(p.handleBillsConfirm, "vip")))
 	// WhatsApp owner console: QR pairing, owner ONLY, no localhost bypass.
 	mux.HandleFunc(botPrefix+"/whatsapp/console", corsHandler(p.requireGlobalRole(p.handleWhatsAppConsole, "owner")))
+	// AI providerek: saját API kulcsok, owner ONLY, no localhost bypass, kulcs maszkolva.
+	mux.HandleFunc(botPrefix+"/ai-providers", corsHandler(p.requireGlobalRole(p.handleAIProviders, "owner")))
 	// Hangüzenet átírás a WhatsApp bridge-nek: shared secret védelem, CORS nélkül.
 	mux.HandleFunc(botPrefix+"/transcribe", p.handleTranscribe)
 	mux.HandleFunc(botPrefix+"/language", corsHandler(p.requireRoleOrLocalhost(p.handleLanguage, "admin", "owner")))
@@ -445,7 +449,14 @@ func (p *YnMApiPlugin) startHTTPServer() {
 		21) // Példa szám - frissítsd a tényleges endpointok számára
 	fmt.Println("[YnMApI] Server initialized successfully!")
 
-	if err := http.ListenAndServe(serverAddr, mux); err != nil {
+	srv := &http.Server{
+		Addr:              serverAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: transcribe/avatar endpoints are long-running.
+	}
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Printf("[YnMApI] HTTP server error: %v\n", err)
 	}
 }
@@ -464,7 +475,7 @@ func (p *YnMApiPlugin) HandleMessage(msg YnMIrC.Message) string {
 	role := YnMModule.GetUserGlobalRoleWithDB(p.adminPlugin.Db, nick, hostmask)
 
 	// Csak VIP+, mod, admin, owner használhatja
-	allowedRoles := []string{"vip", "mod", "admin", "owner"}
+	allowedRoles := []string{"vip"}
 	allowed := false
 	for _, r := range allowedRoles {
 		if strings.EqualFold(role, r) {

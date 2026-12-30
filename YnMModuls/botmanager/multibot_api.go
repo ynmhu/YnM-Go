@@ -2,12 +2,14 @@ package botmanager
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -30,10 +32,25 @@ func (bm *BotManagerPlugin) startMultiBotAPI() {
 		return
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/multibots", bm.apiBots)
-	mux.HandleFunc("/multibots/", bm.apiBot)
-	mux.HandleFunc("/multibot-roles", bm.apiRoles)
-	mux.HandleFunc("/multibot-roles/", bm.apiRole)
+	// Loopback bind önmagában nem elég: panel service token is kell
+	// (ugyanaz, mint az YnMAPI master_token), különben bármely helyi
+	// folyamat slave botot hozhatna létre / törölhetne.
+	requireToken := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			expected := multiBotServiceToken()
+			got := strings.TrimSpace(r.Header.Get("X-YnM-Service-Token"))
+			if expected == "" || got == "" ||
+				subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+				apiErr(w, 401, fmt.Errorf("unauthorized"))
+				return
+			}
+			h(w, r)
+		}
+	}
+	mux.HandleFunc("/multibots", requireToken(bm.apiBots))
+	mux.HandleFunc("/multibots/", requireToken(bm.apiBot))
+	mux.HandleFunc("/multibot-roles", requireToken(bm.apiRoles))
+	mux.HandleFunc("/multibot-roles/", requireToken(bm.apiRole))
 	srv := &http.Server{Addr: bind, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	bm.apiServer = &httpServer{srv: srv}
 	log.Printf("✅ Multi-bot API (loopback): http://%s/multibots", bind)
@@ -281,4 +298,21 @@ func (bm *BotManagerPlugin) apiRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apiJSON(w, 200, map[string]interface{}{"success": true})
+}
+
+// multiBotServiceToken az ynm-api.yaml master_token értékét olvassa
+// (panel secrets fájllal egyező közös titok). Hibánál üres = fail-closed.
+func multiBotServiceToken() string {
+	data, err := os.ReadFile("YnMConfig/ynm-api.yaml")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "master_token:") {
+			v := strings.TrimSpace(strings.TrimPrefix(trimmed, "master_token:"))
+			return strings.Trim(v, "\"'")
+		}
+	}
+	return ""
 }

@@ -14,10 +14,12 @@ package ynm
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -50,11 +52,55 @@ func (p *WebhookPlugin) SetAIChatStream(f func(message string, history []map[str
 	p.aiChatStream = f
 }
 
+// webhookToken: közös titok a webhook/ai-chat hívókhoz. Forrás, sorrendben:
+// YNM_WEBHOOK_TOKEN env, data/.ynm_bot/webhook_token.txt (0600).
+// Üres = fail-closed: minden POST elutasítva.
+func webhookToken() string {
+	if t := strings.TrimSpace(os.Getenv("YNM_WEBHOOK_TOKEN")); t != "" {
+		return t
+	}
+	if data, err := os.ReadFile("data/.ynm_bot/webhook_token.txt"); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return ""
+}
+
+// webhookAuthorized: X-YnM-Token fejléc, constant-time. A hívók belső
+// hálózaton vannak (CT100, host, CT101), de a port minden interfészen
+// figyel, ezért token nélkül senki nem posztolhat IRC-re / AI-ra.
+func webhookAuthorized(r *http.Request) bool {
+	expected := webhookToken()
+	got := strings.TrimSpace(r.Header.Get("X-YnM-Token"))
+	if expected == "" || got == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+}
+
+// webhookSourceAllowed: csak belső hálózat + loopback forrás.
+// (A token az elsődleges védelem; ez második réteg.)
+func webhookSourceAllowed(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 func (p *WebhookPlugin) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		json.NewEncoder(w).Encode(map[string]string{"error": "POST kell"})
+		return
+	}
+	if !webhookSourceAllowed(r) || !webhookAuthorized(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]string{"error": "Unauthorized"})
 		return
 	}
 	if p.aiChat == nil {
@@ -68,7 +114,7 @@ func (p *WebhookPlugin) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		Stream  bool                `json:"stream"`
 		Context string              `json:"context"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req); err != nil || strings.TrimSpace(req.Message) == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Ures uzenet"})
 		return
@@ -151,12 +197,22 @@ func loadMediaConfig(path string) MediaConfig {
 }
 
 func (p *WebhookPlugin) StartHTTP(port string) {
-	http.HandleFunc("/webhook", p.handleWebhook)
-	http.HandleFunc("/ai-chat", p.handleAIChat)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/webhook", p.handleWebhook)
+	mux.HandleFunc("/ai-chat", p.handleAIChat)
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		// WriteTimeout szándékosan nincs: ai-chat SSE stream.
+	}
 	log.Printf("[WebhookPlugin] Webhook szerver elindult a :%s porton", port)
 	go func() {
-		if err := http.ListenAndServe(":"+port, nil); err != nil {
-			log.Fatalf("[WebhookPlugin] HTTP szerver hiba: %v", err)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			// Never kill the whole bot for a webhook listener failure.
+			log.Printf("[WebhookPlugin] HTTP szerver hiba: %v", err)
 		}
 	}()
 }
@@ -175,7 +231,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		if expectedToken != "" && mode == "subscribe" && token == expectedToken {
+		if expectedToken != "" && mode == "subscribe" && subtle.ConstantTimeCompare([]byte(token), []byte(expectedToken)) == 1 {
 			log.Printf("[WebhookPlugin] ✅ Webhook verified successfully!")
 			w.WriteHeader(http.StatusOK)
 			w.Write([]byte(challenge))
@@ -186,18 +242,25 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// --- INNEN MINDEN MÁS UGYANAZ, CSAK A POST KÉRÉSEKHEZ ---
+	// --- POST: token + belső forrás kötelező (fail-closed) ---
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !webhookSourceAllowed(r) || !webhookAuthorized(r) {
+		log.Printf("[WebhookPlugin] ⛔ Jogosulatlan webhook POST elutasítva (%s)", r.RemoteAddr)
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	defer r.Body.Close()
 
-	// 1. Teljes body kiolvasása naplózáshoz
-	bodyBytes, err := io.ReadAll(r.Body)
+	// 1. Body kiolvasása méretkorláttal (nyers body nem naplózódik)
+	bodyBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
 	if err != nil {
 		log.Printf("[WebhookPlugin] ❌ Hiba a body olvasásánál: %v", err)
 		http.Error(w, "Hiba a body olvasásánál", http.StatusBadRequest)
 		return
 	}
-
-	bodyString := string(bodyBytes)
 
 	// 2. Body visszaállítása a JSON dekódoláshoz
 	r.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
@@ -205,8 +268,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	// 3. JSON dekódolás
 	var data map[string]interface{}
 	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
-		log.Printf("[WebhookPlugin] ❌ Hibás JSON: %v", err)
-		log.Printf("[WebhookPlugin] ❌ RAW Body ami hibát okozott: %s", bodyString)
+		log.Printf("[WebhookPlugin] ❌ Hibás JSON (%d bájt): %v", len(bodyBytes), err)
 		http.Error(w, "Hibás JSON", http.StatusBadRequest)
 		return
 	}
