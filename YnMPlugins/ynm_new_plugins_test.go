@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -89,7 +111,7 @@ func TestListaOps(t *testing.T) {
 	if _, err := p.listaAdd("Kenyér", "Judit"); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := p.listaDone("kenyer")
+	removed, err := p.listaDone("kenyer", "hu")
 	if err != nil || removed != "Kenyér" {
 		t.Fatalf("kesz kenyer: %q err=%v", removed, err)
 	}
@@ -115,7 +137,7 @@ func TestParseReminderTime(t *testing.T) {
 		{"holnap bevásárlás", "2026-12-29 08:00", "bevásárlás"},
 	}
 	for _, c := range cases {
-		when, text, err := parseReminderTime(c.args, now)
+		when, text, err := parseReminderTime(c.args, now, "hu")
 		if err != nil {
 			t.Fatalf("%q hiba: %v", c.args, err)
 		}
@@ -126,7 +148,7 @@ func TestParseReminderTime(t *testing.T) {
 			t.Fatalf("%q szöveg %q, várt %q", c.args, text, c.text)
 		}
 	}
-	if _, _, err := parseReminderTime("ma 10:00 elmúlt", now); err == nil {
+	if _, _, err := parseReminderTime("ma 10:00 elmúlt", now, "hu"); err == nil {
 		t.Fatal("múlt időpontra hibát vártam")
 	}
 }
@@ -142,7 +164,7 @@ func TestPollResults(t *testing.T) {
 	if counts[0] != 2 || counts[1] != 1 {
 		t.Fatalf("szavazatszám hibás: %v", counts)
 	}
-	lines := formatPoll(pl, true)
+	lines := formatPoll(pl, true, "hu")
 	if !strings.Contains(lines[1], "Pizza") || !strings.Contains(lines[1], "67%") {
 		t.Fatalf("eredmény sor hibás: %v", lines)
 	}
@@ -185,7 +207,7 @@ func TestSummarizeHAStates(t *testing.T) {
 	states[1].Attributes.FriendlyName = "Konyha"
 	states[3].Attributes.FriendlyName = "Kapu"
 	states[4].Attributes.DeviceClass = "temperature"
-	joined := strings.Join(summarizeHAStates(states), "\n")
+	joined := strings.Join(summarizeHAStates(states, "hu"), "\n")
 	for _, want := range []string{"Nappali", "21.5°C", "Lámpák bekapcsolva: 1", "Kapu: closed"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("hiányzik %q ebből:\n%s", want, joined)
@@ -195,7 +217,9 @@ func TestSummarizeHAStates(t *testing.T) {
 
 func TestEvaluateWeather(t *testing.T) {
 	var f weatherForecast
-	f.Hourly.Time = []string{"2026-12-29T00:00", "2026-12-29T01:00"}
+	// Relative times: fixed dates fall out of the next-24h window.
+	now := time.Now()
+	f.Hourly.Time = []string{now.Add(time.Hour).Format("2006-01-02T15:04"), now.Add(2 * time.Hour).Format("2006-01-02T15:04")}
 	f.Hourly.Temperature = []float64{-15, -10}
 	f.Hourly.WindGusts = []float64{70, 20}
 	f.Hourly.Snowfall = []float64{3, 3}
@@ -216,7 +240,7 @@ func TestEvaluateWeather(t *testing.T) {
 	}
 	// Enyhe idő: nincs riasztás.
 	var mild weatherForecast
-	mild.Hourly.Time = []string{"2026-12-29T00:00"}
+	mild.Hourly.Time = []string{now.Add(time.Hour).Format("2006-01-02T15:04")}
 	mild.Hourly.Temperature = []float64{5}
 	mild.Hourly.WindGusts = []float64{20}
 	mild.Hourly.Snowfall = []float64{0}

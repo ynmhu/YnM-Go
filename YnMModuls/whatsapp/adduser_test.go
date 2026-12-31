@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 import (
@@ -10,9 +32,11 @@ import (
 )
 
 type fakeDispatcher struct {
-	roles   map[string]string // hostmask -> role
-	upserts []string
-	removed []string
+	roles       map[string]string // hostmask -> role
+	upserts     []string
+	removed     []string
+	hostUsers   map[string]HostUser // nick -> host user
+	hostUpserts []string
 }
 
 func (f *fakeDispatcher) DispatchTransportMessage(msg YnMIrC.Message) string { return "" }
@@ -32,6 +56,53 @@ func (f *fakeDispatcher) RemoveWhatsAppUser(nick, hostmask string) error {
 	delete(f.roles, hostmask)
 	f.removed = append(f.removed, nick)
 	return nil
+}
+func (f *fakeDispatcher) UpsertHostUser(nick, hostmask, role, addedBy string) (string, error) {
+	if f.hostUsers == nil {
+		f.hostUsers = map[string]HostUser{}
+	}
+	prev := f.hostUsers[nick].Role
+	u := f.hostUsers[nick]
+	u.Nick, u.Role = nick, role
+	found := false
+	for _, h := range u.Hostmasks {
+		if h == hostmask {
+			found = true
+		}
+	}
+	if !found {
+		u.Hostmasks = append(u.Hostmasks, hostmask)
+	}
+	f.hostUsers[nick] = u
+	f.roles[hostmask] = role
+	f.hostUpserts = append(f.hostUpserts, nick+"="+role+"@"+hostmask)
+	return prev, nil
+}
+func (f *fakeDispatcher) RemoveHostUser(nick string) ([]string, error) {
+	u, ok := f.hostUsers[nick]
+	if !ok || len(u.Hostmasks) == 0 {
+		return nil, errNoHost(nick)
+	}
+	removed := u.Hostmasks
+	for _, h := range removed {
+		delete(f.roles, h)
+	}
+	delete(f.hostUsers, nick)
+	return removed, nil
+}
+func (f *fakeDispatcher) ListHostUsers() ([]HostUser, error) {
+	var out []HostUser
+	for _, u := range f.hostUsers {
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+type hostErr string
+
+func (e hostErr) Error() string { return string(e) }
+func errNoHost(nick string) error {
+	return hostErr(nick + " nincs IRC hosthoz kötve")
 }
 
 func testPlugin(t *testing.T) (*Plugin, *fakeDispatcher, string) {
@@ -55,10 +126,18 @@ func testPlugin(t *testing.T) (*Plugin, *fakeDispatcher, string) {
 }
 
 func ownerMsg(text string) YnMIrC.Message {
+	// WhatsApp form: phone number.
 	return YnMIrC.Message{
 		Sender: "Markus!u@owner.example", Nick: "Markus",
 		Hostmask: "*!*@owner.example", Channel: "#Magyar", Text: text,
+		Source: "whatsapp",
 	}
+}
+
+func ircOwnerMsg(text string) YnMIrC.Message {
+	msg := ownerMsg(text)
+	msg.Source = ""
+	return msg
 }
 
 func TestAddCommandOwnerOnlyAndPersist(t *testing.T) {
@@ -67,7 +146,7 @@ func TestAddCommandOwnerOnlyAndPersist(t *testing.T) {
 	// Non-owner is refused, nothing saved.
 	msg := ownerMsg("!add vip Arni +40700000000")
 	msg.Nick, msg.Hostmask = "Valaki", "*!*@other.example"
-	if reply, handled := p.handleAddCommand(msg); !handled || !strings.Contains(reply, "csak az owner") {
+	if reply, handled := p.handleAddCommand(msg); !handled || !strings.Contains(reply, "only the owner") {
 		t.Fatalf("non-owner reply = %q handled=%v", reply, handled)
 	}
 	if len(fd.upserts) != 0 {
@@ -108,7 +187,7 @@ func TestAddCommandOwnerOnlyAndPersist(t *testing.T) {
 	}
 	// Owner role cannot be granted here.
 	reply, _ = p.handleAddCommand(ownerMsg("!add owner Arni +40700000000"))
-	if !strings.Contains(reply, "owner jogot") {
+	if !strings.Contains(reply, "owner rights") {
 		t.Fatalf("owner grant reply = %q", reply)
 	}
 	// List shows nick + role, no number.
@@ -118,7 +197,7 @@ func TestAddCommandOwnerOnlyAndPersist(t *testing.T) {
 	}
 	// Delete unlinks.
 	reply, _ = p.handleAddCommand(ownerMsg("!add del Arni"))
-	if !strings.Contains(reply, "törölve") || len(fd.removed) != 1 {
+	if !strings.Contains(reply, "deleted") || len(fd.removed) != 1 {
 		t.Fatalf("del reply = %q removed=%v", reply, fd.removed)
 	}
 	if _, ok := p.cfg.Identities["40700000000"]; ok {
@@ -134,13 +213,16 @@ func TestRelayPrefixFormat(t *testing.T) {
 	}
 	p.cfg.Contacts["40700000000"] = "Iza"
 	got := p.relayPrefix("#Csalad", "40700000000", "Iza")
-	want := "[whatsapp][+40700000000][mod][Iza]"
+	want := "[Iza]"
 	if got != want {
 		t.Fatalf("relayPrefix = %q, want %q", got, want)
 	}
-	// Unknown sender: plain user, no rights.
+	if strings.Contains(got, "40700000000") || strings.Contains(got, "mod") || strings.Contains(got, "whatsapp") {
+		t.Fatalf("relayPrefix leaks phone/role/label: %q", got)
+	}
+	// Unknown sender: nick only, no phone/JID/role label ever.
 	got = p.relayPrefix("#Csalad", "40700000009", "WhatsApp")
-	if got != "[whatsapp][+40700000009][user][WhatsApp]" {
+	if got != "[WhatsApp]" {
 		t.Fatalf("unknown relayPrefix = %q", got)
 	}
 }
@@ -158,6 +240,82 @@ func TestNormalizePhoneAndRole(t *testing.T) {
 	} {
 		if role, ok := normalizeAddRole(word); !ok || role != want {
 			t.Fatalf("role %q = %q, %v; want %q", word, role, ok, want)
+		}
+	}
+}
+
+func TestAddCommandIRCHostForm(t *testing.T) {
+	p, fd, _ := testPlugin(t)
+
+	// IRC: bare wildcard host.
+	reply, handled := p.handleAddCommand(ircOwnerMsg("!add vip Arni *.ynm.hu"))
+	if !handled || !strings.Contains(reply, "Arni") || !strings.Contains(reply, "VIP") ||
+		!strings.Contains(reply, "*!*@*.ynm.hu") {
+		t.Fatalf("irc add reply = %q handled=%v", reply, handled)
+	}
+	if len(fd.upserts) != 0 || len(fd.hostUpserts) != 1 {
+		t.Fatalf("irc add must use host upsert only: wa=%v host=%v", fd.upserts, fd.hostUpserts)
+	}
+	if len(p.cfg.Identities) != 0 {
+		t.Fatal("irc host add must not create WhatsApp identity")
+	}
+	// IRC: full hostmask, role update.
+	reply, _ = p.handleAddCommand(ircOwnerMsg("!add mod Arni *!*@arni.ynm.hu"))
+	if !strings.Contains(reply, "MOD") || !strings.Contains(reply, "*!*@arni.ynm.hu") {
+		t.Fatalf("irc hostmask update reply = %q", reply)
+	}
+	// IRC: phone number is rejected with host usage.
+	reply, _ = p.handleAddCommand(ircOwnerMsg("!add vip Bela +40700000000"))
+	if !strings.Contains(reply, "host") || len(fd.hostUpserts) != 2 {
+		t.Fatalf("irc phone must be rejected: %q upserts=%v", reply, fd.hostUpserts)
+	}
+	// IRC: usage shows host, not phone.
+	reply, _ = p.handleAddCommand(ircOwnerMsg("!add"))
+	if !strings.Contains(reply, "<host|hostmask>") || strings.Contains(reply, "phone number>") {
+		t.Fatalf("irc usage = %q", reply)
+	}
+	// WhatsApp: host is rejected, usage shows phone.
+	reply, _ = p.handleAddCommand(ownerMsg("!add vip Bela *.ynm.hu"))
+	if !strings.Contains(reply, "phone number") {
+		t.Fatalf("whatsapp host must be rejected: %q", reply)
+	}
+	reply, _ = p.handleAddCommand(ownerMsg("!add"))
+	if !strings.Contains(reply, "<phone number>") {
+		t.Fatalf("whatsapp usage = %q", reply)
+	}
+	// IRC list + del.
+	reply, _ = p.handleAddCommand(ircOwnerMsg("!add list"))
+	if !strings.Contains(reply, "Arni") || !strings.Contains(reply, "*.ynm.hu") {
+		t.Fatalf("irc list = %q", reply)
+	}
+	reply, _ = p.handleAddCommand(ircOwnerMsg("!add del Arni"))
+	if !strings.Contains(reply, "deleted") || len(fd.hostUsers) != 0 {
+		t.Fatalf("irc del = %q hostUsers=%v", reply, fd.hostUsers)
+	}
+	// Non-owner IRC is refused.
+	msg := ircOwnerMsg("!add vip Bela *.ynm.hu")
+	msg.Nick, msg.Hostmask = "Valaki", "*!*@other.example"
+	reply, _ = p.handleAddCommand(msg)
+	if !strings.Contains(reply, "only the owner") || len(fd.hostUpserts) != 2 {
+		t.Fatalf("non-owner irc = %q upserts=%v", reply, fd.hostUpserts)
+	}
+}
+
+func TestNormalizeHostInput(t *testing.T) {
+	for in, want := range map[string]string{
+		"*.ynm.hu":          "*!*@*.ynm.hu",
+		"markus.ynm.hu":     "*!*@markus.ynm.hu",
+		"*!*@markus.ynm.hu": "*!*@markus.ynm.hu",
+		"Markus!u@YnM.Hu":   "*!*@ynm.hu",
+		"94.53.154.14":      "*!*@94.53.154.14",
+	} {
+		if got, ok := normalizeHostInput(in); !ok || got != want {
+			t.Fatalf("normalizeHostInput(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"+40700000000", "40700000000", "*", "*.whatsapp", "ynm", "a..hu", "-bad.hu", "bad_host!.hu", "*.*.hu", ""} {
+		if got, ok := normalizeHostInput(in); ok {
+			t.Fatalf("normalizeHostInput(%q) = %q, must be rejected", in, got)
 		}
 	}
 }

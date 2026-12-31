@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package telegram
 
@@ -16,9 +26,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"git.ynm.hu/markus/YnM-Go/internal/httpx"
 	"log"
-	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +45,99 @@ type TelegramAdapter struct {
 	channelID    string // Publikus csatorna (auto-post)
 	postCount    int
 	lastPostName string
+	// Dedup: már posztolt zenék fingerprintjei, fájlban is
+	// perzisztálva, hogy restart után se menjen ki újra ugyanaz.
+	mu         sync.Mutex
+	seenFile   string
+	seen       map[string]bool
+	seenLoaded bool
+	apiBase    string // tesztben felülírható
+}
+
+// defaultMusicSeenFile: PostMusic dedup állapot (fingerprint lista
+// + utolsó poszt ideje), atomi írással (tmp+rename).
+const defaultMusicSeenFile = "data/telegram_music_seen.json"
+
+type musicSeenState struct {
+	Seen         []string  `json:"seen"`
+	LastPostTime time.Time `json:"last_post_time,omitempty"`
+}
+
+// musicFingerprint: normalizált név|kategória. Kisbetű, .mp3
+// levágva, whitespace összevonva, hogy ugyanaz a dal eltérő
+// írásmóddal se posztolódjon kétszer.
+func musicFingerprint(name, category string) string {
+	n := strings.TrimSpace(strings.ToLower(name))
+	n = strings.TrimSuffix(n, ".mp3")
+	n = strings.Join(strings.Fields(n), " ")
+	c := strings.TrimSpace(strings.ToLower(category))
+	c = strings.ReplaceAll(c, "\\", "/")
+	c = strings.Join(strings.Fields(c), " ")
+	return n + "|" + c
+}
+
+func (ta *TelegramAdapter) musicSeenPath() string {
+	if ta.seenFile != "" {
+		return ta.seenFile
+	}
+	return defaultMusicSeenFile
+}
+
+// loadMusicSeenLocked: dedup állapot betöltése egyszer. A hívó
+// tartja a mu lockot (vagy konstruktor, még megosztás előtt).
+func (ta *TelegramAdapter) loadMusicSeenLocked() {
+	if ta.seenLoaded {
+		return
+	}
+	ta.seenLoaded = true
+	if ta.seen == nil {
+		ta.seen = make(map[string]bool)
+	}
+	data, err := os.ReadFile(ta.musicSeenPath())
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("⚠️ Telegram dedup állapot nem olvasható (%s): %v", ta.musicSeenPath(), err)
+		}
+		return
+	}
+	var st musicSeenState
+	if err := json.Unmarshal(data, &st); err != nil {
+		log.Printf("⚠️ Telegram dedup állapot sérült (%s): %v", ta.musicSeenPath(), err)
+		return
+	}
+	for _, fp := range st.Seen {
+		ta.seen[fp] = true
+	}
+	if st.LastPostTime.After(ta.lastPostTime) {
+		ta.lastPostTime = st.LastPostTime
+	}
+}
+
+// saveMusicSeenLocked: atomi mentés (tmp fájl + rename), hogy
+// félbeszakadt írás ne hagyjon sérült dedup állapotot.
+func (ta *TelegramAdapter) saveMusicSeenLocked() error {
+	path := ta.musicSeenPath()
+	list := make([]string, 0, len(ta.seen))
+	for fp := range ta.seen {
+		list = append(list, fp)
+	}
+	sort.Strings(list)
+	data, err := json.Marshal(musicSeenState{Seen: list, LastPostTime: ta.lastPostTime})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // NewTelegramAdapter létrehoz egy új Telegram adaptert
@@ -58,27 +165,39 @@ func NewTelegramAdapter(enabled bool, minIntervalStr string, botToken string, ch
 
 	//log.Printf("✅ Telegram adapter inicializálva")
 	if chatID != "" {
-//		log.Printf("   💬 Privát chat (admin): %s", chatID)
+		//		log.Printf("   💬 Privát chat (admin): %s", chatID)
 	}
 	if channelID != "" {
-//		log.Printf("   📢 Publikus csatorna: %s", channelID)
+		//		log.Printf("   📢 Publikus csatorna: %s", channelID)
 	}
-//	log.Printf("   ⏰ Min. interval: %v", minInterval)
+	//	log.Printf("   ⏰ Min. interval: %v", minInterval)
 
-	return &TelegramAdapter{
+	ta := &TelegramAdapter{
 		enabled:     true,
 		minInterval: minInterval,
 		botToken:    botToken,
 		chatID:      chatID,
 		channelID:   channelID,
 		postCount:   0,
+		seenFile:    defaultMusicSeenFile,
 	}
+	ta.loadMusicSeenLocked()
+	return ta
 }
 
 // PostMusic posztol új zenéről a Telegram csatornára
 func (ta *TelegramAdapter) PostMusic(name, category, addedDate string) error {
 	if !ta.enabled {
 		return fmt.Errorf("Telegram adapter kikapcsolva")
+	}
+	// Sorosítás: párhuzamos hívások ne posztoljanak duplán.
+	ta.mu.Lock()
+	defer ta.mu.Unlock()
+	ta.loadMusicSeenLocked()
+	fp := musicFingerprint(name, category)
+	if ta.seen[fp] {
+		log.Printf("⏭️ Telegram: már posztolva, kihagyva: %s (%s)", name, category)
+		return nil
 	}
 
 	// Rate limiting
@@ -129,7 +248,7 @@ func (ta *TelegramAdapter) PostMusic(name, category, addedDate string) error {
 📀 %s
 📂 %s
 
-📢 Csatorna: https://t\.me/ynm\_hu`,
+📢 Csatorna: https://t\.me/ynm\_go`,
 		escapeMarkdown(cleanName),
 		escapeMarkdown(category))
 
@@ -137,7 +256,7 @@ func (ta *TelegramAdapter) PostMusic(name, category, addedDate string) error {
 	if ta.channelID != "" {
 		err := ta.sendMessage(ta.channelID, publicPost, true)
 		if err != nil {
-			log.Printf("❌ Csatorna küldési hiba: %v", err)
+			log.Printf("❌ Telegram csatorna (@ynm_go) küldési hiba: %v", err)
 			return err
 		}
 		log.Printf("✅ Telegram CSATORNA poszt sikeres!")
@@ -155,13 +274,24 @@ func (ta *TelegramAdapter) PostMusic(name, category, addedDate string) error {
 		}
 	}
 
+	// Csak sikeres küldés után jelöljük posztoltnak és mentjük
+	// perzisztensen (fingerprint + utolsó poszt ideje).
+	ta.seen[fp] = true
 	ta.lastPostTime = now
+	if err := ta.saveMusicSeenLocked(); err != nil {
+		log.Printf("⚠️ Telegram dedup állapot mentési hiba (poszt kiment): %v", err)
+		return fmt.Errorf("Telegram dedup mentés: %w", err)
+	}
 	return nil
 }
 
 // sendMessage küld egy üzenetet Telegram-ra
 func (ta *TelegramAdapter) sendMessage(chatID string, message string, useMarkdown bool) error {
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", ta.botToken)
+	base := ta.apiBase
+	if base == "" {
+		base = "https://api.telegram.org"
+	}
+	url := fmt.Sprintf("%s/bot%s/sendMessage", strings.TrimRight(base, "/"), ta.botToken)
 
 	payload := map[string]interface{}{
 		"chat_id": chatID,
@@ -174,7 +304,7 @@ func (ta *TelegramAdapter) sendMessage(chatID string, message string, useMarkdow
 
 	jsonData, _ := json.Marshal(payload)
 
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonData))
+	resp, err := httpx.Post(url, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
 		return fmt.Errorf("HTTP hiba: %v", err)
 	}
@@ -224,6 +354,8 @@ func (ta *TelegramAdapter) GetStats() string {
 	if ta == nil || !ta.enabled {
 		return "Telegram: kikapcsolva"
 	}
+	ta.mu.Lock()
+	defer ta.mu.Unlock()
 	return fmt.Sprintf("📊 Telegram posztok: %d db | Utolsó: %s", ta.postCount, ta.lastPostName)
 }
 

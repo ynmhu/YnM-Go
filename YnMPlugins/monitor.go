@@ -1,19 +1,30 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -54,6 +65,11 @@ type ServiceMonitorPlugin struct {
 	ticker        *time.Ticker
 	stopChan      chan struct{}
 	checkInterval time.Duration
+	// existing: only units that actually exist on THIS machine
+	// (CT105 list vs Docker differ). Nonexistent units are dropped
+	// silently once, never alerted (Márkus, 2026-12-30).
+	existing     []string
+	filteredOnce bool
 }
 
 // --------------------------------------------------
@@ -155,8 +171,21 @@ func (p *ServiceMonitorPlugin) checkServices() {
 		return
 	}
 
-	for _, service := range p.config.ServicesToMonitor {
-		isActive := p.checkServiceStatus(service)
+	if !p.filteredOnce {
+		p.filteredOnce = true
+		for _, service := range p.config.ServicesToMonitor {
+			if unitExists(service) {
+				p.existing = append(p.existing, service)
+			}
+		}
+		log.Printf("[Monitor] %d/%d szolgáltatás létezik ezen a gépen, csak azokat nézem",
+			len(p.existing), len(p.config.ServicesToMonitor))
+	}
+	for _, service := range p.existing {
+		isActive, exists := p.checkServiceStatus(service)
+		if !exists {
+			continue
+		}
 
 		p.mutex.Lock()
 
@@ -196,14 +225,39 @@ func (p *ServiceMonitorPlugin) checkServices() {
 // SYSTEMCTL CHECKER
 // --------------------------------------------------
 
-func (p *ServiceMonitorPlugin) checkServiceStatus(serviceName string) bool {
-	cmd := exec.Command("systemctl", "is-active", serviceName)
-	output, err := cmd.Output()
+// unitExists: systemctl LoadState=loaded. Exit 4 / not-found and
+// a missing systemctl (Docker) mean the unit does not exist here:
+// skip silently, never alert.
+func unitExists(serviceName string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "LoadState", "--value", serviceName).Output()
 	if err != nil {
-		log.Printf("❌ Hiba a %s szolgáltatás ellenőrzésekor: %v", serviceName, err)
 		return false
 	}
-	return strings.TrimSpace(string(output)) == "active"
+	return strings.TrimSpace(string(out)) == "loaded"
+}
+
+// checkServiceStatus returns (active, exists). Inactive existing
+// unit (exit 3) is down; nonexistent (exit 4) is exists=false and
+// must not spam the console.
+func (p *ServiceMonitorPlugin) checkServiceStatus(serviceName string) (bool, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "systemctl", "is-active", serviceName)
+	output, err := cmd.Output()
+	state := strings.TrimSpace(string(output))
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 4 {
+			return false, false
+		}
+		if state == "inactive" || state == "failed" {
+			return false, true
+		}
+		// systemctl unavailable (Docker): nothing to monitor here.
+		return false, false
+	}
+	return state == "active", true
 }
 
 // --------------------------------------------------
@@ -219,6 +273,11 @@ func (p *ServiceMonitorPlugin) sendAlert(service, status string) {
 		msg = fmt.Sprintf("🟢 A %s szolgáltatás ÚJRA FUT! 🟢", service)
 	}
 
+	if status == "down" {
+		SendWhatsAppAlert("🔴 Baj: " + service + " szolgáltatás leállt – " + time.Now().Format("15:04"))
+	} else {
+		SendWhatsAppAlert("🟢 Rendben: " + service + " szolgáltatás újra fut – " + time.Now().Format("15:04"))
+	}
 	chans := p.channels
 	if len(p.config.MChan) > 0 {
 		chans = p.config.MChan

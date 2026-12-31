@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMIrC
 
 import (
@@ -109,6 +118,14 @@ func (c *Client) IsConnected() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.connected
+}
+
+// IsRegistered: true only after IRC registration (001 welcome).
+// TCP alone (e.g. plain socket to a TLS port) is NOT online.
+func (c *Client) IsRegistered() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.connected && c.registered
 }
 
 func (c *Client) GetStartedAt() time.Time {
@@ -259,21 +276,36 @@ func (c *Client) Connect() error {
 			}
 		}
 
-		conn, err = tls.Dial("tcp", addr, tlsConfig)
+		dialer := &net.Dialer{Timeout: 15 * time.Second}
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
 	} else {
-		conn, err = net.Dial("tcp", addr)
+		conn, err = net.DialTimeout("tcp", addr, 15*time.Second)
 	}
 	if err != nil {
 		return fmt.Errorf("kapcsolódási hiba: %v", err)
 	}
 
 	c.mu.Lock()
+	if c.conn != nil {
+		c.conn.Close()
+	}
 	c.conn = conn
 	c.connected = true
 	c.loggedIn = false
 	c.registered = false
 	c.authComplete = false
 	c.authFailed = false
+	c.consoleFallbackJoined = false
+	// Új kapcsolat: Undernet X login újra kell, különben a régi
+	// undernetLoginSent=true miatt login soha nem megy ki újra és
+	// a login-gate watchdog végtelen reconnect loopba visz.
+	c.undernetLoginSent = false
+	c.undernetLoggedIn = false
+	c.undernetXOnline = false
+	c.undernetXProbePending = false
+	c.undernetLoginPending = false
+	c.undernetAuthAt = time.Time{}
+	c.lastLoginWarn = ""
 	c.pendingJoins = nil
 	c.connectGen++
 	gen := c.connectGen
@@ -321,6 +353,7 @@ func (c *Client) DisconnectWithReason(manual bool, reason string) {
 	}
 	c.mu.Lock()
 	c.manualDisconnect = manual
+	wasConnected := c.connected || c.conn != nil
 
 	if c.conn != nil {
 		c.conn.Write([]byte("QUIT :" + reason + "\r\n"))
@@ -331,13 +364,24 @@ func (c *Client) DisconnectWithReason(manual bool, reason string) {
 	c.loggedIn = false
 	c.registered = false
 	c.authComplete = false
+	c.consoleFallbackJoined = false
+	c.undernetLoginSent = false
+	c.undernetLoggedIn = false
+	c.undernetXOnline = false
+	c.undernetXProbePending = false
+	c.undernetLoginPending = false
+	c.undernetAuthAt = time.Time{}
+	c.lastLoginWarn = ""
 	c.pendingJoins = nil
 	c.connectGen++
 	c.channels = make(map[string]*Channel)
 	c.mu.Unlock()
 
-	// csak akkor jelezzük az auto reconnectet, ha nem manuális
-	if !manual {
+	// Csak akkor jelezzük az auto reconnectet, ha nem manuális és
+	// tényleg volt kapcsolat: a readLoop/watchdog/write-error
+	// többszörös Disconnect hívása nem indíthat párhuzamos
+	// reconnecteket (nick ütközés, join/quit spam).
+	if !manual && wasConnected {
 		select {
 		case c.disconnectChan <- struct{}{}:
 		default:
@@ -353,7 +397,7 @@ func (c *Client) reconnectLoop() {
 			c.mu.Unlock()
 			continue
 		}
-		if c.reconnecting {
+		if c.reconnecting || c.connected {
 			c.mu.Unlock()
 			continue
 		}
@@ -361,17 +405,25 @@ func (c *Client) reconnectLoop() {
 		c.mu.Unlock()
 
 		log.Println("🔄 Újracsatlakozás...")
-		time.Sleep(c.config.ReconnectOnDisconnect)
-
+		delay := c.config.ReconnectOnDisconnect
+		if delay < time.Second {
+			delay = 5 * time.Second
+		}
 		for {
+			time.Sleep(delay)
 			if err := c.Connect(); err == nil {
 				log.Println("✔️ Újracsatlakozás sikeres")
 				c.mu.Lock()
 				c.reconnecting = false
 				c.mu.Unlock()
 				break
+			} else {
+				log.Printf("❌ Újracsatlakozás hiba: %v (következő próba %s múlva)", err, delay)
 			}
-			time.Sleep(c.config.ReconnectOnDisconnect)
+			delay *= 2
+			if delay > 60*time.Second {
+				delay = 60 * time.Second
+			}
 		}
 	}
 }
@@ -427,6 +479,24 @@ func (c *Client) SendRaw(msg string) error {
 		c.queueOrSendJoin(msg, channel)
 		return nil
 	}
+	// Undernet X védelem: üres/username nélküli INFO vagy LOGIN
+	// parancs soha ne menjen ki (X SYNTAX hibát adna).
+	if strings.Contains(upper, "X@CHANNELS.UNDERNET.ORG") {
+		parts := strings.Fields(msg)
+		// PRIVMSG X@... :LOGIN user pass  /  :INFO user
+		cmd := ""
+		if i := strings.Index(msg, " :"); i >= 0 {
+			f := strings.Fields(msg[i+2:])
+			if len(f) > 0 {
+				cmd = strings.ToUpper(f[0])
+				if (cmd == "INFO" && len(f) < 2) || (cmd == "LOGIN" && len(f) < 3) {
+					log.Printf("⛔ X parancs blokkolva (hiányzó username): %s", cmd)
+					return nil
+				}
+			}
+		}
+		_ = parts
+	}
 	for _, command := range []string{"PRIVMSG ", "NOTICE "} {
 		if strings.HasPrefix(upper, command) {
 			rest := msg[len(command):]
@@ -437,11 +507,31 @@ func (c *Client) SendRaw(msg string) error {
 				if c.routeReply(target, text, command == "NOTICE ") {
 					return nil
 				}
+				// Bot's own public channel line (e.g. forum plugin
+				// via raw PRIVMSG): mirror to WhatsApp like
+				// SendMessageDirect does (Markus, 2026-12-31).
+				// Private nick targets never fire the hook.
+				c.fireOutgoingChannelHooks(target, text)
 			}
 			break
 		}
 	}
 	return c.sendRawDirect(msg)
+}
+
+// fireOutgoingChannelHooks notifies WhatsApp relay (and other
+// outgoing hooks) about a bot channel message. Channel targets
+// only; private replies stay private.
+func (c *Client) fireOutgoingChannelHooks(target, text string) {
+	if !(strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&")) {
+		return
+	}
+	if c.OnOutgoingChannelMessage != nil {
+		go c.OnOutgoingChannelMessage(target, text)
+	}
+	for _, h := range c.OutgoingHooks {
+		go h(target, text)
+	}
 }
 
 // SendMessage sends a PRIVMSG, unless an active command reply route
@@ -477,14 +567,13 @@ func (c *Client) SendMessageDirectNoRelay(target, text string) {
 
 // SendNoticeDirect always sends a NOTICE on this connection.
 func (c *Client) SendNoticeDirect(target, text string) {
-	c.sendTextDirect("NOTICE", target, text, false)
+	c.sendTextDirect("NOTICE", target, text, true)
 }
 
 func (c *Client) sendTextDirect(command, target, text string, relay bool) {
-	if relay && command == "PRIVMSG" && c.OnOutgoingChannelMessage != nil &&
-		(strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&")) {
-		// Async: the hook may queue/sleep and must not block sending.
-		go c.OnOutgoingChannelMessage(target, text)
+	if relay {
+		// Async inside: hook may queue/sleep, must not block sending.
+		c.fireOutgoingChannelHooks(target, text)
 	}
 	c.messageMutex.Lock()
 	defer c.messageMutex.Unlock()
@@ -530,6 +619,10 @@ func (c *Client) sendTextDirect(command, target, text string, relay bool) {
 // ─────────────────────── Channel Operations ─────────────────────────
 
 func (c *Client) Join(channel string) {
+	c.JoinWithKey(channel, "")
+}
+
+func (c *Client) JoinWithKey(channel, key string) {
 	if !c.IsChannel(channel) {
 		return
 	}
@@ -539,8 +632,30 @@ func (c *Client) Join(channel string) {
 	c.mu.RUnlock()
 
 	if !alreadyIn {
-		c.queueOrSendJoin("JOIN "+channel, channel)
+		raw := "JOIN " + channel
+		if key != "" {
+			raw += " " + key
+		}
+		c.queueOrSendJoin(raw, channel)
 	}
+}
+
+// HoldRejoin suppresses the console-channel auto-rejoin watchdog for
+// an intentional cycle part until the delay elapses.
+func (c *Client) HoldRejoin(channel string, d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rejoinHold == nil {
+		c.rejoinHold = make(map[string]time.Time)
+	}
+	c.rejoinHold[strings.ToLower(channel)] = time.Now().Add(d)
+}
+
+func (c *Client) rejoinHeld(channel string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	until, ok := c.rejoinHold[strings.ToLower(channel)]
+	return ok && time.Now().Before(until)
 }
 
 func (c *Client) Part(channel string, reason string) {
@@ -692,58 +807,203 @@ func (c *Client) IdentifyNickServ() error {
 }
 
 // ─────────────────────── Undernet Authentication ─────────────────────────
+// UndernetLogin: LOGIN csak akkor megy ki, ha X online.
+// Előbb /msg X info ellenőrzés; ha X nem válaszol 5 mp-en belül,
+// csendben várunk, INFO újraellenőrzés backoffal: 1, 5, 10, 30,
+// majd 60 percenként, amíg login nem sikerül. Login siker után
+// a backoff resetelődik (új probe az elejéről indul).
+// Warn csak állapotváltozáskor (első sikertelenség, majd helyreállás).
+// Ha már loginolva vagyunk (X auth OK vagy 396), semmit nem küldünk.
 func (c *Client) UndernetLogin() {
 	cfg := c.config.Undernet
-	//YnMDebug.Logf("🔍 DEBUG Undernet: cfg.Enabled = %v", cfg.Enabled)
-
 	if !cfg.Enabled {
-		//fmt.Println("🔒 Undernet login disabled")
 		return
 	}
-
-	// 1️⃣ MODE beállítás mindig fusson, LOGIN előtt, login flag nélkül
+	c.mu.RLock()
+	already := c.undernetLoggedIn || c.authComplete
+	xOnline := c.undernetXOnline
+	c.mu.RUnlock()
+	if already {
+		return
+	}
 	if cfg.Modes != "" {
 		go func() {
-			//YnMDebug.Logf("🔍 DEBUG: Will set modes '%s' after delay", cfg.Modes)
-			time.Sleep(3 * time.Second)
-
-			currentNick := c.GetNick()
-			modeCmd := fmt.Sprintf("MODE %s %s", currentNick, cfg.Modes)
-			if err := c.SendRaw(modeCmd); err != nil {
-				//YnMDebug.Logf("❌ Failed to set Undernet modes: %v", err)
-			} else {
-				//YnMDebug.Logf("🎭 Set Undernet modes %s for %s", cfg.Modes, currentNick)
+			time.Sleep(1 * time.Second)
+			c.mu.RLock()
+			done := c.undernetLoggedIn || c.authComplete
+			c.mu.RUnlock()
+			if done {
+				return
 			}
+			_ = c.SendRaw(fmt.Sprintf("MODE %s %s", c.GetNick(), cfg.Modes))
 		}()
-	} else {
-		YnMDebug.Log("🔍 DEBUG: No modes to set")
 	}
-
-	// 2️⃣ LOGIN X csak akkor, ha van user/pass
 	if cfg.Username == "" || cfg.Password == "" {
 		YnMDebug.Log("🔍 DEBUG: No login credentials, skipping X login")
 		return
 	}
-
-	c.mu.Lock()
-	if c.undernetLoggedIn {
-		c.mu.Unlock()
-		YnMDebug.Log("✅ Already logged in to Undernet X")
+	if xOnline {
+		c.sendUndernetLogin()
 		return
 	}
+	c.mu.Lock()
+	if c.undernetXProbePending {
+		c.undernetLoginPending = true
+		c.mu.Unlock()
+		return
+	}
+	c.undernetXProbePending = true
+	c.undernetLoginPending = true
+	gen := c.connectGen
 	c.mu.Unlock()
+	c.probeUndernetX(gen)
+}
 
+// undernetXProbeDelays: INFO újraellenőrzési várakozások percben,
+// az utolsó (60) ismétlődik, amíg X elérhető nem lesz / login kész.
+var undernetXProbeDelays = []time.Duration{
+	1 * time.Minute,
+	5 * time.Minute,
+	10 * time.Minute,
+	30 * time.Minute,
+	60 * time.Minute,
+}
+
+func undernetXProbeDelay(attempt int) time.Duration {
+	if attempt < 0 {
+		attempt = 0
+	}
+	if attempt >= len(undernetXProbeDelays) {
+		return undernetXProbeDelays[len(undernetXProbeDelays)-1]
+	}
+	return undernetXProbeDelays[attempt]
+}
+
+// probeUndernetX: INFO küldése X-nek, válaszra várás.
+// Válasz esetén noteUndernetXOnline küldi a LOGIN-t.
+func (c *Client) probeUndernetX(gen int) {
+	cfg := c.config.Undernet
+	_ = c.SendRaw(fmt.Sprintf("PRIVMSG X@channels.undernet.org :INFO %s", cfg.Username))
+	log.Printf("📤 Undernet X INFO ellenőrzés elküldve (user: %s)", cfg.Username)
+	go func() {
+		warned := false
+		attempt := 0
+		for {
+			time.Sleep(5 * time.Second)
+			c.mu.RLock()
+			stale := gen != c.connectGen
+			connected, online, logged, auth := c.connected, c.undernetXOnline, c.undernetLoggedIn, c.authComplete
+			c.mu.RUnlock()
+			if stale || !connected || online || logged || auth {
+				return
+			}
+			if !warned {
+				warned = true
+				c.mu.Lock()
+				c.lastLoginWarn = "Undernet X nem válaszolt INFO-ra"
+				c.mu.Unlock()
+				log.Printf("⏳ Undernet X nem válaszolt INFO-ra, csendben várok, újraellenőrzés backoffal: 1/5/10/30/60 perc")
+				c.ReportError("Warn", "Undernet X nem válaszolt INFO-ra (X valószínűleg nem elérhető), LOGIN nem küldve, csendes újraellenőrzés 1/5/10/30/60 percenként")
+			}
+			// Backoff: 1, 5, 10, 30, majd 60 perc, spam nélkül.
+			delay := undernetXProbeDelay(attempt)
+			attempt++
+			log.Printf("⏳ Undernet X INFO következő ellenőrzés %s múlva", delay)
+			time.Sleep(delay)
+			c.mu.RLock()
+			stale = gen != c.connectGen
+			connected, online, logged, auth = c.connected, c.undernetXOnline, c.undernetLoggedIn, c.authComplete
+			c.mu.RUnlock()
+			if stale || !connected || online || logged || auth {
+				return
+			}
+			_ = c.SendRaw(fmt.Sprintf("PRIVMSG X@channels.undernet.org :INFO %s", cfg.Username))
+			log.Printf("📤 Undernet X INFO újraellenőrzés elküldve")
+		}
+	}()
+}
+
+// noteUndernetXOnline: X válaszolt (NOTICE/PRIVMSG), online van.
+// Ha LOGIN-ra vártunk, most küldjük. Helyreálláskor egy info jelzés.
+func (c *Client) noteUndernetXOnline() {
+	c.mu.Lock()
+	wasWarned := c.lastLoginWarn == "Undernet X nem válaszolt INFO-ra"
+	c.undernetXOnline = true
+	c.undernetXProbePending = false
+	pending := c.undernetLoginPending
+	logged, auth := c.undernetLoggedIn, c.authComplete
+	if wasWarned {
+		c.lastLoginWarn = ""
+	}
+	c.mu.Unlock()
+	if wasWarned {
+		log.Printf("✅ Undernet X újra elérhető (INFO válasz megérkezett)")
+		c.ReportError("info", "Undernet X újra elérhető, LOGIN küldése")
+	}
+	if pending && !logged && !auth {
+		c.sendUndernetLogin()
+	}
+}
+
+// sendUndernetLogin: maga a LOGIN parancs, csak loginolatlan állapotban.
+func (c *Client) sendUndernetLogin() {
+	cfg := c.config.Undernet
+	c.mu.Lock()
+	if c.undernetLoggedIn || c.authComplete {
+		c.undernetLoginPending = false
+		c.mu.Unlock()
+		return
+	}
+	c.undernetLoginPending = false
+	c.undernetXProbePending = false
+	c.mu.Unlock()
 	loginCmd := fmt.Sprintf(
 		"PRIVMSG X@channels.undernet.org :LOGIN %s %s",
 		cfg.Username, cfg.Password,
 	)
-
 	if err := c.SendRaw(loginCmd); err != nil {
-		//YnMDebug.Logf("❌ Failed to send Undernet login command: %v", err)
 		return
 	}
+	log.Printf("📤 Undernet X login parancs elküldve (user: %s)", cfg.Username)
+}
 
-	YnMDebug.Log("📤 Undernet X login command sent")
+// markUndernetLoggedIn: X auth sikeres. 396 hidden hostra várunk,
+// de ha 20 mp-en belül nem érkezik, az X auth-ot elfogadjuk
+// kész loginnak: nincs újra LOGIN, nincs Warn spam.
+func (c *Client) markUndernetLoggedIn(source string) {
+	c.mu.Lock()
+	already := c.undernetLoggedIn
+	c.undernetLoggedIn = true
+	c.undernetXOnline = true
+	c.undernetXProbePending = false
+	c.undernetLoginPending = false
+	c.undernetAuthAt = time.Now()
+	c.lastLoginWarn = ""
+	gen := c.connectGen
+	auth := c.authComplete
+	c.mu.Unlock()
+	if already || auth {
+		return
+	}
+	log.Printf("✅ Undernet X auth OK (%s). 396 hidden hostra várok.", source)
+	if c.config != nil && c.config.Undernet.Modes != "" {
+		_ = c.SendRaw(fmt.Sprintf("MODE %s %s", c.GetNick(), c.config.Undernet.Modes))
+	}
+	go func() {
+		time.Sleep(20 * time.Second)
+		c.mu.RLock()
+		stale := gen != c.connectGen
+		connected, logged, auth := c.connected, c.undernetLoggedIn, c.authComplete
+		c.mu.RUnlock()
+		if stale || !connected || !logged || auth {
+			return
+		}
+		log.Printf("✅ Undernet X auth kész, 396 nem érkezett 20 mp alatt, login elfogadva")
+		c.markAuthComplete("Undernet X auth OK (396 nélkül)")
+		if c.OnLoginSuccess != nil {
+			c.OnLoginSuccess()
+		}
+	}()
 }
 
 func (c *Client) handleNotice(prefix, target, message string) {

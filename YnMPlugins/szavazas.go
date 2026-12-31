@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 // !szavazas – csatornánkénti szavazás, perzisztens állapottal
@@ -99,14 +121,14 @@ func pollResults(pl *poll) []int {
 	return counts
 }
 
-func formatPoll(pl *poll, final bool) []string {
+func formatPoll(pl *poll, final bool, lang string) []string {
 	counts := pollResults(pl)
 	total := len(pl.Votes)
-	title := "🗳️ Szavazás"
+	title := ynmPickLang(lang, "🗳️ Szavazás", "🗳️ Vot", "🗳️ Poll", "🗳️ Голосование", "🗳️ Abstimmung")
 	if final {
-		title = "🗳️ Szavazás vége"
+		title = ynmPickLang(lang, "🗳️ Szavazás vége", "🗳️ Sfârșitul votului", "🗳️ Poll ended", "🗳️ Голосование завершено", "🗳️ Abstimmung beendet")
 	}
-	lines := []string{fmt.Sprintf("%s: %s (%d szavazat)", title, pl.Question, total)}
+	lines := []string{fmt.Sprintf(ynmPickLang(lang, "%s: %s (%d szavazat)", "%s: %s (%d voturi)", "%s: %s (%d votes)", "%s: %s (%d голосов)", "%s: %s (%d Stimmen)"), title, pl.Question, total)}
 	type row struct {
 		idx, count int
 	}
@@ -122,11 +144,11 @@ func formatPoll(pl *poll, final bool) []string {
 		if total > 0 {
 			pct = 100 * float64(r.count) / float64(total)
 		}
-		lines = append(lines, fmt.Sprintf("%d. %s — %d szavazat (%.0f%%)",
+		lines = append(lines, fmt.Sprintf(ynmPickLang(lang, "%d. %s — %d szavazat (%.0f%%)", "%d. %s — %d voturi (%.0f%%)", "%d. %s — %d votes (%.0f%%)", "%d. %s — %d голосов (%.0f%%)", "%d. %s — %d Stimmen (%.0f%%)"),
 			r.idx+1, pl.Options[r.idx], r.count, pct))
 	}
 	if !final {
-		lines = append(lines, fmt.Sprintf("Szavazás: !szavaz <szám> | zárás: %s",
+		lines = append(lines, fmt.Sprintf(ynmPickLang(lang, "Szavazás: !szavaz <szám> | zárás: %s", "Vot: !szavaz <număr> | închidere: %s", "Vote: !szavaz <number> | closes: %s", "Голосование: !szavaz <номер> | закрытие: %s", "Abstimmen: !szavaz <number> | schließt: %s"),
 			pl.EndsAt.In(bucharestLoc).Format("15:04")))
 	}
 	return lines
@@ -147,7 +169,7 @@ func (p *SzavazasPlugin) closeExpired() {
 	}
 	p.mu.Unlock()
 	for _, pl := range expired {
-		sendLines(p.bot, pl.Channel, formatPoll(pl, true))
+		sendLines(p.bot, pl.Channel, formatPoll(pl, true, "hu"))
 	}
 }
 
@@ -167,15 +189,15 @@ func (p *SzavazasPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if cmd == "szavaz" {
 		pl, exists := p.polls[channel]
 		if !exists {
-			return "🗳️ Nincs aktív szavazás ebben a csatornában. Indítás: !szavazas Kérdés? | opció1 | opció2"
+			return ynmPick(nick, "🗳️ Nincs aktív szavazás ebben a csatornában. Indítás: !szavazas Kérdés? | opció1 | opció2", "🗳️ Nu există vot activ în acest canal. Pornire: !szavazas Întrebare? | opțiunea1 | opțiunea2", "🗳️ No active poll in this channel. Start: !szavazas Question? | option1 | option2", "🗳️ В этом канале нет активного голосования. Запуск: !szavazas Вопрос? | вариант1 | вариант2", "🗳️ Keine aktive Abstimmung in diesem Kanal. Starten: !szavazas Frage? | Option1 | Option2")
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(args))
 		if err != nil || n < 1 || n > len(pl.Options) {
-			return fmt.Sprintf("🗳️ Használat: !szavaz <1-%d>", len(pl.Options))
+			return fmt.Sprintf(ynmPick(nick, "🗳️ Használat: !szavaz <1-%d>", "🗳️ Utilizare: !szavaz <1-%d>", "🗳️ Usage: !szavaz <1-%d>", "🗳️ Использование: !szavaz <1-%d>", "🗳️ Verwendung: !szavaz <1-%d>"), len(pl.Options))
 		}
 		pl.Votes[strings.ToLower(nick)] = n - 1
 		p.saveLocked()
-		return fmt.Sprintf("🗳️ @%s szavazata rögzítve: %s", nick, pl.Options[n-1])
+		return fmt.Sprintf(ynmPick(nick, "🗳️ @%s szavazata rögzítve: %s", "🗳️ Votul lui @%s a fost înregistrat: %s", "🗳️ @%s's vote recorded: %s", "🗳️ Голос @%s записан: %s", "🗳️ Stimme von @%s aufgezeichnet: %s"), nick, pl.Options[n-1])
 	}
 
 	// !szavazas
@@ -183,28 +205,28 @@ func (p *SzavazasPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if args == "" {
 		pl, exists := p.polls[channel]
 		if !exists {
-			return "🗳️ Nincs aktív szavazás. Indítás: !szavazas Kérdés? | opció1 | opció2"
+			return ynmPick(nick, "🗳️ Nincs aktív szavazás. Indítás: !szavazas Kérdés? | opció1 | opció2", "🗳️ Nu există vot activ. Pornire: !szavazas Întrebare? | opțiunea1 | opțiunea2", "🗳️ No active poll. Start: !szavazas Question? | option1 | option2", "🗳️ Нет активного голосования. Запуск: !szavazas Вопрос? | вариант1 | вариант2", "🗳️ Keine aktive Abstimmung. Starten: !szavazas Frage? | Option1 | Option2")
 		}
-		return replyLines(p.bot, msg, formatPoll(pl, false))
+		return replyLines(p.bot, msg, formatPoll(pl, false, ynmLang(nick)))
 	}
 	if sub == "zar" || sub == "vege" || sub == "close" {
 		pl, exists := p.polls[channel]
 		if !exists {
-			return "🗳️ Nincs aktív szavazás ebben a csatornában."
+			return ynmPick(nick, "🗳️ Nincs aktív szavazás ebben a csatornában.", "🗳️ Nu există vot activ în acest canal.", "🗳️ No active poll in this channel.", "🗳️ В этом канале нет активного голосования.", "🗳️ Keine aktive Abstimmung in diesem Kanal.")
 		}
 		if !strings.EqualFold(pl.StartedBy, nick) && !hasLevel(p.admin, msg, 3) {
-			return "🗳️ Csak az indító vagy admin zárhatja a szavazást."
+			return ynmPick(nick, "🗳️ Csak az indító vagy admin zárhatja a szavazást.", "🗳️ Doar inițiatorul sau un admin poate închide votul.", "🗳️ Only the starter or an admin can close the poll.", "🗳️ Закрыть голосование может только создатель или администратор.", "🗳️ Nur der Starter oder ein Admin kann die Abstimmung schließen.")
 		}
 		delete(p.polls, channel)
 		p.saveLocked()
-		return replyLines(p.bot, msg, formatPoll(pl, true))
+		return replyLines(p.bot, msg, formatPoll(pl, true, ynmLang(nick)))
 	}
 	if _, exists := p.polls[channel]; exists {
-		return "🗳️ Már fut szavazás ebben a csatornában (!szavazas = állás, !szavazas zar = zárás)."
+		return ynmPick(nick, "🗳️ Már fut szavazás ebben a csatornában (!szavazas = állás, !szavazas zar = zárás).", "🗳️ Există deja un vot în acest canal (!szavazas = stare, !szavazas zar = închidere).", "🗳️ A poll is already running in this channel (!szavazas = status, !szavazas zar = close).", "🗳️ В этом канале уже идёт голосование (!szavazas = статус, !szavazas zar = закрыть).", "🗳️ In diesem Kanal läuft bereits eine Abstimmung (!szavazas = Status, !szavazas zar = schließen).")
 	}
 	parts := strings.Split(args, "|")
 	if len(parts) < 3 {
-		return ynmTr(msg.Nick, "🗳️ Használat: !szavazas Kérdés? | opció1 | opció2", "🗳️ Utilizare: !szavazas Întrebare? | opțiunea1 | opțiunea2", "🗳️ Usage: !szavazas Question? | option1 | option2")
+		return ynmPick(nick, "🗳️ Használat: !szavazas Kérdés? | opció1 | opció2", "🗳️ Utilizare: !szavazas Întrebare? | opțiunea1 | opțiunea2", "🗳️ Usage: !szavazas Question? | option1 | option2", "🗳️ Использование: !szavazas Вопрос? | вариант1 | вариант2", "🗳️ Verwendung: !szavazas Frage? | Option1 | Option2")
 	}
 	question := strings.TrimSpace(parts[0])
 	var options []string
@@ -214,7 +236,7 @@ func (p *SzavazasPlugin) HandleMessage(msg YnMIrC.Message) string {
 		}
 	}
 	if question == "" || len(options) < 2 || len(options) > 10 {
-		return "🗳️ Kérdés és 2-10 opció kell: !szavazas Kérdés? | opció1 | opció2"
+		return ynmPick(nick, "🗳️ Kérdés és 2-10 opció kell: !szavazas Kérdés? | opció1 | opció2", "🗳️ Este nevoie de o întrebare și 2-10 opțiuni: !szavazas Întrebare? | opțiunea1 | opțiunea2", "🗳️ A question and 2-10 options are needed: !szavazas Question? | option1 | option2", "🗳️ Нужны вопрос и 2-10 вариантов: !szavazas Вопрос? | вариант1 | вариант2", "🗳️ Eine Frage und 2–10 Optionen sind nötig: !szavazas Frage? | Option1 | Option2")
 	}
 	pl := &poll{
 		Channel: channel, Question: question, Options: options,
@@ -223,5 +245,5 @@ func (p *SzavazasPlugin) HandleMessage(msg YnMIrC.Message) string {
 	}
 	p.polls[channel] = pl
 	p.saveLocked()
-	return replyLines(p.bot, msg, formatPoll(pl, false))
+	return replyLines(p.bot, msg, formatPoll(pl, false, ynmLang(nick)))
 }

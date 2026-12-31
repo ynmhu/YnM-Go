@@ -1,15 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
-
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -474,7 +483,7 @@ func (p *NameDayPlugin) HandleMessage(msg YnMIrC.Message) string {
         if !p.userBanNotified[user] {
             remaining := banUntil.Sub(now).Round(time.Second)
             p.userBanNotified[user] = true
-            return fmt.Sprintf("Túl sok !nevnap parancs, kérlek várj még %s-ig!", remaining)
+            return fmt.Sprintf(ynmPick(ynmMsgNick(msg), "Túl sok !nevnap parancs, kérlek várj még %s-ig!", "Prea multe comenzi !nevnap, te rog așteaptă încă %s!", "Too many !nevnap commands, please wait %s more!", "Слишком много команд !nevnap, подождите ещё %s!", "Zu viele !nevnap-Befehle, bitte warte noch %s!"), remaining)
         }
         return ""  // már jelezte, nem válaszol többször
     } else if banned && now.After(banUntil) {
@@ -499,7 +508,7 @@ func (p *NameDayPlugin) HandleMessage(msg YnMIrC.Message) string {
         p.userBanUntil[user] = now.Add(24 * time.Hour)
         p.userBanNotified[user] = true  // azonnal jelezzük
         p.userRequestTimes[user] = nil
-        return "Túl sok !nevnap parancs, ezért 24 órára le vagy tiltva erről a parancsról."
+        return ynmPick(ynmMsgNick(msg), "Túl sok !nevnap parancs, ezért 24 órára le vagy tiltva erről a parancsról.", "Prea multe comenzi !nevnap, ești blocat de la această comandă pentru 24 de ore.", "Too many !nevnap commands, you are blocked from this command for 24 hours.", "Слишком много команд !nevnap, команда заблокирована для вас на 24 часа.", "Zu viele !nevnap-Befehle, du bist für diesen Befehl 24 Stunden gesperrt.")
     }
 
     // Hozzáadjuk az aktuális hívást
@@ -509,12 +518,12 @@ func (p *NameDayPlugin) HandleMessage(msg YnMIrC.Message) string {
     args := strings.TrimSpace(cmd[len("!nevnap"):])
     
     if args == "" {
-        return p.getTodayTomorrow()
+        return p.getTodayTomorrow(ynmLang(ynmMsgNick(msg)))
     }
     if day, month, ok := p.parseDate(args); ok {
-        return p.getNameDayByDate(month, day)
+        return p.getNameDayByDate(month, day, ynmLang(ynmMsgNick(msg)))
     }
-    return p.searchNameDay(args)
+    return p.searchNameDay(args, ynmLang(ynmMsgNick(msg)))
 }
 
 func (p *NameDayPlugin) Name() string {
@@ -609,37 +618,37 @@ func (p *NameDayPlugin) OnTick() []YnMIrC.Message {
 
 
 // Helper functions
-func (p *NameDayPlugin) getTodayTomorrow() string {
+func (p *NameDayPlugin) getTodayTomorrow(lang string) string {
 	todayNames := p.getTodaysNameDay()
 	tomorrowNames := p.getTomorrowsNameDay()
 	
 	if todayNames == "" && tomorrowNames == "" {
-		return "Ma és holnap sincs névnap."
+		return ynmPickLang(lang, "Ma és holnap sincs névnap.", "Nici azi, nici mâine nu este zi onomastică.", "There is no name day today or tomorrow.", "Ни сегодня, ни завтра именин нет.", "Heute oder morgen hat niemand Namenstag.")
 	}
 	
 	msg := ""
 	if todayNames != "" {
-		msg += fmt.Sprintf("Névnap: Ma (%s): %s", time.Now().Format("2006.1. 2"), todayNames)
+		msg += fmt.Sprintf(ynmPickLang(lang, "Névnap: Ma (%s): %s", "Zi onomastică: azi (%s): %s", "Name day: today (%s): %s", "Именины: сегодня (%s): %s", "Namenstag: heute (%s): %s"), time.Now().Format("2006.1. 2"), todayNames)
 	}
 	if tomorrowNames != "" {
 		if msg != "" {
 			msg += ", "
 		}
-		msg += fmt.Sprintf("holnap: %s", tomorrowNames)
+		msg += fmt.Sprintf(ynmPickLang(lang, "holnap: %s", "mâine: %s", "tomorrow: %s", "завтра: %s", "morgen: %s"), tomorrowNames)
 	}
 	
 	return msg
 }
 
-func (p *NameDayPlugin) getNameDayByDate(month, day int) string {
+func (p *NameDayPlugin) getNameDayByDate(month, day int, lang string) string {
 	key := fmt.Sprintf("%02d-%02d", month, day)
 	if names, ok := nameDays[key]; ok {
-		return fmt.Sprintf("névnap: %d.%d: %s", month, day, strings.Join(names, ", "))
+		return fmt.Sprintf(ynmPickLang(lang, "névnap: %d.%d: %s", "zi onomastică: %d.%d: %s", "name day: %d.%d: %s", "именины: %d.%d: %s", "Namenstag: %d.%d: %s"), month, day, strings.Join(names, ", "))
 	}
-	return fmt.Sprintf("Nincs névnap %d.%d.-án.", month, day)
+	return fmt.Sprintf(ynmPickLang(lang, "Nincs névnap %d.%d.-án.", "Nu este zi onomastică pe %d.%d.", "There is no name day on %d.%d.", "Именин %d.%d нет.", "Am %d.%d. hat niemand Namenstag."), month, day)
 }
 
-func (p *NameDayPlugin) searchNameDay(name string) string {
+func (p *NameDayPlugin) searchNameDay(name, lang string) string {
     var results []string
     normalizedSearch := normalizeString(strings.TrimSpace(name))
     
@@ -656,9 +665,9 @@ func (p *NameDayPlugin) searchNameDay(name string) string {
     }
     
     if len(results) > 0 {
-        return fmt.Sprintf("Névnap: Mikor van %s nap: %s", name, strings.Join(results, " "))
+        return fmt.Sprintf(ynmPickLang(lang, "Névnap: Mikor van %s nap: %s", "Zi onomastică: %s este pe: %s", "Name day: %s is on: %s", "Именины: %s — %s", "Namenstag: %s ist am: %s"), name, strings.Join(results, " "))
     }
-    return fmt.Sprintf("Névnap: Ilyen nevű névnap nincs (%s).", name)
+    return fmt.Sprintf(ynmPickLang(lang, "Névnap: Ilyen nevű névnap nincs (%s).", "Zi onomastică: nu există acest nume (%s).", "Name day: no such name (%s).", "Именины: такого имени нет (%s).", "Namenstag: kein solcher Name (%s)."), name)
 }
 
 // Helper function to normalize strings (remove accents and case)

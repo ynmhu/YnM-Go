@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -368,8 +390,9 @@ func (p *NmapPlugin) getCacheKey(host string, ports []int, network string) strin
 
 // Check cache
 func (p *NmapPlugin) getCachedResult(key string) *ScanResult {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
+	// Write lock: expired entries are deleted below.
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	
 	if cached, exists := p.cache[key]; exists {
 		if time.Since(cached.timestamp) < p.config.CacheExpiry {

@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package media
 
 import (
@@ -149,6 +158,12 @@ type MediaUploadPlugin struct {
 	// Key = full file path; value = true if already sent.
 	sentPaths     map[string]bool
 	sentPathsList []string // ordered list for capped persistence
+
+	// Hot reload életciklus: idempotens Start/Stop, generation guard
+	// az in-flight ellenőrzés kikapcsolás utáni bejelentése ellen.
+	stateMu    sync.Mutex
+	running    bool
+	generation uint64
 }
 
 // NewMediaUploadPluginWithDiscord creates a plugin with both IRC and Discord support.
@@ -210,51 +225,111 @@ func (p *MediaUploadPlugin) sentPathsFile() string {
 }
 
 func (p *MediaUploadPlugin) Start() error {
+	return p.StartWithBaseline(false)
+}
+
+// StartWithBaseline: hot bekapcsoláskor baseline=true, a watermark a
+// bekapcsolás pillanatára áll, így kikapcsolás alatt áthelyezett/régi
+// filmek nem áradnak ki újként. Idempotens: futó példányra no-op.
+func (p *MediaUploadPlugin) StartWithBaseline(baseline bool) error {
 	if !p.cfg.MediaUpload.Enabled {
+		return fmt.Errorf("media_upload.enabled=false a configban")
+	}
+	p.stateMu.Lock()
+	if p.running {
+		p.stateMu.Unlock()
 		return nil
 	}
+	p.stateMu.Unlock()
 
 	if len(p.ircChannels) == 0 && len(p.discordChannels) == 0 {
 		log.Printf("⚠️ FIGYELEM: MediaUpload plugin csatorna lista üres!")
 	}
-
-	// Load persisted sent paths and seed the in-memory map.
 	paths, err := p.loadSentPaths()
 	if err != nil {
 		return err
 	}
+	if baseline {
+		p.saveWatermark(time.Now())
+	}
+
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	if p.running {
+		return nil
+	}
+	p.mu.Lock()
 	p.sentPathsList = paths
+	p.sentPaths = make(map[string]bool, len(paths))
 	for _, path := range paths {
 		p.sentPaths[path] = true
 	}
+	p.pending = make(map[string]*pendingMedia)
+	p.mu.Unlock()
 
-	p.ticker = time.NewTicker(time.Duration(p.cfg.MediaUpload.IntervalMinutes) * time.Minute)
+	interval := p.cfg.MediaUpload.IntervalMinutes
+	if interval <= 0 {
+		interval = 1
+	}
+	p.generation++
+	gen := p.generation
+	p.stopChan = make(chan struct{})
+	stopChan := p.stopChan
+	p.ticker = time.NewTicker(time.Duration(interval) * time.Minute)
+	ticker := p.ticker
+	p.running = true
 	go func() {
-		time.Sleep(20 * time.Second)
-		p.checkAndSendMedia()
+		select {
+		case <-time.After(20 * time.Second):
+			p.checkAndSendMedia(gen)
+		case <-stopChan:
+			return
+		}
 	}()
 	go func() {
 		for {
 			select {
-			case <-p.ticker.C:
-				p.checkAndSendMedia()
-			case <-p.stopChan:
+			case <-ticker.C:
+				p.checkAndSendMedia(gen)
+			case <-stopChan:
 				return
 			}
 		}
 	}()
+	log.Printf("▶️ MediaUpload elindítva (hot reload, baseline=%v)", baseline)
 	return nil
 }
 
 func (p *MediaUploadPlugin) Stop() {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	if !p.running {
+		return
+	}
+	p.running = false
+	p.generation++
 	if p.ticker != nil {
 		p.ticker.Stop()
+		p.ticker = nil
 	}
-	select {
-	case <-p.stopChan:
-	default:
+	if p.stopChan != nil {
 		close(p.stopChan)
+		p.stopChan = nil
 	}
+	log.Printf("🛑 MediaUpload leállítva (hot reload)")
+}
+
+func (p *MediaUploadPlugin) isRunning(gen uint64) bool {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	return p.running && p.generation == gen
+}
+
+// Running: teszt/állapot-visszaolvasáshoz.
+func (p *MediaUploadPlugin) Running() bool {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	return p.running
 }
 
 // ─── Persistence ────────────────────────────────────────────────────────────
@@ -346,7 +421,10 @@ func parseItemDate(s string) time.Time {
 	return time.Time{}
 }
 
-func (p *MediaUploadPlugin) checkAndSendMedia() {
+func (p *MediaUploadPlugin) checkAndSendMedia(gen uint64) {
+	if !p.isRunning(gen) {
+		return
+	}
 	// A függő !kell kéréseket a MoviePlugin Jellyfin-figyelője teljesíti
 	// és értesíti a kérőt az eredeti csatornán (media_kell_notify.go),
 	// ezért itt nem teljesítünk külön, hogy csak egyszer jelezzünk.
@@ -364,6 +442,9 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 	// Legrégebbi új elemtől a legújabbig, minden új bejelentődik,
 	// amit már kiírtunk (sentPaths), azt soha nem írjuk ki újból.
 	for i := len(items) - 1; i >= 0; i-- {
+		if !p.isRunning(gen) {
+			return
+		}
 		m := toMediaItem(&items[i])
 		created := parseItemDate(items[i].DateCreated)
 		if !created.After(watermark) || p.isSent(m.Path) {
@@ -377,7 +458,7 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 			break
 		}
 		if m.Overview != "" {
-			p.sendMedia(m)
+			p.sendMedia(m, gen)
 			announced++
 			p.mu.Lock()
 			delete(p.pending, m.Path)
@@ -410,6 +491,9 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 	p.mu.Unlock()
 
 	for _, sn := range snapshots {
+		if !p.isRunning(gen) {
+			return
+		}
 		if p.isSent(sn.pm.item.Path) {
 			p.mu.Lock()
 			delete(p.pending, sn.key)
@@ -427,7 +511,7 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 			continue
 		}
 		if latest.Overview != "" {
-			p.sendMedia(latest)
+			p.sendMedia(latest, gen)
 			p.mu.Lock()
 			delete(p.pending, sn.key)
 			p.mu.Unlock()
@@ -443,13 +527,16 @@ func (p *MediaUploadPlugin) checkAndSendMedia() {
 			} else {
 				latest.Overview = "Nincs elérhető leírás."
 			}
-			p.sendMedia(latest)
+			p.sendMedia(latest, gen)
 			p.mu.Lock()
 			delete(p.pending, sn.key)
 			p.mu.Unlock()
 		}
 	}
 
+	if !p.isRunning(gen) {
+		return
+	}
 	// Watermark: pending/cap esetén nem lépünk túl a feldolgozatlanon.
 	if capped {
 		// marad a régi watermark, következő ciklus folytatja (dedup véd)
@@ -484,7 +571,10 @@ func (p *MediaUploadPlugin) autoCompleteRecent() {
 
 // sendMedia delivers the item to all configured channels.
 // Internally calls markSent — duplicate calls are safe and are silently ignored.
-func (p *MediaUploadPlugin) sendMedia(m *MediaItem) {
+func (p *MediaUploadPlugin) sendMedia(m *MediaItem, gen uint64) {
+	if !p.isRunning(gen) {
+		return
+	}
 	// Atomic check-and-mark: if already sent, abort.
 	if isAdultContent(m.Title, m.Overview, m.Genres, m.Path) {
 		return
@@ -496,6 +586,9 @@ func (p *MediaUploadPlugin) sendMedia(m *MediaItem) {
 	messages := p.FormatMediaMessage(m)
 	for _, msg := range messages {
 		for _, ch := range p.ircChannels {
+			if !p.isRunning(gen) {
+				return
+			}
 			p.bot.SendMessage(ch, msg)
 			time.Sleep(1 * time.Second)
 		}

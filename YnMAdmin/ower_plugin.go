@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package owner
 
 import (
@@ -65,10 +87,17 @@ func (p *YnmAdminPlugin) handlePluginCommand(sender string, parts []string, issu
         return fmt.Sprintf("Unknown plugin: %s. Use '!ynm plugins' to see available plugins.", pluginName)
     }
     
-    // Activate or deactivate plugin
+    // Activate or deactivate plugin. Az új csatorna-aktiválási
+    // tábla (enable_* kulcs) az irányadó a dispatch számára; a régi
+    // plugin_states táblát szinkronban tartjuk.
     active := operation == "activate"
-    if err := p.Db.SetPluginState(pluginName, targetChannel, active); err != nil {
+    key := canonicalPluginKey(pluginName)
+    if err := p.Db.SetChannelPluginActive(key, targetChannel, active, sender); err != nil {
         return fmt.Sprintf("Error %s plugin %s: %v", operation+"ing", pluginName, err)
+    }
+    _ = p.Db.SetPluginState(pluginName, targetChannel, active)
+    if readBack, ok, err := p.Db.ChannelPluginActive(key, targetChannel); err != nil || !ok || readBack != active {
+        return fmt.Sprintf("Error verifying plugin %s state for %s", pluginName, targetChannel)
     }
     
     action := "activated"
@@ -167,7 +196,34 @@ func (p *YnmAdminPlugin) isValidPlugin(pluginName string) bool {
             return true
         }
     }
-    return false
+    // enable_* kulcs is elfogadott (panel formátum).
+    return strings.HasPrefix(pluginName, "enable_")
+}
+
+// canonicalPluginKey maps legacy !ynm plugin names to enable_* keys.
+func canonicalPluginKey(name string) string {
+    name = strings.ToLower(strings.TrimSpace(name))
+    if strings.HasPrefix(name, "enable_") {
+        return name
+    }
+    legacy := map[string]string{
+        "ora": "enable_ora", "media": "enable_jellyfin_info",
+        "nameday": "enable_nevnap", "xp": "enable_xp",
+        "weather": "enable_idojaras", "seen": "enable_seen",
+        "sms": "enable_sms", "status": "enable_status",
+        "vicc": "enable_vicc", "monitor": "enable_monitor",
+        "git": "enable_git", "imdb": "enable_imdb",
+        "ssh": "enable_ssh", "nmap": "enable_nmap",
+        "dns": "enable_dns", "ip": "enable_ip",
+        "pinghost": "enable_pinghost", "learn": "enable_learn",
+        "ping": "enable_ping", "horoscope": "enable_horoszkop",
+        "kapu": "enable_kapu", "help": "enable_help",
+        "kapuplugin": "enable_kapu",
+    }
+    if key, ok := legacy[name]; ok {
+        return key
+    }
+    return "enable_" + name
 }
 
 // Update the main HandleMessage method to include plugin commands

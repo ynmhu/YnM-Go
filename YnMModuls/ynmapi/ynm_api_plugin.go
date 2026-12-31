@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynmapi
 
 import (
@@ -22,6 +31,7 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 	_ "github.com/mattn/go-sqlite3"
 	"log"
+	"net"
 	"net/http"
 	"runtime"
 	"strings"
@@ -53,6 +63,9 @@ type YnMApiPlugin struct {
 	config       *YnMConfig.YnMApiConfig
 	cfg          *YnMConfig.Config
 	configMutex  sync.RWMutex
+	httpMu       sync.Mutex
+	httpSrv      *http.Server
+	httpRunning  bool
 	statusQuit   chan struct{}
 	startedAt    time.Time
 	Version      string
@@ -60,6 +73,11 @@ type YnMApiPlugin struct {
 	repository   string
 	reconnectMu  sync.Mutex
 	reconnecting bool
+	// Hot plugin reload callbackek (PluginManager.ApplyPluginToggle /
+	// PluginHotStatus), panel kapcsoló restart nélkül.
+	pluginToggleCallback  func(name string, enabled bool) (bool, error)
+	pluginStatusCallback  func(name string) (bool, bool)
+	webHelpNotifyCallback func(text string)
 }
 
 // Channel struktúra a channels táblához
@@ -223,6 +241,13 @@ type UserProfileUpdate struct {
 }
 
 func NewYnMApiPlugin(client *YnMIrC.Client, cfg *YnMConfig.Config, adminPlugin *owner.YnmAdminPlugin) *YnMApiPlugin {
+	return NewYnMApiPluginWithOptions(client, cfg, adminPlugin, true)
+}
+
+// NewYnMApiPluginWithOptions with startHTTP=false builds the plugin
+// without listening, so !api on can start the server later without
+// a bot restart (owner API-token recovery, 2026-12-30).
+func NewYnMApiPluginWithOptions(client *YnMIrC.Client, cfg *YnMConfig.Config, adminPlugin *owner.YnmAdminPlugin, startHTTP bool) *YnMApiPlugin {
 
 	YnMApiCfg, err := YnMConfig.LoadYnMApiConfig("YnMConfig/ynm-api.yaml")
 	if err != nil {
@@ -231,7 +256,7 @@ func NewYnMApiPlugin(client *YnMIrC.Client, cfg *YnMConfig.Config, adminPlugin *
 		YnMApiCfg = &YnMConfig.YnMApiConfig{}
 		YnMApiCfg.YnM.Port = 2525
 		YnMApiCfg.YnM.WebsiteURL = "https://ynm-go.ynm.hu"
-		YnMApiCfg.YnM.Session.Lifetime = 3600
+		YnMApiCfg.YnM.Session.Lifetime = 86400
 		YnMApiCfg.YnM.Password.ExpiryMinutes = 60
 
 		// Default expiry options
@@ -269,8 +294,18 @@ func NewYnMApiPlugin(client *YnMIrC.Client, cfg *YnMConfig.Config, adminPlugin *
 	// Cleanup goroutine
 	go plugin.cleanupLoop()
 
+	// Bot valós internet használat mintavétel (Rendszer oldal)
+	startBotNetSampler()
+
+	// Panel önszinkron: port+token igazítása indításkor (drift ellen)
+	if startHTTP {
+		selfHealPanelSync(YnMApiCfg.YnM.Port, YnMApiCfg.YnM.MasterToken)
+	}
+
 	// HTTP server
-	go plugin.startHTTPServer()
+	if startHTTP {
+		go plugin.startHTTPServer()
+	}
 
 	// Debug info
 	fmt.Printf("[YnMApI] Website URL configured: %s\n", YnMApiCfg.YnM.WebsiteURL)
@@ -278,7 +313,52 @@ func NewYnMApiPlugin(client *YnMIrC.Client, cfg *YnMConfig.Config, adminPlugin *
 
 	return plugin
 }
+
+// HTTPRunning reports whether the API HTTP server is listening.
+func (p *YnMApiPlugin) HTTPRunning() bool {
+	p.httpMu.Lock()
+	defer p.httpMu.Unlock()
+	return p.httpRunning
+}
+
+// StartHTTP (re)starts the API HTTP server with fresh config
+// (token/port re-read), e.g. after !api on. No bot restart needed.
+func (p *YnMApiPlugin) StartHTTP() error {
+	if p.HTTPRunning() {
+		return p.ReloadConfig()
+	}
+	_ = p.ReloadConfig()
+	errCh := make(chan error, 1)
+	go func() { errCh <- p.serveHTTP() }()
+	select {
+	case err := <-errCh:
+		return err
+	case <-time.After(1500 * time.Millisecond):
+		if p.HTTPRunning() {
+			return nil
+		}
+		return fmt.Errorf("API server did not start")
+	}
+}
+
+// StopHTTP stops the API HTTP server (!api off).
+func (p *YnMApiPlugin) StopHTTP() error {
+	p.httpMu.Lock()
+	srv := p.httpSrv
+	p.httpMu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	return srv.Close()
+}
+
 func (p *YnMApiPlugin) startHTTPServer() {
+	if err := p.serveHTTP(); err != nil {
+		fmt.Printf("[YnMApI] HTTP server error: %v\n", err)
+	}
+}
+
+func (p *YnMApiPlugin) serveHTTP() error {
 	cfg := p.GetConfig()
 
 	mux := http.NewServeMux()
@@ -316,6 +396,9 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	mux.HandleFunc(botPrefix+"/status", corsHandler(p.handleStatus))
 	mux.HandleFunc(botPrefix+"/bot-stats", corsHandler(p.handleBotStats))
 	mux.HandleFunc(botPrefix+"/uptime", corsHandler(p.handleUptime))
+	mux.HandleFunc(botPrefix+"/tamagotchi", corsHandler(p.handleTamagotchi))
+	mux.HandleFunc(botPrefix+"/tamagotchi/care", corsHandler(p.handleTamagotchiCare))
+	mux.HandleFunc(botPrefix+"/tamagotchi/config", corsHandler(p.requireRoleOrLocalhost(p.handleTamagotchiConfig, "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/max-uses-options", corsHandler(p.requireRoleOrLocalhost(p.handleMaxUsesOptions, "user")))
 
 	// ===== USER ENDPOINTS (VIP+) =====
@@ -346,6 +429,7 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	mux.HandleFunc(botPrefix+"/channels/topic", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsTopic, "vip")))
 	mux.HandleFunc(botPrefix+"/channels/mode", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsMode, "vip")))
 	mux.HandleFunc(botPrefix+"/channels/bans", corsHandler(p.requireRoleOrLocalhost(p.handleChannelsBans, "vip")))
+	mux.HandleFunc(botPrefix+"/channels/protection", corsHandler(p.requireRoleOrLocalhost(p.handleChannelProtection, "vip")))
 	mux.HandleFunc(botPrefix+"/channels/ban-remove", corsHandler(p.requireRoleOrLocalhost(p.handleChannelBanRemove, "mod", "admin", "owner")))
 	mux.HandleFunc(botPrefix+"/channels/sync", corsHandler(p.requireRoleOrLocalhost(p.handleChannelSync, "vip")))
 	mux.HandleFunc(botPrefix+"/channels/detail", corsHandler(p.requireRoleOrLocalhost(p.handleChannelDetail, "vip")))
@@ -384,8 +468,27 @@ func (p *YnMApiPlugin) startHTTPServer() {
 	mux.HandleFunc(botPrefix+"/bills/confirm", corsHandler(p.requireRoleOrLocalhost(p.handleBillsConfirm, "vip")))
 	// WhatsApp owner console: QR pairing, owner ONLY, no localhost bypass.
 	mux.HandleFunc(botPrefix+"/whatsapp/console", corsHandler(p.requireGlobalRole(p.handleWhatsAppConsole, "owner")))
+	mux.HandleFunc(botPrefix+"/whatsapp/groups", corsHandler(p.requireGlobalRole(p.handleWhatsAppGroups, "owner")))
+	mux.HandleFunc(botPrefix+"/whatsapp/groups/puppet", corsHandler(p.requireGlobalRole(p.handleWhatsAppGroupPuppet, "owner")))
+	mux.HandleFunc(botPrefix+"/whatsapp/groups/puppet-auto", corsHandler(p.requireGlobalRole(p.handleWhatsAppPuppetAuto, "owner")))
+	mux.HandleFunc(botPrefix+"/whatsapp/groups/relay-direction", corsHandler(p.requireGlobalRole(p.handleWhatsAppGroupRelayDirection, "owner")))
+	mux.HandleFunc(botPrefix+"/telegram/console", corsHandler(p.requireGlobalRole(p.handleTelegramConsole, "owner")))
 	// AI providerek: saját API kulcsok, owner ONLY, no localhost bypass, kulcs maszkolva.
 	mux.HandleFunc(botPrefix+"/ai-providers", corsHandler(p.requireGlobalRole(p.handleAIProviders, "owner")))
+	// Facebook oldal: Page token/app secret, owner ONLY, no localhost bypass, maszkolva.
+	mux.HandleFunc(botPrefix+"/facebook", corsHandler(p.requireGlobalRole(p.handleFacebook, "owner")))
+	// Fő bot beállítások: nick/console/szerver/TLS, owner ONLY, no localhost bypass, titkok maszkolva.
+	mux.HandleFunc(botPrefix+"/mainbot-settings", corsHandler(p.requireGlobalRole(p.handleMainBotSettings, "owner")))
+	// #YnM-Go-Privat figyelés: szoba + figyelt szavak, owner/admin.
+	mux.HandleFunc(botPrefix+"/privat-watch", corsHandler(p.requireRoleOrLocalhost(p.handlePrivatWatch, "owner", "admin")))
+	// Web Help buborék: látogató üzenet/poll CSAK localhostról (PHP proxy),
+	// config panel Bot Controlból owner/admin.
+	mux.HandleFunc(botPrefix+"/web-help/status", p.handleWebHelpStatus)
+	mux.HandleFunc(botPrefix+"/web-help/message", p.handleWebHelpMessage)
+	mux.HandleFunc(botPrefix+"/web-help/messages", p.handleWebHelpMessages)
+	mux.HandleFunc(botPrefix+"/web-help/config", corsHandler(p.requireRoleOrLocalhost(p.handleWebHelpConfig, "owner", "admin")))
+	// Panel Rendszer oldal: valós CPU/RAM/tárhely/hálózat/ping, owner/admin.
+	mux.HandleFunc(botPrefix+"/system-stats", corsHandler(p.requireRoleOrLocalhost(p.handleSystemStats, "owner", "admin")))
 	// Hangüzenet átírás a WhatsApp bridge-nek: shared secret védelem, CORS nélkül.
 	mux.HandleFunc(botPrefix+"/transcribe", p.handleTranscribe)
 	mux.HandleFunc(botPrefix+"/language", corsHandler(p.requireRoleOrLocalhost(p.handleLanguage, "admin", "owner")))
@@ -456,9 +559,24 @@ func (p *YnMApiPlugin) startHTTPServer() {
 		IdleTimeout:       120 * time.Second,
 		// No WriteTimeout: transcribe/avatar endpoints are long-running.
 	}
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fmt.Printf("[YnMApI] HTTP server error: %v\n", err)
+	ln, err := net.Listen("tcp", serverAddr)
+	if err != nil {
+		return err
 	}
+	p.httpMu.Lock()
+	p.httpSrv = srv
+	p.httpRunning = true
+	p.httpMu.Unlock()
+	defer func() {
+		p.httpMu.Lock()
+		p.httpRunning = false
+		p.httpSrv = nil
+		p.httpMu.Unlock()
+	}()
+	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
 }
 
 func (p *YnMApiPlugin) HandleMessage(msg YnMIrC.Message) string {

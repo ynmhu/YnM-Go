@@ -1,0 +1,55 @@
+# ╔══════════════════════════════════════════════════════════
+# ║                      YnM-Go IRC Bot
+# ║        Modern, többhálózatos IRC-bot Go nyelven
+# ╠══════════════════════════════════════════════════════════
+# ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+# ║
+# ║  🌐 https://ynm.hu        – YnM főoldal
+# ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+# ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+# ║  🧪 https://demo.ynm.hu   – Online demo
+# ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+# ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+# ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+# ║
+# ║  Az YnM-Go rendszert Márkus építette és irányítja,
+# ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+# ║
+# ║  Minden jog fenntartva. A kód Márkus tulajdona;
+# ║  terjesztése vagy módosítása csak a szerző írásos
+# ║  engedélyével engedélyezett.
+# ╚══════════════════════════════════════════════════════════
+
+# YnM-Go AI providerek — PÉLDA, placeholder kulcsokkal.
+# Élesben NE ezt töltsd ki kézzel a repóban: a panelen állítsd be
+# (YnM-Go panel -> AI providerek, csak owner), a bot a privát
+# YnMConfig/ai-providers.yaml fájlba menti (0600, gitignore alatt).
+# Minden telepítő a SAJÁT API kulcsát adja meg; kulcs soha nem
+# kerül gitbe. Parancsok (csak owner): !Muse !Claude !Deepseek
+# !Gpt !Gemini <kérdés>
+providers:
+  muse:
+    enabled: false
+    api_key: "CHANGE_ME"
+    model: "" # saját OpenAI-kompatibilis modell (pl. OpenRouter)
+    base_url: "https://openrouter.ai/api/v1/chat/completions"
+  claude:
+    enabled: false
+    api_key: "CHANGE_ME"
+    model: "claude-sonnet-4-5"
+    base_url: "https://api.anthropic.com/v1/messages"
+  deepseek:
+    enabled: false
+    api_key: "CHANGE_ME"
+    model: "deepseek-chat"
+    base_url: "https://api.deepseek.com/chat/completions"
+  gpt:
+    enabled: false
+    api_key: "CHANGE_ME"
+    model: "gpt-4o-mini"
+    base_url: "https://api.openai.com/v1/chat/completions"
+  gemini:
+    enabled: false
+    api_key: "CHANGE_ME"
+    model: "gemini-2.0-flash"
+    base_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"

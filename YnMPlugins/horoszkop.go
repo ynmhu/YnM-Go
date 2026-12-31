@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -74,7 +84,7 @@ func (h *HoroszkopPlugin) HandleMessage(msg YnMIrC.Message) string {
 	args := strings.Fields(matches[1])
 	
 	if len(args) == 0 {
-		return "Helytelen, probáld meg így: !horoszkop bika napi, !horoszkop bika heti, !horoszkop bika havi vagy !horoszkop bika hétvégi."
+		return ynmPick(ynmMsgNick(msg), "Helytelen, probáld meg így: !horoszkop bika napi, !horoszkop bika heti, !horoszkop bika havi vagy !horoszkop bika hétvégi.", "Greșit, încearcă așa: !horoszkop bika napi, !horoszkop bika heti, !horoszkop bika havi sau !horoszkop bika hétvégi.", "Wrong, try it like this: !horoszkop bika napi, !horoszkop bika heti, !horoszkop bika havi or !horoszkop bika hétvégi.", "Неверно, попробуйте так: !horoszkop bika napi, !horoszkop bika heti, !horoszkop bika havi или !horoszkop bika hétvégi.", "Falsch, versuche es so: !horoszkop bika napi, !horoszkop bika heti, !horoszkop bika havi oder !horoszkop bika hétvégi.")
 	}
 	
 	csillagjegy := strings.ToLower(args[0])
@@ -93,7 +103,7 @@ func (h *HoroszkopPlugin) HandleMessage(msg YnMIrC.Message) string {
 		for k := range h.csillagjegyek {
 			validSigns = append(validSigns, k)
 		}
-		return "Ismeretlen csillagjegy. Használhatók: " + strings.Join(validSigns, ", ")
+		return ynmPick(ynmMsgNick(msg), "Ismeretlen csillagjegy. Használhatók: ", "Semn zodiacal necunoscut. Se pot folosi: ", "Unknown zodiac sign. Available: ", "Неизвестный знак зодиака. Доступны: ", "Unbekanntes Sternzeichen. Verfügbar: ") + strings.Join(validSigns, ", ")
 	}
 	
 	// Típus normalizálás
@@ -101,22 +111,35 @@ func (h *HoroszkopPlugin) HandleMessage(msg YnMIrC.Message) string {
 	
 	// ✅ EGYSZERŰBB MEGOLDÁS: Mindig szinkron módon adjuk vissza
 	// A goroutine-t a hívó oldal kezeli (pl. commands.go)
-	return h.fetchHoroszkop(msg.Channel, csillagjegy, tipus)
+	return h.fetchHoroszkop(msg.Channel, csillagjegy, tipus, ynmLang(ynmMsgNick(msg)))
 }
-func (h *HoroszkopPlugin) fetchHoroszkop(channel, csillagjegy, tipus string) string {
+func horoszkopTipusLabel(tipus, lang string) string {
+	switch tipus {
+	case "heti":
+		return ynmPickLang(lang, "Heti", "Săptămânal", "Weekly", "Недельный", "Wöchentlich")
+	case "havi":
+		return ynmPickLang(lang, "Havi", "Lunar", "Monthly", "Месячный", "Monatlich")
+	case "hetvegi":
+		return ynmPickLang(lang, "Hétvégi", "De weekend", "Weekend", "На выходные", "Wochenende")
+	default:
+		return ynmPickLang(lang, "Napi", "Zilnic", "Daily", "Ежедневный", "Täglich")
+	}
+}
+
+func (h *HoroszkopPlugin) fetchHoroszkop(channel, csillagjegy, tipus, lang string) string {
 	horoszkopData := h.getHoroszkop(csillagjegy, tipus)
 	
 	if horoszkopData == "" {
-		return "Nem sikerült lekérni a horoszkópot. Próbáld újra később."
+		return ynmPickLang(lang, "Nem sikerült lekérni a horoszkópot. Próbáld újra később.", "Nu s-a putut obține horoscopul. Încearcă din nou mai târziu.", "Could not fetch the horoscope. Try again later.", "Не удалось получить гороскоп. Попробуйте позже.", "Horoskop konnte nicht abgerufen werden. Versuche es später erneut.")
 	}
 	
 	symbol := h.csillagjegyek[csillagjegy]
 	
 	// Discord esetén ne törjük több részre, küldjük egyben
-	return fmt.Sprintf("*%s* (*%s*) *%s*: *%s*", 
-		strings.Title(csillagjegy), 
-		symbol, 
-		strings.Title(tipus), 
+	return fmt.Sprintf("*%s* (*%s*) *%s*: *%s*",
+		strings.Title(csillagjegy),
+		symbol,
+		horoszkopTipusLabel(tipus, lang),
 		horoszkopData)
 }
 
@@ -154,11 +177,11 @@ func (h *HoroszkopPlugin) normalizeTipus(tipus string) string {
 	}
 }
 
-func (h *HoroszkopPlugin) fetchAndSendHoroszkop(channel, csillagjegy, tipus string) {
+func (h *HoroszkopPlugin) fetchAndSendHoroszkop(channel, csillagjegy, tipus, lang string) {
 	horoszkopData := h.getHoroszkop(csillagjegy, tipus)
 	
 	if horoszkopData == "" {
-		h.bot.SendMessage(channel, "Nem sikerült lekérni a horoszkópot. Próbáld újra később.")
+		h.bot.SendMessage(channel, ynmPickLang(lang, "Nem sikerült lekérni a horoszkópot. Próbáld újra később.", "Nu s-a putut obține horoscopul. Încearcă din nou mai târziu.", "Could not fetch the horoscope. Try again later.", "Не удалось получить гороскоп. Попробуйте позже.", "Horoskop konnte nicht abgerufen werden. Versuche es später erneut."))
 		return
 	}
 	
@@ -166,10 +189,10 @@ func (h *HoroszkopPlugin) fetchAndSendHoroszkop(channel, csillagjegy, tipus stri
 	symbol := h.csillagjegyek[csillagjegy]
 	
 	for _, chunk := range chunks {
-		message := fmt.Sprintf("*%s* (*%s*) *%s*: *%s*", 
-			strings.Title(csillagjegy), 
-			symbol, 
-			strings.Title(tipus), 
+		message := fmt.Sprintf("*%s* (*%s*) *%s*: *%s*",
+			strings.Title(csillagjegy),
+			symbol,
+			horoszkopTipusLabel(tipus, lang),
 			chunk)
 		
 		h.bot.SendMessage(channel, message)

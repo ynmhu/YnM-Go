@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -796,53 +806,53 @@ func (p *KapuPlugin) HandleMessage(msg YnMIrC.Message) string {
 	nick, hostmask := p.adminPlugin.GetEffectiveUser(msg.Sender)
 	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, cfg.MinLevel) {
 		p.logEvent(cfg, msg, "DENIED", "nincs jogosultság")
-		return "❌ Nincs jogosultságod a kapu kezeléséhez."
+		return ynmPick(nick, "❌ Nincs jogosultságod a kapu kezeléséhez.", "❌ Nu ai dreptul să gestionezi poarta.", "❌ You do not have permission to control the gate.", "❌ У вас нет прав на управление воротами.", "❌ Du hast keine Berechtigung, das Tor zu steuern.")
 	}
 
 	if sub == "" {
-		return p.usage(cfg)
+		return p.usage(cfg, ynmLang(nick))
 	}
 
 	// Állapot lekérdezés
 	if isKapuStatusSub(sub) {
-		return p.handleStatus(cfg)
+		return p.handleStatus(cfg, ynmLang(nick))
 	}
 
 	action, ok := cfg.Actions[sub]
 	if !ok {
-		return p.usage(cfg)
+		return p.usage(cfg, ynmLang(nick))
 	}
 
 	// Cooldown akciónként (spam ellen)
 	if left := p.cooldownLeft(sub, time.Duration(cfg.CooldownSeconds)*time.Second); left > 0 {
-		return fmt.Sprintf("⏳ Várj még %d másodpercet, %s.", int(left.Seconds())+1, msg.Nick)
+		return fmt.Sprintf(ynmPick(nick, "⏳ Várj még %d másodpercet, %s.", "⏳ Așteaptă încă %d secunde, %s.", "⏳ Wait %d more seconds, %s.", "⏳ Подождите ещё %d секунд, %s.", "⏳ Warte noch %d Sekunden, %s."), int(left.Seconds())+1, msg.Nick)
 	}
 
 	if err := p.callService(cfg, action); err != nil {
 		log.Printf("[Kapu] Home Assistant hiba (%s, %s): %v", sub, msg.Nick, err)
 		p.logEvent(cfg, msg, "ERROR", fmt.Sprintf("%s: %v", sub, err))
-		return "❌ A kapu parancs nem sikerült (Home Assistant nem válaszolt rendesen)."
+		return ynmPick(nick, "❌ A kapu parancs nem sikerült (Home Assistant nem válaszolt rendesen).", "❌ Comanda porții a eșuat (Home Assistant nu a răspuns corect).", "❌ The gate command failed (Home Assistant did not respond properly).", "❌ Команда ворот не удалась (Home Assistant не ответил корректно).", "❌ Der Tor-Befehl ist fehlgeschlagen (Home Assistant hat nicht richtig geantwortet).")
 	}
 
 	p.logEvent(cfg, msg, "OK", sub)
 	switch sub {
 	case "nyit":
-		return fmt.Sprintf("🚪 Kapunyitás elküldve, %s!", msg.Nick)
+		return fmt.Sprintf(ynmPick(nick, "🚪 Kapunyitás elküldve, %s!", "🚪 Deschiderea porții trimisă, %s!", "🚪 Gate opening sent, %s!", "🚪 Открытие ворот отправлено, %s!", "🚪 Tor-Öffnung gesendet, %s!"), msg.Nick)
 	case "zar":
-		return fmt.Sprintf("🔒 Kapuzárás elküldve, %s!", msg.Nick)
+		return fmt.Sprintf(ynmPick(nick, "🔒 Kapuzárás elküldve, %s!", "🔒 Închiderea porții trimisă, %s!", "🔒 Gate closing sent, %s!", "🔒 Закрытие ворот отправлено, %s!", "🔒 Tor-Schließung gesendet, %s!"), msg.Nick)
 	default:
-		return fmt.Sprintf("✅ Kapu parancs (%s) elküldve, %s!", sub, msg.Nick)
+		return fmt.Sprintf(ynmPick(nick, "✅ Kapu parancs (%s) elküldve, %s!", "✅ Comanda porții (%s) trimisă, %s!", "✅ Gate command (%s) sent, %s!", "✅ Команда ворот (%s) отправлена, %s!", "✅ Tor-Befehl (%s) gesendet, %s!"), sub, msg.Nick)
 	}
 }
 
-func (p *KapuPlugin) usage(cfg *KapuConfig) string {
+func (p *KapuPlugin) usage(cfg *KapuConfig, lang string) string {
 	names := make([]string, 0, len(cfg.Actions)+1)
 	for name := range cfg.Actions {
 		names = append(names, "!kapu "+name)
 	}
 	sort.Strings(names)
 	names = append(names, "!kapu allapot")
-	return "Használat: " + strings.Join(names, " | ")
+	return ynmPickLang(lang, "Használat: ", "Utilizare: ", "Usage: ", "Использование: ", "Verwendung: ") + strings.Join(names, " | ")
 }
 
 func (p *KapuPlugin) cooldownLeft(key string, d time.Duration) time.Duration {
@@ -928,33 +938,33 @@ func (p *KapuPlugin) fetchEntityState(cfg *KapuConfig, entity string) (string, e
 	return st.State, nil
 }
 
-func (p *KapuPlugin) handleStatus(cfg *KapuConfig) string {
+func (p *KapuPlugin) handleStatus(cfg *KapuConfig, lang string) string {
 	state, err := p.fetchState(cfg)
 	if err != nil {
 		log.Printf("[Kapu] állapot lekérdezési hiba: %v", err)
-		return "❌ Az állapot nem kérdezhető le (a Home Assistant nem elérhető, vagy az entitás nem található)."
+		return ynmPickLang(lang, "❌ Az állapot nem kérdezhető le (a Home Assistant nem elérhető, vagy az entitás nem található).", "❌ Starea nu poate fi preluată (Home Assistant nu este disponibil sau entitatea nu a fost găsită).", "❌ The state cannot be fetched (Home Assistant is unavailable, or the entity was not found).", "❌ Не удалось получить состояние (Home Assistant недоступен или сущность не найдена).", "❌ Der Zustand kann nicht abgerufen werden (Home Assistant ist nicht verfügbar oder die Entität wurde nicht gefunden).")
 	}
-	return "🚪 Kapu állapota: " + kapuStateHU(state)
+	return ynmPickLang(lang, "🚪 Kapu állapota: ", "🚪 Starea porții: ", "🚪 Gate state: ", "🚪 Состояние ворот: ", "🚪 Tor-Zustand: ") + kapuStateLabel(state, lang)
 }
 
-func kapuStateHU(state string) string {
+func kapuStateLabel(state, lang string) string {
 	switch strings.ToLower(state) {
 	case "open":
-		return "nyitva"
+		return ynmPickLang(lang, "nyitva", "deschisă", "open", "открыты", "offen")
 	case "closed":
-		return "zárva"
+		return ynmPickLang(lang, "zárva", "închisă", "closed", "закрыты", "geschlossen")
 	case "opening":
-		return "nyílik"
+		return ynmPickLang(lang, "nyílik", "se deschide", "opening", "открываются", "öffnet")
 	case "closing":
-		return "záródik"
+		return ynmPickLang(lang, "záródik", "se închide", "closing", "закрываются", "schließt")
 	case "on":
-		return "be (on)"
+		return ynmPickLang(lang, "be (on)", "pornit (on)", "on", "включено (on)", "an")
 	case "off":
-		return "ki (off)"
+		return ynmPickLang(lang, "ki (off)", "oprit (off)", "off", "выключено (off)", "aus")
 	case "unavailable":
-		return "nem elérhető"
+		return ynmPickLang(lang, "nem elérhető", "indisponibil", "unavailable", "недоступно", "nicht verfügbar")
 	case "unknown", "":
-		return "ismeretlen"
+		return ynmPickLang(lang, "ismeretlen", "necunoscut", "unknown", "неизвестно", "unbekannt")
 	default:
 		return state
 	}

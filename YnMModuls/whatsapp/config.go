@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 // WhatsApp module configuration.
@@ -54,9 +76,16 @@ type Config struct {
 	// Both private, mode 0600, in a 0700 directory.
 	DatabasePath string `yaml:"database_path"`
 	SentDBPath   string `yaml:"sent_db_path"`
+	// YnMAccountDBPath is the second ("YnM") account session store
+	// (private 0600). Empty = ynm-account.db next to DatabasePath.
+	YnMAccountDBPath string `yaml:"ynm_account_db_path"`
 
 	// GroupChannels maps WhatsApp group JID -> IRC channel.
 	GroupChannels map[string]string `yaml:"group_channels"`
+	// GroupRelayDirections maps WhatsApp group JID -> relay
+	// direction for that pair: both (default), whatsapp_to_irc,
+	// irc_to_whatsapp or none. Private like the mapping itself.
+	GroupRelayDirections map[string]string `yaml:"group_relay_directions"`
 	// Contacts maps phone number -> display nick.
 	Contacts map[string]string `yaml:"contacts"`
 	// Identities maps phone number -> YnM account identity.
@@ -88,6 +117,9 @@ type Config struct {
 	Transcribe TranscribeConfig `yaml:"transcribe"`
 
 	DebugBridge bool `yaml:"debug_bridge"`
+
+	// Puppets: per-user IRC puppet clients, own-server allowlist only.
+	Puppets PuppetConfig `yaml:"puppets"`
 }
 
 // DefaultConfigPath is the private live config location.
@@ -131,9 +163,22 @@ func LoadConfig(path string) (*Config, error) {
 		if strings.Contains(jid, "CHANGE_ME") || strings.Contains(ch, "CHANGE_ME") {
 			return nil, fmt.Errorf("whatsapp config: placeholder value left in group_channels")
 		}
-		if !strings.HasPrefix(ch, "#") {
+		if !strings.HasPrefix(ch, "#") && !strings.HasPrefix(ch, "&") {
 			return nil, fmt.Errorf("whatsapp config: channel %q must start with #", ch)
 		}
+	}
+	if cfg.GroupRelayDirections == nil {
+		cfg.GroupRelayDirections = map[string]string{}
+	}
+	for jid, direction := range cfg.GroupRelayDirections {
+		if !strings.HasSuffix(jid, "@g.us") {
+			return nil, fmt.Errorf("whatsapp config: group_relay_directions key must be a group JID")
+		}
+		normalized, ok := normalizeRelayDirection(direction)
+		if !ok || strings.TrimSpace(direction) == "" {
+			return nil, fmt.Errorf("whatsapp config: invalid relay direction %q", direction)
+		}
+		cfg.GroupRelayDirections[jid] = normalized
 	}
 	if cfg.Contacts == nil {
 		cfg.Contacts = map[string]string{}
@@ -212,14 +257,14 @@ func (c *Config) channelForGroupJID(jid string) (string, bool) {
 	return ch, ok
 }
 
-// groupJIDForChannel returns the WhatsApp group JID mapped to a channel.
+// groupJIDForChannel returns the first (sorted) WhatsApp group JID
+// mapped to a channel; relay fan-out uses groupJIDsForChannel.
 func (c *Config) groupJIDForChannel(channel string) (string, bool) {
-	for jid, ch := range c.GroupChannels {
-		if strings.EqualFold(ch, channel) {
-			return jid, true
-		}
+	jids := c.groupJIDsForChannel(channel)
+	if len(jids) == 0 {
+		return "", false
 	}
-	return "", false
+	return jids[0], true
 }
 
 // isMappedChannel reports whether an IRC channel has a WhatsApp group.

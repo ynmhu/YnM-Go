@@ -1,15 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
-
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -67,6 +76,14 @@ func NewViccPlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin) *ViccP
 	}
 }
 
+var (
+	viccPattern        = regexp.MustCompile(`^!vicc$`)
+	viccRefreshPattern = regexp.MustCompile(`^!vicc_refresh$`)
+	viccTestPattern    = regexp.MustCompile(`^!vicc_test$`)
+	viccDebugPattern   = regexp.MustCompile(`^!vicc_debug$`)
+	viccLengthPattern  = regexp.MustCompile(`^!vicc_length$`)
+)
+
 func (v *ViccPlugin) canUseVicc(user string) bool {
     v.mu.Lock()
     defer v.mu.Unlock()
@@ -87,11 +104,6 @@ func (v *ViccPlugin) Name() string {
 
 // HandleMessage kezeli a bejövő üzeneteket
 func (v *ViccPlugin) HandleMessage(msg YnMIrC.Message) string {
-    viccPattern := regexp.MustCompile(`^!vicc$`)
-    viccRefreshPattern := regexp.MustCompile(`^!vicc_refresh$`)
-    viccTestPattern := regexp.MustCompile(`^!vicc_test$`)
-    viccDebugPattern := regexp.MustCompile(`^!vicc_debug$`)
-    viccLengthPattern := regexp.MustCompile(`^!vicc_length$`)
     
 	var nick, hostmask string
 
@@ -130,43 +142,43 @@ func (v *ViccPlugin) HandleMessage(msg YnMIrC.Message) string {
            // fmt.Printf("[ViccPlugin] Permission denied for %s\n", nick)
             return "" //"❌ You need VIP or higher permissions."
         }
-        return v.handleViccCommand(msg)
+        return v.handleViccCommand(msg, nick)
 
     case viccRefreshPattern.MatchString(msg.Text):
         // Admin szint (2) vagy magasabb
         if !YnMModule.HasMinAdminLevelWithDB(v.adminPlugin.Db, nick, hostmask, msg.Channel, 2) {
            // fmt.Printf("[ViccPlugin] Permission denied for %s\n", nick)
-            return "❌ You need Admin or higher permissions."
+            return ynmPick(nick, "❌ Admin vagy magasabb jog kell.", "❌ Ai nevoie de drepturi de admin sau mai mari.", "❌ You need Admin or higher permissions.", "❌ Нужны права администратора или выше.", "❌ Du brauchst Admin- oder höhere Berechtigungen.")
         }
-        return v.handleViccRefreshCommand(msg)
+        return v.handleViccRefreshCommand(msg, nick)
 
     case viccTestPattern.MatchString(msg.Text):
         // Admin szint (2) vagy magasabb
         if !YnMModule.HasMinAdminLevelWithDB(v.adminPlugin.Db, nick, hostmask, msg.Channel, 2) {
            // fmt.Printf("[ViccPlugin] Permission denied for %s\n", nick)
-            return "❌ You need Admin or higher permissions."
+            return ynmPick(nick, "❌ Admin vagy magasabb jog kell.", "❌ Ai nevoie de drepturi de admin sau mai mari.", "❌ You need Admin or higher permissions.", "❌ Нужны права администратора или выше.", "❌ Du brauchst Admin- oder höhere Berechtigungen.")
         }
-        return v.handleViccTestCommand(msg)
+        return v.handleViccTestCommand(msg, nick)
 
     case viccDebugPattern.MatchString(msg.Text):
         // Csak owner (1)
         if !YnMModule.HasMinAdminLevelWithDB(v.adminPlugin.Db, nick, hostmask, msg.Channel, 1) {
            // fmt.Printf("[ViccPlugin] Permission denied for %s\n", nick)
-            return "❌ You need Owner permissions."
+            return ynmPick(nick, "❌ Owner jog kell.", "❌ Ai nevoie de drepturi de owner.", "❌ You need Owner permissions.", "❌ Нужны права владельца (owner).", "❌ Du brauchst Owner-Berechtigungen.")
         }
-        return v.handleViccDebugCommand(msg)
+        return v.handleViccDebugCommand(msg, nick)
 
     case viccLengthPattern.MatchString(msg.Text):
         // Csak owner (1)
 		if !YnMModule.HasMinAdminLevelWithDB(v.adminPlugin.Db, nick, hostmask, msg.Channel, 1) {
           //  fmt.Printf("[ViccPlugin] Permission denied for %s\n", nick)
-            return "❌ You need Owner permissions."
+            return ynmPick(nick, "❌ Owner jog kell.", "❌ Ai nevoie de drepturi de owner.", "❌ You need Owner permissions.", "❌ Нужны права владельца (owner).", "❌ Du brauchst Owner-Berechtigungen.")
 		}
 		if !v.canUseVicc(nick) {
-            return "⏳ Várj egy kicsit a következő vicc előtt! (30 másodperc)"
+            return ynmPick(nick, "⏳ Várj egy kicsit a következő vicc előtt! (30 másodperc)", "⏳ Așteaptă puțin înainte de următorul banc! (30 de secunde)", "⏳ Wait a bit before the next joke! (30 seconds)", "⏳ Подождите немного перед следующим анекдотом! (30 секунд)", "⏳ Warte ein bisschen vor dem nächsten Witz! (30 Sekunden)")
         }
         
-        return v.handleViccCommand(msg)
+        return v.handleViccCommand(msg, nick)
     }
 
     return ""
@@ -443,7 +455,7 @@ func (v *ViccPlugin) getUnusedVicc() string {
 
 // handleViccCommand kezeli a !vicc parancsot
 // handleViccCommand kezeli a !vicc parancsot
-func (v *ViccPlugin) handleViccCommand(msg YnMIrC.Message) string {
+func (v *ViccPlugin) handleViccCommand(msg YnMIrC.Message, nick string) string {
     vicc := v.getUnusedVicc()
 
     if vicc != "" && vicc != "Sajnos nincs elérhető vicc!" {
@@ -469,31 +481,31 @@ func (v *ViccPlugin) handleViccCommand(msg YnMIrC.Message) string {
         }
     }
 
-    return "😅 Sajnos most nincs elérhető vicc, próbáld később!"
+    return ynmPick(nick, "😅 Sajnos most nincs elérhető vicc, próbáld később!", "😅 Din păcate nu este niciun banc disponibil acum, încearcă mai târziu!", "😅 Sorry, no joke is available right now, try later!", "😅 К сожалению, сейчас анекдотов нет, попробуйте позже!", "😅 Tut mir leid, gerade ist kein Witz verfügbar, versuche es später!")
 }
 
 // handleViccStatCommand kezeli a !vicc_stat parancsot
-func (v *ViccPlugin) handleViccStatCommand(msg YnMIrC.Message) string {
+func (v *ViccPlugin) handleViccStatCommand(msg YnMIrC.Message, nick string) string {
 	viccek := v.fetchViccek()
 	totalViccek := len(viccek)
 	usedCount := len(v.usedViccek)
 	remaining := totalViccek - usedCount
 
-	return fmt.Sprintf("📊 Vicc statisztika: %d vicc van cache-ben, %d már elhangzott, %d maradt", totalViccek, usedCount, remaining)
+	return fmt.Sprintf(ynmPick(nick, "📊 Vicc statisztika: %d vicc van cache-ben, %d már elhangzott, %d maradt", "📊 Statistici bancuri: %d bancuri în cache, %d deja spuse, %d rămase", "📊 Joke stats: %d jokes cached, %d already told, %d left", "📊 Статистика анекдотов: %d в кэше, %d уже рассказано, %d осталось", "📊 Witz-Statistik: %d Witze zwischengespeichert, %d bereits erzählt, %d übrig"), totalViccek, usedCount, remaining)
 }
 
 // handleViccRefreshCommand kezeli a !vicc_refresh parancsot
-func (v *ViccPlugin) handleViccRefreshCommand(msg YnMIrC.Message) string {
+func (v *ViccPlugin) handleViccRefreshCommand(msg YnMIrC.Message, nick string) string {
 	v.lastFetchTime = time.Time{}
 	v.viccCache = []string{}
 	v.usedViccek = make(map[string]bool)
 
 	viccek := v.fetchViccek()
-	return fmt.Sprintf("🔄 Cache frissítve! %d vicc betöltve.", len(viccek))
+	return fmt.Sprintf(ynmPick(nick, "🔄 Cache frissítve! %d vicc betöltve.", "🔄 Cache actualizat! %d bancuri încărcate.", "🔄 Cache refreshed! %d jokes loaded.", "🔄 Кэш обновлён! Загружено анекдотов: %d.", "🔄 Cache aktualisiert! %d Witze geladen."), len(viccek))
 }
 
 // handleViccTestCommand kezeli a !vicc_test parancsot
-func (v *ViccPlugin) handleViccTestCommand(msg YnMIrC.Message) string {
+func (v *ViccPlugin) handleViccTestCommand(msg YnMIrC.Message, nick string) string {
 	go func() {
 		for i := 0; i < 3; i++ {
 			vicc := v.getUnusedVicc()
@@ -503,7 +515,7 @@ func (v *ViccPlugin) handleViccTestCommand(msg YnMIrC.Message) string {
 				for j, part := range viccParts {
 					var message string
 					if j == 0 {
-						message = fmt.Sprintf("🤣 Teszt %d: %s", i+1, part)
+						message = fmt.Sprintf(ynmPick(nick, "🤣 Teszt %d: %s", "🤣 Test %d: %s", "🤣 Test %d: %s", "🤣 Тест %d: %s", "🤣 Test %d: %s"), i+1, part)
 					} else {
 						message = fmt.Sprintf("       %s", part)
 					}
@@ -515,7 +527,7 @@ func (v *ViccPlugin) handleViccTestCommand(msg YnMIrC.Message) string {
 					}
 				}
 			} else {
-				v.bot.SendMessage(msg.Channel, fmt.Sprintf("😅 Teszt %d: Nincs elérhető vicc", i+1))
+				v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "😅 Teszt %d: Nincs elérhető vicc", "😅 Test %d: Nu este banc disponibil", "😅 Test %d: No joke available", "😅 Тест %d: анекдотов нет", "😅 Test %d: Kein Witz verfügbar"), i+1))
 			}
 
 			if i < 2 {
@@ -524,18 +536,18 @@ func (v *ViccPlugin) handleViccTestCommand(msg YnMIrC.Message) string {
 		}
 	}()
 
-	return "🧪 Teszt indítva, 3 vicc következik..."
+	return ynmPick(nick, "🧪 Teszt indítva, 3 vicc következik...", "🧪 Test pornit, urmează 3 bancuri...", "🧪 Test started, 3 jokes coming...", "🧪 Тест запущен, следуют 3 анекдота...", "🧪 Test gestartet, 3 Witze kommen...")
 }
 
 // handleViccDebugCommand kezeli a !vicc_debug parancsot
-func (v *ViccPlugin) handleViccDebugCommand(msg YnMIrC.Message) string {
+func (v *ViccPlugin) handleViccDebugCommand(msg YnMIrC.Message, nick string) string {
 	go func() {
 		url := "https://www.viccesviccek.hu/vicces_viccek"
 		client := &http.Client{Timeout: 10 * time.Second}
 
 		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {
-			v.bot.SendMessage(msg.Channel, fmt.Sprintf("😔 Debug hiba: %v", err))
+			v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "😔 Debug hiba: %v", "😔 Eroare debug: %v", "😔 Debug error: %v", "😔 Ошибка отладки: %v", "😔 Debug-Fehler: %v"), err))
 			return
 		}
 
@@ -543,19 +555,19 @@ func (v *ViccPlugin) handleViccDebugCommand(msg YnMIrC.Message) string {
 
 		resp, err := client.Do(req)
 		if err != nil {
-			v.bot.SendMessage(msg.Channel, fmt.Sprintf("😔 Debug hiba: %v", err))
+			v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "😔 Debug hiba: %v", "😔 Eroare debug: %v", "😔 Debug error: %v", "😔 Ошибка отладки: %v", "😔 Debug-Fehler: %v"), err))
 			return
 		}
 		defer resp.Body.Close()
 
 		doc, err := goquery.NewDocumentFromReader(resp.Body)
 		if err != nil {
-			v.bot.SendMessage(msg.Channel, fmt.Sprintf("😔 Debug hiba: %v", err))
+			v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "😔 Debug hiba: %v", "😔 Eroare debug: %v", "😔 Debug error: %v", "😔 Ошибка отладки: %v", "😔 Debug-Fehler: %v"), err))
 			return
 		}
 
 		jokeTables := doc.Find("table[style*='BACKGROUND: white'][style*='FONT-SIZE: 18px']")
-		v.bot.SendMessage(msg.Channel, fmt.Sprintf("🐛 Debug: %d vicc táblázat találva az oldalon", jokeTables.Length()))
+		v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "🐛 Debug: %d vicc táblázat találva az oldalon", "🐛 Debug: %d tabele de bancuri găsite pe pagină", "🐛 Debug: %d joke tables found on the page", "🐛 Debug: на странице найдено таблиц анекдотов: %d", "🐛 Debug: %d Witz-Tabellen auf der Seite gefunden"), jokeTables.Length()))
 
 		if jokeTables.Length() > 0 {
 			firstTable := jokeTables.First()
@@ -567,37 +579,37 @@ func (v *ViccPlugin) handleViccDebugCommand(msg YnMIrC.Message) string {
 					if len(rawText) > 100 {
 						rawText = rawText[:100]
 					}
-					v.bot.SendMessage(msg.Channel, fmt.Sprintf("🐛 Első vicc nyers szöveg: %s...", rawText))
+					v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "🐛 Első vicc nyers szöveg: %s...", "🐛 Textul brut al primului banc: %s...", "🐛 First joke raw text: %s...", "🐛 Сырой текст первого анекдота: %s...", "🐛 Erster Witz Rohtext: %s..."), rawText))
 				}
 			}
 		}
 	}()
 
-	return "🐛 Debug folyamatban..."
+	return ynmPick(nick, "🐛 Debug folyamatban...", "🐛 Debug în curs...", "🐛 Debug in progress...", "🐛 Отладка выполняется...", "🐛 Debug läuft...")
 }
 
 // handleViccLengthCommand kezeli a !vicc_length parancsot
-func (v *ViccPlugin) handleViccLengthCommand(msg YnMIrC.Message) string {
+func (v *ViccPlugin) handleViccLengthCommand(msg YnMIrC.Message, nick string) string {
 	go func() {
 		// Tesztelés céljából egy hosszú viccet készítünk
 		longJoke := strings.Repeat("Ez egy nagyon hosszú vicc lesz, ami több mint 450 karaktert tartalmaz, hogy teszteljük a feldarabolás funkcióját. ", 5)
 
-		v.bot.SendMessage(msg.Channel, fmt.Sprintf("📏 Teszt vicc hossza: %d karakter", len(longJoke)))
+		v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "📏 Teszt vicc hossza: %d karakter", "📏 Lungimea bancului de test: %d caractere", "📏 Test joke length: %d characters", "📏 Длина тестового анекдота: %d символов", "📏 Test-Witzlänge: %d Zeichen"), len(longJoke)))
 
 		// Feldaraboljuk
 		parts := v.splitLongMessage(longJoke, MAX_MESSAGE_LENGTH)
-		v.bot.SendMessage(msg.Channel, fmt.Sprintf("📏 Feldarabolva %d részre", len(parts)))
+		v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "📏 Feldarabolva %d részre", "📏 Împărțit în %d părți", "📏 Split into %d parts", "📏 Разбито на частей: %d", "📏 In %d Teile aufgeteilt"), len(parts)))
 
 		for i, part := range parts {
 			preview := part
 			if len(preview) > 50 {
 				preview = preview[:50]
 			}
-			v.bot.SendMessage(msg.Channel, fmt.Sprintf("📏 %d. rész (%d kar): %s...", i+1, len(part), preview))
+			v.bot.SendMessage(msg.Channel, fmt.Sprintf(ynmPick(nick, "📏 %d. rész (%d kar): %s...", "📏 Partea %d (%d caractere): %s...", "📏 Part %d (%d chars): %s...", "📏 Часть %d (%d симв.): %s...", "📏 Teil %d (%d Zeichen): %s..."), i+1, len(part), preview))
 		}
 	}()
 
-	return "📏 Hossz teszt folyamatban..."
+	return ynmPick(nick, "📏 Hossz teszt folyamatban...", "📏 Test de lungime în curs...", "📏 Length test in progress...", "📏 Тест длины выполняется...", "📏 Längentest läuft...")
 }
 
 // min helper function

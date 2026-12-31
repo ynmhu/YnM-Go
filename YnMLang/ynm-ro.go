@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMLang
 
 import (
@@ -19,7 +41,7 @@ func init() {
 		MsgCharOneCharOnly:             "Eroare: 'char' trebuie să fie exact un caracter.",
 		MsgWelcomeUpdated:              "Mesaj de bun venit actualizat la '%s'",
 		MsgLangUpdated:                 "Limbă actualizată la '%s'",
-		MsgInvalidLanguage:             "Eroare: Limbile permise sunt En, Ro, Hu (sensibil la majuscule).",
+		MsgInvalidLanguage:             "Eroare: Limbile permise sunt En, Ro, Hu, Ru, De (sensibil la majuscule).",
 		MsgUnknownField:                "Câmp necunoscut. Permise: char, welcome, pass, lang.",
 		MsgUpdateError:                 "Eroare la actualizarea %s: %v",
 		MsgUsageSet:                    "Utilizare: %s",
@@ -79,10 +101,10 @@ func init() {
 		MsgXPRanksTitle:    "📋 Ranguri disponibile: ",
 		MsgXPRanksNone:     "Nu sunt ranguri definite pe acest canal.",
 		MsgXPLevelUp:       "🎉 Felicitări %s! Ai atins nivelul %d! (%d XP, rang %s) https://ynm-go.ynm.hu/stats",
-		MsgLangSet:         "🌐 %s, limba ta a fost setată: română (ro). Răspunsurile botului și !help vor fi în această limbă. Schimbare: !lang hu|ro|en",
-		MsgLangCurrent:     "🌐 %s, limba ta actuală: %s. Utilizare: !lang hu|ro|en",
-		MsgLangInvalidCmd:  "🌐 %s, limbă necunoscută: %s. Utilizare: !lang hu|ro|en",
-		MsgHelpHeader:      "📖 Ajutor YnM-Go — nivelul tău: %s | Limbă: !lang hu|ro|en",
+		MsgLangSet:         "🌐 %s, limba ta a fost setată: română (ro). Răspunsurile botului și !help vor fi în această limbă. Schimbare: !lang hu|ro|en|ru|de",
+		MsgLangCurrent:     "🌐 %s, limba ta actuală: %s. Utilizare: !lang hu|ro|en|ru|de",
+		MsgLangInvalidCmd:  "🌐 %s, limbă necunoscută: %s. Utilizare: !lang hu|ro|en|ru|de",
+		MsgHelpHeader:      "📖 Ajutor YnM-Go — nivelul tău: %s | Limbă: !lang hu|ro|en|ru|de",
 		MsgHelpFooter:      "Detalii: %shelp <comandă> (ex. %shelp kell) | Web: https://ynm-go.ynm.hu | Stats: https://ynm-go.ynm.hu/stats",
 		MsgHelpSentPrivate: "📖 %s, ți-am trimis ajutorul în mesaj privat. Detalii: %shelp <comandă>",
 		MsgHelpSentNotice:  "📖 %s, ți-am trimis ajutorul ca notice. Detalii: %shelp <comandă>",

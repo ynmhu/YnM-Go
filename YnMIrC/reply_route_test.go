@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMIrC
 
 import (
@@ -52,5 +74,37 @@ func TestReplyRouteCapturesDirectAndRawSends(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("captured %v, want %v", got, want)
 		}
+	}
+}
+
+// Forum plugin sends via raw PRIVMSG; bot channel lines must still
+// mirror to WhatsApp (Markus, 2026-12-31). Private raw lines and
+// NoRelay transport lines must not.
+func TestSendRawChannelFiresOutgoingHook(t *testing.T) {
+	client := &Client{}
+	got := make(chan string, 10)
+	client.OnOutgoingChannelMessage = func(channel, text string) {
+		got <- channel + "|" + text
+	}
+	_ = client.SendRaw("PRIVMSG #Magyar :forum hir")
+	_ = client.SendRaw("PRIVMSG Markus :titkos")
+	_ = client.SendRaw("NOTICE #Magyar :kozlemeny")
+	client.SendMessageDirectNoRelay("#Magyar", "relay be")
+	want := map[string]bool{"#Magyar|forum hir": true, "#Magyar|kozlemeny": true}
+	for len(want) > 0 {
+		select {
+		case v := <-got:
+			if !want[v] {
+				t.Fatalf("unexpected hook %q (private/NoRelay leaked?)", v)
+			}
+			delete(want, v)
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing hooks: %v", want)
+		}
+	}
+	select {
+	case v := <-got:
+		t.Fatalf("extra hook fired (private/NoRelay leaked): %q", v)
+	case <-time.After(200 * time.Millisecond):
 	}
 }

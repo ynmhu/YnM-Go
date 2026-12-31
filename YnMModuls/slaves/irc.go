@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package main
 
@@ -21,10 +31,25 @@ import (
 
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/internal/chanserv"
 )
 
 // setupIRCHandlers - IRC eseménykezelők beállítása
 func (sb *SlaveBot) setupIRCHandlers() {
+	// Hibák a fő botnak -> #YnM-Debug a fő szerveren.
+	sb.ircClient.OnError = func(level, text string) {
+		server := sb.config.Network
+		if server == "" {
+			server = sb.config.Server
+		}
+		sb.sendToMaster(MasterMessage{
+			Type: "error", BotName: sb.config.Name,
+			Data: map[string]interface{}{
+				"level": level, "text": text,
+				"server": server, "nick": sb.ircClient.GetNick(),
+			},
+		})
+	}
 	sb.ircClient.OnMessage = func(msg YnMIrC.Message) {
 
 		// 🔇 SILENCE: master offline esetén a slave semmit nem dolgoz
@@ -48,12 +73,38 @@ func (sb *SlaveBot) setupIRCHandlers() {
 			return
 		}
 
-		// ✅ PRIVMSG kezelés
-		if msg.Command != "PRIVMSG" {
+		// ✅ JOIN esemény: VIP autovoice döntéshez jelentjük a masternek.
+		if msg.Command == "JOIN" {
+			hostmask := msg.Hostmask
+			if hostmask == "" {
+				hostmask = msg.Sender
+			}
+			sb.sendJoinToMaster(msg.Channel, msg.Nick, hostmask)
+			return
+		}
+
+		// ✅ PRIVMSG kezelés; privát NOTICE (ChanServ/X válasz)
+		// szintén megy a masternek, csatorna NOTICE nem.
+		if msg.Command == "NOTICE" {
+			if strings.HasPrefix(msg.Channel, "#") ||
+				strings.HasPrefix(msg.Channel, "&") {
+				return
+			}
+		} else if msg.Command != "PRIVMSG" {
 			return
 		}
 
 		if msg.Channel == "" || msg.Text == "" {
+			return
+		}
+
+		// Sole-op cycle check: private ChanServ/X answers are
+		// consumed locally while a check is pending.
+		if chanserv.IsServiceNick(msg.Nick) &&
+			!strings.HasPrefix(msg.Channel, "#") &&
+			!strings.HasPrefix(msg.Channel, "&") &&
+			chanserv.HasOpCheck(sb.config.Name) &&
+			chanserv.CollectReply(sb.config.Name, msg.Nick, msg.Text, time.Now()) {
 			return
 		}
 
@@ -66,6 +117,35 @@ func (sb *SlaveBot) setupIRCHandlers() {
 	sb.ircClient.OnLoginSuccess = func() { sb.joinChannels() }
 	sb.ircClient.OnChannelJoined = func(channel string) {
 		go sb.restoreChannelSettings(channel)
+		// A már bent lévő userekre WHO-val kérünk autovoice ellenőrzést
+		// (a WHO válaszok OnWho-n keresztül mennek a masternek).
+		go func(ch string) {
+			time.Sleep(2 * time.Second)
+			if sb.ircClient == nil {
+				return
+			}
+			if sb.masterIsOnline() {
+				sb.ircClient.SendRaw("WHO " + ch)
+			}
+			// Már opként belépve nincs MODE +o esemény, ezért
+			// join után is ütemezzük az automode scant
+			// (dedup: +o esetén nem duplázódik; master offline
+			// esetén a scan pending marad a visszatérésig).
+			own := sb.ircClient.GetUserModes(ch, sb.ircClient.GetNick())
+			if strings.ContainsAny(own, "oOqQa") {
+				sb.scheduleAutomodeRescan(ch)
+			}
+		}(channel)
+	}
+	sb.ircClient.OnMode = func(channel, modes, args, setBy string) {
+		if gained, _ := YnMIrC.OwnOpChange(modes, args, sb.ircClient.GetNick()); gained {
+			sb.scheduleAutomodeRescan(channel)
+		}
+	}
+	sb.ircClient.OnWho = func(channel, nick, hostmask string) {
+		if sb.masterIsOnline() {
+			sb.sendJoinToMaster(channel, nick, hostmask)
+		}
 	}
 	_ = sb.openDB()
 	go func() {
@@ -150,16 +230,12 @@ func (sb *SlaveBot) handlePrivmsg(msg YnMIrC.Message) {
 	// ✅ SESSION FRISSÍTÉS - minden üzenetnél
 	sb.UpdateLastSeen(msg.Sender)
 
-	// ✅ HA PRIVÁT ÜZENET A SLAVE BOTNAK, TOVÁBBÍTJUK A MASTERNEK
+	// ✅ PRIVÁT ÜZENET A SLAVE BOTNAK: minden parancsot továbbítunk
+	// a masternek (Márkus, 2026-12-30); a jogot/aktiválást a master
+	// gate dönti el, a válasz ezen a slave-en megy vissza privátban.
+	// Nem-parancs privát csevegést a master csendben eldob.
 	if isPrivate {
-		lower := strings.ToLower(strings.TrimSpace(message))
-		if strings.HasPrefix(lower, "login ") || strings.HasPrefix(lower, "!login") ||
-			lower == "logout" || strings.HasPrefix(lower, "!logout") ||
-			strings.HasPrefix(lower, "!help") || strings.HasPrefix(lower, "!whoami") || strings.HasPrefix(lower, "!session") ||
-			strings.HasPrefix(lower, "!lang") || strings.HasPrefix(lower, "!replymode") ||
-			strings.HasPrefix(lower, "!reply") || strings.HasPrefix(lower, "!valaszmod") || strings.HasPrefix(lower, "!válaszmód") {
-			sb.forwardToMaster(target, user, hostmask, message)
-		}
+		sb.forwardToMaster(target, user, hostmask, message)
 		return
 	}
 
@@ -261,7 +337,7 @@ func (sb *SlaveBot) ircConnectionManager() {
 				UserName:              sb.config.Username,
 				RealName:              sb.config.Realname,
 				Channels:              sb.config.ChannelNames(),
-				ReconnectOnDisconnect: 5,
+				ReconnectOnDisconnect: 5 * time.Second,
 				ServerPassword:        sb.config.ServerPassword,
 				UseSASL:               sb.config.SASLUser != "" && sb.config.SASLPass != "",
 				SASLUser:              sb.config.SASLUser,
@@ -274,9 +350,9 @@ func (sb *SlaveBot) ircConnectionManager() {
 					Enabled:  sb.config.UndernetUser != "" || sb.config.UndernetModes != "",
 					Username: sb.config.UndernetUser, Password: sb.config.UndernetPass, Modes: sb.config.UndernetModes,
 				},
-				AutoJoinWithoutLogin: false,
+				AutoJoinWithoutLogin: sb.config.LoginBeforeJoin != nil && !*sb.config.LoginBeforeJoin,
 				ConsoleChannel:       sb.config.EffectiveConsoleChannel(),
-				Version:              "YnM-Go Slave Bot 1.0",
+				Version:              "🤖 (YnM-Go v1.0.40.98)",
 			}
 
 			// Régi kliens leállítása
@@ -413,10 +489,60 @@ func (sb *SlaveBot) requestHelpFromMaster(channel, text, user, hostmask string) 
 	sb.masterConn.Write(append(data, '\n'))
 	log.Printf("[%s] 📤 Help request sent to master", sb.config.Name)
 }
+
+// sendJoinToMaster JOIN/WHO eseményt jelent a masternek VIP autovoice
+// döntéshez. A jogot a master ellenőrzi (scope-ok), a slave csak jelent;
+// a +v/-v végrehajtás op-ellenőrzése az executeModeCommand-ben van.
+func (sb *SlaveBot) sendJoinToMaster(channel, nick, hostmask string) {
+	if sb.standalone || sb.masterConn == nil || !sb.masterIsOnline() {
+		return
+	}
+	if channel == "" || nick == "" || strings.EqualFold(nick, sb.config.Nickname) {
+		return
+	}
+	for _, prefix := range []string{"YnM-", "BT-", "Q-"} {
+		if strings.HasPrefix(nick, prefix) {
+			return
+		}
+	}
+	if hostmask == "" {
+		hostmask = fmt.Sprintf("%s!%s@unknown", nick, strings.ToLower(nick))
+	}
+	sb.sendToMaster(MasterMessage{
+		Type:     "join",
+		BotName:  sb.config.Name,
+		Channel:  channel,
+		User:     nick,
+		Hostmask: hostmask,
+		Source:   "slave-" + sb.config.Name,
+	})
+}
+
+// redactLogin hides credentials and !msg bodies from logs, in
+// every prefix/nick-addressed/bare form.
 func redactLogin(text string) string {
-	low := strings.ToLower(strings.TrimSpace(text))
-	if strings.HasPrefix(low, "login ") || strings.HasPrefix(low, "!login") {
-		return "login ***"
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) == 0 {
+		return text
+	}
+	idx := 0
+	first := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(fields[0], "@"), ":"), ","))
+	if (strings.HasPrefix(first, "ynm-") || first == "ynm") && len(fields) >= 2 {
+		idx = 1
+	}
+	cmd := strings.ToLower(fields[idx])
+	cmd = strings.TrimPrefix(cmd, "!")
+	cmd = strings.TrimPrefix(cmd, ".")
+	cmd = strings.TrimPrefix(cmd, "-")
+	switch cmd {
+	case "msg":
+		return "!msg ***"
+	case "meghivo", "meghívó", "invite":
+		return "!meghivo ***"
+	case "register", "cs":
+		return "!" + cmd + " ***"
+	case "login", "setpass", "chgpass":
+		return cmd + " ***"
 	}
 	return text
 }

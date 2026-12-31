@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynmapi
 
 import (
@@ -106,5 +128,34 @@ func TestRequireRoleOrLocalhostSecurity(t *testing.T) {
 	}
 	if code := run("8.8.8.8:1234", map[string]string{"X-Username": "Markus"}); code != 401 {
 		t.Fatalf("external no token: code=%d want 401", code)
+	}
+}
+
+func TestCanGrantRoleHierarchy(t *testing.T) {
+	cases := []struct {
+		caller, current, next string
+		want                  bool
+	}{
+		{"owner", "user", "admin", true},
+		{"admin", "user", "operator", true},
+		{"admin", "user", "mod", true},
+		{"admin", "user", "vip", true},
+		{"admin", "user", "admin", false},
+		{"admin", "admin", "vip", false},
+		{"operator", "user", "mod", true},
+		{"operator", "user", "vip", true},
+		{"operator", "user", "operator", false},
+		{"operator", "operator", "vip", false},
+		{"mod", "user", "vip", true},
+		{"mod", "user", "mod", false},
+		{"mod", "mod", "vip", false},
+		{"vip", "user", "vip", false},
+		{"vip", "user", "user", true},
+		{"admin", "operator", "operator", true},
+	}
+	for _, c := range cases {
+		if got := canGrantRole(c.caller, c.current, c.next); got != c.want {
+			t.Errorf("canGrantRole(%q,%q,%q)=%v want %v", c.caller, c.current, c.next, got, c.want)
+		}
 	}
 }

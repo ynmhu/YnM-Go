@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package botmanager
 
 import (
@@ -144,45 +166,83 @@ func (bm *BotManagerPlugin) writeSlaveConfig(name string, cfg *SlaveConfig) erro
 }
 
 func (bm *BotManagerPlugin) upsertBot(name string, cfg SlaveConfig, createOnly bool) (PublicSlaveConfig, error) {
+	pub, _, err := bm.upsertBotWithSummary(name, cfg, createOnly)
+	return pub, err
+}
+
+func (bm *BotManagerPlugin) upsertBotWithSummary(name string, cfg SlaveConfig, createOnly bool) (PublicSlaveConfig, SlaveEditSummary, error) {
 	name = strings.TrimSpace(name)
 	normalizeSlaveConfig(&cfg)
 	if err := validateSlaveConfig(name, cfg); err != nil {
-		return PublicSlaveConfig{}, err
+		return PublicSlaveConfig{}, SlaveEditSummary{}, err
 	}
 	if err := bm.slaveChannelConflictError(name, cfg); err != nil {
-		return PublicSlaveConfig{}, err
+		return PublicSlaveConfig{}, SlaveEditSummary{}, err
 	}
 	bm.mutex.Lock()
 	defer bm.mutex.Unlock()
 	old, exists := bm.config.Slaves[name]
 	if createOnly && exists {
-		return PublicSlaveConfig{}, fmt.Errorf("bot already exists")
+		return PublicSlaveConfig{}, SlaveEditSummary{}, fmt.Errorf("bot already exists")
 	}
 	if exists {
 		preserveSecrets(&cfg, old)
 	}
 	if err := bm.writeSlaveConfig(name, &cfg); err != nil {
-		return PublicSlaveConfig{}, err
+		return PublicSlaveConfig{}, SlaveEditSummary{}, err
 	}
 	if err := bm.reloadConfigLocked(); err != nil {
-		return PublicSlaveConfig{}, err
+		return PublicSlaveConfig{}, SlaveEditSummary{}, err
 	}
 	if slave, ok := bm.slaves[name]; ok && slave != nil {
 		slave.Config = bm.config.Slaves[name]
 	}
 	cfgCopy := bm.config.Slaves[name]
+	summary := diffSlaveEdit(old, cfgCopy, exists)
+	slave, running := bm.slaves[name]
+	summary.Running = running && slave != nil && slave.Conn != nil
 	bm.mutex.Unlock()
 	bm.syncSlaveDB(name, cfgCopy)
-	// Console csatorna online átvétel futó slave-nél, újraindítás nélkül.
-	if exists && old.EffectiveConsoleChannel() != cfgCopy.EffectiveConsoleChannel() {
-		bm.sendCommandToSlave(name, map[string]interface{}{
-			"type": "command", "action": "set_console", "bot_name": name,
-			"channel": cfgCopy.EffectiveConsoleChannel(),
-		})
-		log.Printf("📟 Console csatorna online küldve slave-nek: %s -> %s", name, cfgCopy.EffectiveConsoleChannel())
+	// Csatorna/console online szinkron futó slave-nél, restart nélkül:
+	// új/engedélyezett csatorna join, törölt/letiltott part, console védve.
+	if exists {
+		plan := planChannelSync(old, cfgCopy)
+		if summary.Running {
+			joins := make([]map[string]interface{}, 0, len(plan.Joins))
+			for _, join := range plan.Joins {
+				joins = append(joins, map[string]interface{}{"name": join.Name, "key": join.Key})
+			}
+			rejoins := make([]map[string]interface{}, 0, len(plan.Rejoins))
+			for _, join := range plan.Rejoins {
+				rejoins = append(rejoins, map[string]interface{}{"name": join.Name, "key": join.Key})
+			}
+			channels := make([]map[string]interface{}, 0, len(cfgCopy.Channels))
+			for _, ch := range cfgCopy.Channels {
+				if ch.IsEnabled() {
+					channels = append(channels, map[string]interface{}{"name": ch.Name, "key": ch.Key})
+				}
+			}
+			err := bm.sendCommandToSlaveErr(name, map[string]interface{}{
+				"type": "command", "action": "sync_channels", "bot_name": name,
+				"channel": cfgCopy.EffectiveConsoleChannel(),
+				"data": map[string]interface{}{
+					"console":  cfgCopy.EffectiveConsoleChannel(),
+					"channels": channels, "joins": joins, "parts": plan.Parts, "rejoins": rejoins,
+				},
+			})
+			if err != nil {
+				summary.Warning = "mentve, de futó slave-nek nem ment át a csatorna-szinkron: " + err.Error()
+			} else {
+				summary.Applied = true
+				log.Printf("📟 Csatorna-szinkron küldve slave-nek: %s join=%v part=%v console=%s", name, summary.Joined, summary.Parted, cfgCopy.EffectiveConsoleChannel())
+			}
+		} else if len(summary.Joined) > 0 || len(summary.Parted) > 0 || old.EffectiveConsoleChannel() != cfgCopy.EffectiveConsoleChannel() {
+			summary.Warning = "mentve; slave nem fut, csatorna-változás induláskor lép érvénybe"
+		}
 	}
+	bm.debugSlaveEdit(name, cfgCopy, summary)
 	bm.mutex.Lock()
-	return bm.publicConfigLocked(name, bm.config.Slaves[name]), nil
+	return bm.publicConfigLocked(name, bm.config.Slaves[name]), summary, nil
 }
 
 func (bm *BotManagerPlugin) deleteBot(name string) error {
@@ -241,7 +301,8 @@ func (bm *BotManagerPlugin) publicConfigLocked(name string, cfg SlaveConfig) Pub
 		p.Channels = channels
 	}
 	if slave != nil {
-		p.Status = slave.Status
+		p.Status = derivedSlaveStatus(slave)
+		p.IRCConnected = slave.IRCConnected
 		p.PID = slave.PID
 		p.SocketConnected = slave.Conn != nil
 		if !slave.StartedAt.IsZero() {

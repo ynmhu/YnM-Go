@@ -1,0 +1,40 @@
+# ╔══════════════════════════════════════════════════════════
+# ║                      YnM-Go IRC Bot
+# ║        Modern, többhálózatos IRC-bot Go nyelven
+# ╠══════════════════════════════════════════════════════════
+# ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+# ║
+# ║  🌐 https://ynm.hu        – YnM főoldal
+# ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+# ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+# ║  🧪 https://demo.ynm.hu   – Online demo
+# ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+# ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+# ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+# ║
+# ║  Az YnM-Go rendszert Márkus építette és irányítja,
+# ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+# ║
+# ║  Minden jog fenntartva. A kód Márkus tulajdona;
+# ║  terjesztése vagy módosítása csak a szerző írásos
+# ║  engedélyével engedélyezett.
+# ╚══════════════════════════════════════════════════════════
+
+# YnM-Go Facebook oldal — PÉLDA, placeholder értékekkel.
+# Élesben NE ezt töltsd ki kézzel a repóban: a panelen kösd össze
+# (YnM-Go panel -> Facebook oldal, csak owner), a bot a privát
+# YnMConfig/facebook.yaml fájlba menti (0600, gitignore alatt).
+# Minden telepítő a SAJÁT Meta appját + Facebook oldalát köti össze;
+# secret/token soha nem kerül gitbe. Csak ingyenes Meta app + Page
+# API: hirdetés/boost/fizetős szolgáltatás nincs és nem is kell.
+# Parancs (csak owner): !fb <szöveg> | !fb frissites <cím> | <leírás>
+page_id: ""          # a Facebook oldal numerikus ID-ja
+page_name: ""        # oldal neve (panelen látszik)
+enabled: false       # posztolás engedélyezve (összekötés után kapcsold be)
+draft_mode: true     # true: published=false, az oldal piszkozatai közé megy
+daily_limit: 5       # max poszt naponta
+min_interval_minutes: 10
+app_id: ""           # Meta app ID (developers.facebook.com, Business app)
+app_secret: ""       # panelen állítsd be, ide soha ne írd be repóba
+page_access_token: "" # összekötéskor a bot menti, vagy panelen illeszd be
+# graph_base_url: "" # csak teszthez (mock), élesben üres = graph.facebook.com

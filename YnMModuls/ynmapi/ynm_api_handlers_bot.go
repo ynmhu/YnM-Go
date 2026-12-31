@@ -1,71 +1,81 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynmapi
 
 import (
+	ynm "git.ynm.hu/markus/YnM-Go/YnMPlugins"
 
-    "encoding/json"
-    "fmt"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
-    "net/http"
 	"runtime"
-    "strings"
-    "time"
-	
+	"strings"
+	"time"
 
-
-    _ "github.com/mattn/go-sqlite3"
+	_ "github.com/mattn/go-sqlite3"
 )
 
 func (p *YnMApiPlugin) handleBotControl(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodPost {
-        http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
-    
-    var req struct {
-        Command string `json:"command"`
-        Token   string `json:"token"`
-    }
-    
-    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-        http.Error(w, "Invalid JSON", http.StatusBadRequest)
-        return
-    }
-    
-    username := r.Header.Get("X-Username")
-    userRole := p.getUserRole(username)
-    
-    // Csak owner használhatja
-    if !strings.EqualFold(userRole, "owner") {
-        p.logAudit(username, "🚫 BOT_CONTROL_DENIED", r.RemoteAddr, 
-            fmt.Sprintf("Command: %s, Role: %s", req.Command, userRole))
-        http.Error(w, "Only owners can control the bot", http.StatusForbidden)
-        return
-    }
-    
-    switch req.Command {
-    case "restart":
-        p.logAudit(username, "🔄 BOT_RESTART", r.RemoteAddr, "Bot restart initiated")
-        
-        // Válasz küldése MIELŐTT újraindulna
-        w.Header().Set("Content-Type", "application/json")
-        json.NewEncoder(w).Encode(map[string]interface{}{
-            "success": true,
-            "message": "Bot is restarting...",
-            "command": "restart",
-        })
-        
-        // Késleltetett restart
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Command string `json:"command"`
+		Token   string `json:"token"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	username := r.Header.Get("X-Username")
+	userRole := p.getUserRole(username)
+
+	// Csak owner használhatja
+	if !strings.EqualFold(userRole, "owner") {
+		p.logAudit(username, "🚫 BOT_CONTROL_DENIED", r.RemoteAddr,
+			fmt.Sprintf("Command: %s, Role: %s", req.Command, userRole))
+		http.Error(w, "Only owners can control the bot", http.StatusForbidden)
+		return
+	}
+
+	switch req.Command {
+	case "restart":
+		p.logAudit(username, "🔄 BOT_RESTART", r.RemoteAddr, "Bot restart initiated")
+
+		// Válasz küldése MIELŐTT újraindulna
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"message": "Bot is restarting...",
+			"command": "restart",
+		})
+
+		// Késleltetett restart
 		go func() {
 			time.Sleep(1 * time.Second)
 
@@ -83,230 +93,231 @@ func (p *YnMApiPlugin) handleBotControl(w http.ResponseWriter, r *http.Request) 
 			time.Sleep(1 * time.Second)
 			os.Exit(0)
 		}()
-        
-		
-	 case "reload":  // ← IDE TEDD BE!
-        p.logAudit(username, "♻️ BOT_RELOAD", r.RemoteAddr, "Configuration reload initiated")
-        p.consoleMsg(fmt.Sprintf("♻️ WEB: reload requested by %s", username))
-        
-        w.Header().Set("Content-Type", "application/json")
-        json.NewEncoder(w).Encode(map[string]interface{}{
-            "success": true,
-            "message": "Configuration reloaded",
-            "command": "reload",
-        })
-    case "status":
-        var m runtime.MemStats
-        runtime.ReadMemStats(&m)
-        
-        ircConnected := p.client != nil && p.client.IsConnected()
-        
-        status := map[string]interface{}{
-            "running":       true,
-            "version":       "YnM-v1.0.37.15",
-            "uptime":        time.Since(p.startTime).String(),
-            "goroutines":    runtime.NumGoroutine(),
-            "memory_mb":     m.Alloc / 1024 / 1024,
-            "irc_connected": ircConnected,
-            "database":      p.isDatabaseReady(),
-        }
-        
-        if ircConnected {
-            status["irc_nick"] = p.client.GetNick()
-            status["irc_channels"] = len(p.client.GetChannels())
-        }
-        
-        w.Header().Set("Content-Type", "application/json")
-        json.NewEncoder(w).Encode(map[string]interface{}{
-            "success": true,
-            "data":    status,
-        })
-        
-		case "reconnect":
-			if p.client == nil {
-				http.Error(w, "IRC client not available", http.StatusServiceUnavailable)
-				return
+
+	case "reload": // ← IDE TEDD BE!
+		p.logAudit(username, "♻️ BOT_RELOAD", r.RemoteAddr, "Configuration reload initiated")
+		p.consoleMsg(fmt.Sprintf("♻️ WEB: reload requested by %s", username))
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"message": "Configuration reloaded",
+			"command": "reload",
+		})
+	case "status":
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+
+		ircConnected := p.client != nil && p.client.IsConnected()
+
+		status := map[string]interface{}{
+			"running":       true,
+			"version":       "YnM-v1.0.37.15",
+			"uptime":        time.Since(p.startTime).String(),
+			"goroutines":    runtime.NumGoroutine(),
+			"memory_mb":     m.Alloc / 1024 / 1024,
+			"irc_connected": ircConnected,
+			"database":      p.isDatabaseReady(),
+		}
+
+		if ircConnected {
+			status["irc_nick"] = p.client.GetNick()
+			status["irc_channels"] = len(p.client.GetChannels())
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"data":    status,
+		})
+
+	case "reconnect":
+		if p.client == nil {
+			http.Error(w, "IRC client not available", http.StatusServiceUnavailable)
+			return
+		}
+
+		p.logAudit(username, "🔌 IRC_RECONNECT", r.RemoteAddr, "IRC reconnect initiated")
+		p.consoleMsg(fmt.Sprintf("🔌 WEB: IRC reconnect requested by %s", username))
+		go func() {
+			if p.client.IsConnected() {
+				p.client.SendRaw("QUIT :Reconnecting...")
 			}
+			// csak bontunk, a Client.reconnectLoop() csatlakozik vissza
+			p.client.Disconnect(false)
+		}()
 
-			p.logAudit(username, "🔌 IRC_RECONNECT", r.RemoteAddr, "IRC reconnect initiated")
-			p.consoleMsg(fmt.Sprintf("🔌 WEB: IRC reconnect requested by %s", username))
-			go func() {
-				if p.client.IsConnected() {
-					p.client.SendRaw("QUIT :Reconnecting...")
-				}
-				// csak bontunk, a Client.reconnectLoop() csatlakozik vissza
-				p.client.Disconnect(false)
-			}()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"message": "IRC reconnect scheduled...",
+		})
 
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"success": true,
-				"message": "IRC reconnect scheduled...",
-			})
-
-        
-    default:
-        http.Error(w, "Unknown command", http.StatusBadRequest)
-    }
+	case "alerttest":
+		ok := ynm.SendWhatsAppAlert("(Teszt) 🔔 WhatsApp riasztás próba: minden monitor/szolgáltatás bajáról szólok itt és privátban")
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": ok, "command": "alerttest"})
+	default:
+		http.Error(w, "Unknown command", http.StatusBadRequest)
+	}
 }
 
-
 func (p *YnMApiPlugin) handleMemoryStats(w http.ResponseWriter, r *http.Request) {
-    var m runtime.MemStats
-    runtime.ReadMemStats(&m)
-    
-    stats := map[string]interface{}{
-        "alloc_mb":       m.Alloc / 1024 / 1024,
-        "total_alloc_mb": m.TotalAlloc / 1024 / 1024,
-        "sys_mb":         m.Sys / 1024 / 1024,
-        "num_gc":         m.NumGC,
-        "goroutines":     runtime.NumGoroutine(),
-    }
-    
-    w.Header().Set("Content-Type", "application/json")
-    json.NewEncoder(w).Encode(map[string]interface{}{
-        "success": true,
-        "memory":  stats,
-    })
-} 
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	stats := map[string]interface{}{
+		"alloc_mb":       m.Alloc / 1024 / 1024,
+		"total_alloc_mb": m.TotalAlloc / 1024 / 1024,
+		"sys_mb":         m.Sys / 1024 / 1024,
+		"num_gc":         m.NumGC,
+		"goroutines":     runtime.NumGoroutine(),
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"memory":  stats,
+	})
+}
 
 func (p *YnMApiPlugin) handleIRCChannels(w http.ResponseWriter, r *http.Request) {
-    if p.client == nil || !p.client.IsConnected() {
-        http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
-        return
-    }
-    
-    channels := p.client.GetChannels()
-    
-    w.Header().Set("Content-Type", "application/json")
-    json.NewEncoder(w).Encode(map[string]interface{}{
-        "success":  true,
-        "channels": channels,
-    })
+	if p.client == nil || !p.client.IsConnected() {
+		http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
+		return
+	}
+
+	channels := p.client.GetChannels()
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"channels": channels,
+	})
 }
 
 func (p *YnMApiPlugin) handleIRCUsers(w http.ResponseWriter, r *http.Request) {
-    channel := r.URL.Query().Get("channel")
-    if channel == "" {
-        http.Error(w, "Channel parameter required", http.StatusBadRequest)
-        return
-    }
-    
-    if p.client == nil || !p.client.IsConnected() {
-        http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
-        return
-    }
-    
-    users := p.client.GetChannelUsers(channel)
-    
-    w.Header().Set("Content-Type", "application/json")
-    json.NewEncoder(w).Encode(map[string]interface{}{
-        "success": true,
-        "channel": channel,
-        "users":   users,
-        "count":   len(users),
-    })
+	channel := r.URL.Query().Get("channel")
+	if channel == "" {
+		http.Error(w, "Channel parameter required", http.StatusBadRequest)
+		return
+	}
+
+	if p.client == nil || !p.client.IsConnected() {
+		http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
+		return
+	}
+
+	users := p.client.GetChannelUsers(channel)
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"channel": channel,
+		"users":   users,
+		"count":   len(users),
+	})
 }
 
 func (p *YnMApiPlugin) handleIRCSend(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodPost {
-        http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
-    
-    var req struct {
-        Channel string `json:"channel"`
-        Message string `json:"message"`
-    }
-    
-    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-        http.Error(w, "Invalid JSON", http.StatusBadRequest)
-        return
-    }
-    
-    if p.client == nil || !p.client.IsConnected() {
-        http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
-        return
-    }
-    
-    p.client.SendMessage(req.Channel, req.Message)
-    
-    username := r.Header.Get("X-Username")
-    p.logAudit(username, "IRC_SEND", r.RemoteAddr, 
-        fmt.Sprintf("Channel: %s, Message: %s", req.Channel, req.Message))
-    
-    w.Header().Set("Content-Type", "application/json")
-    json.NewEncoder(w).Encode(map[string]interface{}{
-        "success": true,
-        "sent":    true,
-    })
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Channel string `json:"channel"`
+		Message string `json:"message"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	if p.client == nil || !p.client.IsConnected() {
+		http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
+		return
+	}
+
+	p.client.SendMessage(req.Channel, req.Message)
+
+	username := r.Header.Get("X-Username")
+	p.logAudit(username, "IRC_SEND", r.RemoteAddr,
+		fmt.Sprintf("Channel: %s, Message: %s", req.Channel, req.Message))
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"sent":    true,
+	})
 }
 
 func (p *YnMApiPlugin) handleIRCJoin(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodPost {
-        http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
-    
-    var req struct {
-        Channel string `json:"channel"`
-    }
-    
-    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-        http.Error(w, "Invalid JSON", http.StatusBadRequest)
-        return
-    }
-    
-    if p.client == nil || !p.client.IsConnected() {
-        http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
-        return
-    }
-    
-    p.client.Join(req.Channel)
-    
-    username := r.Header.Get("X-Username")
-    p.logAudit(username, "IRC_JOIN", r.RemoteAddr, 
-        fmt.Sprintf("Channel: %s", req.Channel))
-    
-    w.Header().Set("Content-Type", "application/json")
-    json.NewEncoder(w).Encode(map[string]interface{}{
-        "success": true,
-        "joined":  true,
-    })
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Channel string `json:"channel"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	if p.client == nil || !p.client.IsConnected() {
+		http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
+		return
+	}
+
+	p.client.Join(req.Channel)
+
+	username := r.Header.Get("X-Username")
+	p.logAudit(username, "IRC_JOIN", r.RemoteAddr,
+		fmt.Sprintf("Channel: %s", req.Channel))
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"joined":  true,
+	})
 }
 
 func (p *YnMApiPlugin) handleIRCPart(w http.ResponseWriter, r *http.Request) {
-    if r.Method != http.MethodPost {
-        http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-        return
-    }
-    
-    var req struct {
-        Channel string `json:"channel"`
-        Message string `json:"message"`
-    }
-    
-    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-        http.Error(w, "Invalid JSON", http.StatusBadRequest)
-        return
-    }
-    
-    if p.client == nil || !p.client.IsConnected() {
-        http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
-        return
-    }
-    
-    p.client.Part(req.Channel, req.Message)
-    
-    username := r.Header.Get("X-Username")
-    p.logAudit(username, "IRC_PART", r.RemoteAddr, 
-        fmt.Sprintf("Channel: %s", req.Channel))
-    
-    w.Header().Set("Content-Type", "application/json")
-    json.NewEncoder(w).Encode(map[string]interface{}{
-        "success": true,
-        "parted":  true,
-    })
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Channel string `json:"channel"`
+		Message string `json:"message"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	if p.client == nil || !p.client.IsConnected() {
+		http.Error(w, "IRC not connected", http.StatusServiceUnavailable)
+		return
+	}
+
+	p.client.Part(req.Channel, req.Message)
+
+	username := r.Header.Get("X-Username")
+	p.logAudit(username, "IRC_PART", r.RemoteAddr,
+		fmt.Sprintf("Channel: %s", req.Channel))
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"parted":  true,
+	})
 }
 func (p *YnMApiPlugin) consoleMsg(msg string) {
 	if p.client == nil || !p.client.IsConnected() {

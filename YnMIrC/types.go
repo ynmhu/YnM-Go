@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package YnMIrC
 
@@ -44,6 +54,9 @@ type Message struct {
 	// OriginBot is the child/slave bot name when the command arrived on
 	// another network. Empty means the main YnM-Go connection.
 	OriginBot string
+	// Network is the public IRC server host the message arrived on
+	// (e.g. irc.ynm.hu, ruschat.net); used to scope per-server stats.
+	Network string
 	// Account is the resolved central YnM account name, if known. On a
 	// slave network this comes from the scoped login session or a linked
 	// host; the IRC nick alone is never trusted as the account.
@@ -60,6 +73,21 @@ type Message struct {
 	// phone number); private, never logged or shown publicly.
 	Source   string
 	SourceID string
+	// EffectiveLevel is the dispatch-resolved permission level
+	// (0=user/visitor, 1=VIP, 2=mod, 3=admin, 4=owner) including
+	// slave server/channel scope. HasEffectiveLevel=false means the
+	// handler must resolve it itself (e.g. Discord direct dispatch).
+	EffectiveLevel    int
+	HasEffectiveLevel bool
+	// Registered is true when the sender resolved to a registered
+	// YnM account (hostmask, login session or WhatsApp identity),
+	// even at level 0. Visitors have Registered=false.
+	Registered bool
+	// AddressedToBot: channel message explicitly addressed to this
+	// bot's own nick ("YnM-Beta restart"). Dangerous bot-control
+	// commands in a channel require it, so another bot in the same
+	// channel never reacts.
+	AddressedToBot bool
 }
 
 // DailyQuoteTarget egy slave bot csatornája, ahova a napi idézet megy
@@ -242,19 +270,21 @@ func (ch *Channel) SetTopic(topic, setBy string) {
 
 // Client represents the main IRC client structure
 type Client struct {
-	conn            net.Conn
-	config          *YnMConfig.Config
-	OnConnect       func()
-	OnMessage       func(Message)
-	OnJoin          func(channel, nick, hostmask string)
-	OnPart          func(channel, nick, reason string)
-	OnQuit          func(nick, reason string)
-	OnKick          func(channel, kicked, kicker, reason string)
-	OnNickChange    func(oldNick, newNick string)
-	OnTopic         func(channel, topic, setBy string)
-	OnMode          func(channel, modes, args string, setBy string)
-	OnPong          func(pongID string)
-	OnLoginFailed   func(reason string)
+	conn          net.Conn
+	config        *YnMConfig.Config
+	OnConnect     func()
+	OnMessage     func(Message)
+	OnJoin        func(channel, nick, hostmask string)
+	OnPart        func(channel, nick, reason string)
+	OnQuit        func(nick, reason string)
+	OnKick        func(channel, kicked, kicker, reason string)
+	OnNickChange  func(oldNick, newNick string)
+	OnTopic       func(channel, topic, setBy string)
+	OnMode        func(channel, modes, args string, setBy string)
+	OnPong        func(pongID string)
+	OnLoginFailed func(reason string)
+	// OnError: Error/Warn/info jelzés #YnM-Debug felé (debug_report.go).
+	OnError         func(level, msg string)
 	OnLoginSuccess  func()
 	OnChannelJoined func(channel string)
 	OnChannelParted func(channel string)
@@ -266,6 +296,7 @@ type Client struct {
 	// WhatsApp can relay them. Not fired for relayed incoming
 	// transport messages (SendMessageDirectNoRelay).
 	OnOutgoingChannelMessage func(channel, text string)
+	OutgoingHooks []func(channel, text string)
 
 	mu               sync.RWMutex
 	connected        bool
@@ -278,11 +309,31 @@ type Client struct {
 	registered   bool
 	authComplete bool
 	authFailed   bool
+	// consoleFallbackJoined: 1 perc sikertelen login után a bot
+	// belépett a console szobába; Warn egyszer ment, utána csend
+	// a sikeres loginig.
+	consoleFallbackJoined bool
+	// rejoinHold: intentional cycle part — console watchdog must not
+	// rejoin before this time (channel lower -> until).
+	rejoinHold   map[string]time.Time
 	pendingJoins []pendingJoin
 	connectGen   int
 	//Undernet
 	undernetLoginSent bool
 	undernetLoggedIn  bool
+	// Undernet X online-ellenőrzés (/msg X info) LOGIN előtt:
+	// ha X nem válaszol, csendben várunk ritka újraellenőrzéssel,
+	// Warn csak állapotváltozáskor megy debugba.
+	undernetXOnline       bool
+	undernetXProbePending bool
+	undernetLoginPending  bool
+	undernetAuthAt        time.Time
+	lastLoginWarn         string
+	// Login hiba oka (szerver/X/NickServ válasz, titok nélkül) és
+	// újrapróbálkozások száma — log/console jelzéshez.
+	lastAuthError   string
+	loginRetryCount int
+	debugSeen       map[string]time.Time
 
 	// Enhanced channel and user tracking
 	channels           map[string]*Channel
@@ -376,3 +427,5 @@ type ChannelModeHandler interface {
 func (c *Client) SetChannelModeHandler(h ChannelModeHandler) {
 	c.channelModeHandler = h
 }
+
+func (c *Client) RegisterOutgoingHook(fn func(channel,text string)){c.OutgoingHooks=append(c.OutgoingHooks,fn)}

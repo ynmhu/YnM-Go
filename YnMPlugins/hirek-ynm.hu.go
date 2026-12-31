@@ -1,12 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldal
-//
-//  Minden jog fenntartva.
-//  YnM-Go rendszer része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -16,15 +28,15 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
-	"github.com/mmcdole/gofeed"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/mmcdole/gofeed"
 	"gopkg.in/yaml.v3"
 
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 )
-
 
 // ================= CONFIG =================
 
@@ -43,6 +55,8 @@ type HirekPlugin struct {
 	discordAdapter MessageSender
 	config         *HirekPluginConfig
 	db             *sql.DB
+	stopChan       chan struct{}
+	stopOnce       sync.Once
 }
 
 // ================= CONFIG LOAD =================
@@ -88,7 +102,7 @@ func NewHirekPlugin(ircBot *YnMIrC.Client, discordAdapter MessageSender) (*Hirek
 		return nil, err
 	}
 
-	db, err := sql.Open("sqlite3", cfg.DbPath)
+	db, err := sql.Open("sqlite3", cfg.DbPath+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL")
 	if err != nil {
 		return nil, err
 	}
@@ -109,48 +123,62 @@ func NewHirekPlugin(ircBot *YnMIrC.Client, discordAdapter MessageSender) (*Hirek
 		discordAdapter: discordAdapter,
 		config:         cfg,
 		db:             db,
+
+		stopChan: make(chan struct{}),
 	}, nil
 }
 
 // ================= LOOP =================
 
 func (p *HirekPlugin) seedDB() {
-    fp := gofeed.NewParser()
-    feed, err := fp.ParseURL(p.config.RssUrl)
-    if err != nil {
-        log.Println("[Hirek] Seed RSS hiba:", err)
-        return
-    }
-    for _, item := range feed.Items {
-        _, _ = p.db.Exec("INSERT OR IGNORE INTO seen_hirek(link) VALUES(?)", item.Link)
-    }
-    log.Printf("[Hirek] Seed kész: %d elem beírva (küldés nélkül)", len(feed.Items))
+	fp := gofeed.NewParser()
+	feed, err := fp.ParseURL(p.config.RssUrl)
+	if err != nil {
+		log.Println("[Hirek] Seed RSS hiba:", err)
+		return
+	}
+	for _, item := range feed.Items {
+		_, _ = p.db.Exec("INSERT OR IGNORE INTO seen_hirek(link) VALUES(?)", item.Link)
+	}
+	log.Printf("[Hirek] Seed kész: %d elem beírva (küldés nélkül)", len(feed.Items))
 }
 
 func (p *HirekPlugin) StartPolling() {
-    go func() {
-        var count int
-        p.db.QueryRow("SELECT COUNT(*) FROM seen_hirek").Scan(&count)
+	go func() {
+		var count int
+		p.db.QueryRow("SELECT COUNT(*) FROM seen_hirek").Scan(&count)
 
-        if count == 0 {
-            // Üres DB → várunk a csatlakozásra, aztán küldjük ki
-            log.Println("[Hirek] Üres DB, várakozás az IRC csatlakozásra...")
-            time.Sleep(60 * time.Second)
-            log.Println("[Hirek] Hírek kiküldése...")
-            p.CheckRSS()
-        } else {
-            // Újraindítás → seed, nincs küldés
-            log.Printf("[Hirek] %d rekord a DB-ben, seed mód", count)
-            p.seedDB()
-        }
+		if count == 0 {
+			// Üres DB → várunk a csatlakozásra, aztán küldjük ki
+			log.Println("[Hirek] Üres DB, várakozás az IRC csatlakozásra...")
+			select {
+			case <-p.stopChan:
+				return
+			case <-time.After(60 * time.Second):
+			}
+			log.Println("[Hirek] Hírek kiküldése...")
+			p.CheckRSS()
+		} else {
+			// Újraindítás → seed, nincs küldés
+			log.Printf("[Hirek] %d rekord a DB-ben, seed mód", count)
+			p.seedDB()
+		}
 
-        ticker := time.NewTicker(time.Duration(p.config.IntervalS) * time.Second)
-        defer ticker.Stop()
-
-        for range ticker.C {
-            p.CheckRSS()
-        }
-    }()
+		interval := p.config.IntervalS
+		if interval <= 0 {
+			interval = 300
+		}
+		ticker := time.NewTicker(time.Duration(interval) * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				p.CheckRSS()
+			case <-p.stopChan:
+				return
+			}
+		}
+	}()
 }
 
 // ================= RSS CHECK =================
@@ -224,7 +252,12 @@ func (p *HirekPlugin) OnTick() []YnMIrC.Message {
 }
 
 func (p *HirekPlugin) Stop() {
-	if p.db != nil {
-		_ = p.db.Close()
-	}
+	p.stopOnce.Do(func() {
+		if p.stopChan != nil {
+			close(p.stopChan)
+		}
+		if p.db != nil {
+			_ = p.db.Close()
+		}
+	})
 }

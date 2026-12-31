@@ -1,18 +1,29 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
@@ -25,6 +36,7 @@ import (
 	"os"
 	"os/exec"       // ÚJ!
 	"path/filepath" // ÚJ!
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +54,8 @@ type LatestMusicPlugin struct {
 	mutex           sync.RWMutex
 	ticker          *time.Ticker
 	stopChan        chan struct{}
+	stopOnce        sync.Once
+	checkMu         sync.Mutex // single-flight: egyszerre egy ellenőrzés
 	apiURL          string
 	// ÚJ: Facebook konfiguráció
 	facebookEnabled    bool
@@ -175,8 +189,12 @@ func (p *LatestMusicPlugin) Start() {
 	p.ticker = time.NewTicker(p.interval)
 
 	go func() {
-		time.Sleep(30 * time.Second)
-		p.checkAndSendMusic()
+		select {
+		case <-time.After(30 * time.Second):
+			p.checkAndSendMusic()
+		case <-p.stopChan:
+			return
+		}
 	}()
 	go func() {
 		for {
@@ -191,8 +209,13 @@ func (p *LatestMusicPlugin) Start() {
 	}()
 }
 
+// Stop idempotens: többszöri hívás nem panic-ol.
 func (p *LatestMusicPlugin) Stop() {
-	close(p.stopChan)
+	p.stopOnce.Do(func() {
+		if p.stopChan != nil {
+			close(p.stopChan)
+		}
+	})
 	if p.ticker != nil {
 		p.ticker.Stop()
 	}
@@ -201,7 +224,8 @@ func (p *LatestMusicPlugin) Stop() {
 // A régi WordPress API (ynm.hu/wp-json/legszebbnotak/v1/latest) már nem
 // létezik (404), ezért a bot közvetlenül az mp3 mappát figyeli.
 // Seen lista fájlban: amit már bejelentett, azt nem írja ki újból.
-const (
+// Var (nem const), hogy tesztben átirányítható legyen.
+var (
 	musicRoot     = "/media/F5/zsolt/mp3"
 	musicSeenFile = "data/latest_music_seen.json"
 )
@@ -222,18 +246,40 @@ func (p *LatestMusicPlugin) loadMusicSeen() (map[string]bool, bool) {
 	return seen, true
 }
 
-func (p *LatestMusicPlugin) saveMusicSeen(seen map[string]bool) {
+// saveMusicSeen atomi (tmp+rename): félbeszakadt írás nem hagy
+// sérült seen listát, ami újrabejelentést okozna.
+func (p *LatestMusicPlugin) saveMusicSeen(seen map[string]bool) error {
 	list := make([]string, 0, len(seen))
 	for f := range seen {
 		list = append(list, f)
 	}
-	_ = os.MkdirAll("data", 0755)
-	if data, err := json.Marshal(list); err == nil {
-		_ = os.WriteFile(musicSeenFile, data, 0644)
+	sort.Strings(list)
+	data, err := json.Marshal(list)
+	if err != nil {
+		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(musicSeenFile), 0755); err != nil {
+		return err
+	}
+	tmp := musicSeenFile + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, musicSeenFile); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (p *LatestMusicPlugin) checkAndSendMusic() {
+	// Single-flight: indulási és ticker ellenőrzés ne fusson
+	// egyszerre (dupla bejelentés ellen).
+	if !p.checkMu.TryLock() {
+		log.Printf("🎵 LatestMusic: ellenőrzés már fut, kihagyva")
+		return
+	}
+	defer p.checkMu.Unlock()
 	seen, existed := p.loadMusicSeen()
 	var newFiles []string
 	_ = filepath.Walk(musicRoot, func(path string, info os.FileInfo, err error) error {
@@ -252,7 +298,12 @@ func (p *LatestMusicPlugin) checkAndSendMusic() {
 		}
 		return nil
 	})
-	p.saveMusicSeen(seen)
+	if err := p.saveMusicSeen(seen); err != nil {
+		// Mentés nélkül nem jelentünk be: a következő ellenőrzés
+		// újra próbálja, így nem lesz dupla bejelentés.
+		log.Printf("❌ LatestMusic: seen lista mentési hiba, bejelentés kihagyva: %v", err)
+		return
+	}
 	if !existed {
 		log.Printf("🎵 LatestMusic: alapállapot rögzítve (%d dal), régi dalokról nincs bejelentés", len(seen))
 		return
@@ -317,7 +368,9 @@ func (p *LatestMusicPlugin) postToFacebook(musicData *MusicAPIResponse) {
 	}
 
 	// Node.js futtatása
-	cmd := exec.Command("node", p.facebookScriptPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "node", p.facebookScriptPath)
 
 	// Munkamappa beállítása
 	cmd.Dir = filepath.Dir(p.facebookScriptPath)

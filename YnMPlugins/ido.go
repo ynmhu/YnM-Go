@@ -1,6 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -9,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"git.ynm.hu/markus/YnM-Go/internal/httpx"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,7 +60,7 @@ func (p *WeatherPlugin) HandleMessage(msg YnMIrC.Message) string {
 		if location == "" {
 			location = p.config.DefaultLocation
 		}
-		return p.getWeatherResponse(location)
+		return p.getWeatherResponse(location, ynmLang(ynmMsgNick(msg)))
 	}
 	return ""
 }
@@ -50,19 +69,23 @@ func (p *WeatherPlugin) OnTick() []YnMIrC.Message {
 	return []YnMIrC.Message{}
 }
 
-func (p *WeatherPlugin) getWeatherResponse(location string) string {
+func (p *WeatherPlugin) getWeatherResponse(location, lang string) string {
 	apiKey := strings.TrimSpace(p.config.APIKey)
 	if apiKey == "" {
-		return "⚠️ Nincs megadva Google API kulcs."
+		return ynmPickLang(lang, "⚠️ Nincs megadva Google API kulcs.", "⚠️ Nu este setată cheia API Google.", "⚠️ No Google API key is set.", "⚠️ Ключ Google API не задан.", "⚠️ Kein Google-API-Schlüssel gesetzt.")
 	}
 
-	weather, err := getWeather(apiKey, location, p.config.Units, p.config.Language)
+	weatherLang := lang
+	if weatherLang == "" {
+		weatherLang = p.config.Language
+	}
+	weather, err := getWeather(apiKey, location, p.config.Units, weatherLang)
 	if err != nil {
-		return fmt.Sprintf("🌐 Hiba: %v", err)
+		return fmt.Sprintf(ynmPickLang(lang, "🌐 Hiba: %v", "🌐 Eroare: %v", "🌐 Error: %v", "🌐 Ошибка: %v", "🌐 Fehler: %v"), err)
 	}
 
 	if weather == nil {
-		return fmt.Sprintf("🌫️ Nem található időjárás: %s", location)
+		return fmt.Sprintf(ynmPickLang(lang, "🌫️ Nem található időjárás: %s", "🌫️ Nu s-a găsit vremea pentru: %s", "🌫️ Weather not found for: %s", "🌫️ Погода не найдена для: %s", "🌫️ Wetter nicht gefunden für: %s"), location)
 	}
 
 	tempUnit := "°C"
@@ -77,7 +100,7 @@ func (p *WeatherPlugin) getWeatherResponse(location string) string {
 		desc = weather.WeatherCondition.Type
 	}
 
-	return fmt.Sprintf("🌦️ %s: %s, %.1f%s (érzet: %.1f%s), páratartalom: %d%%, szél: %.1f %s",
+	return fmt.Sprintf(ynmPickLang(lang, "🌦️ %s: %s, %.1f%s (érzet: %.1f%s), páratartalom: %d%%, szél: %.1f %s", "🌦️ %s: %s, %.1f%s (resimțit: %.1f%s), umiditate: %d%%, vânt: %.1f %s", "🌦️ %s: %s, %.1f%s (feels like: %.1f%s), humidity: %d%%, wind: %.1f %s", "🌦️ %s: %s, %.1f%s (ощущается как: %.1f%s), влажность: %d%%, ветер: %.1f %s", "🌦️ %s: %s, %.1f%s (gefühlt: %.1f%s), Luftfeuchtigkeit: %d%%, Wind: %.1f %s"),
 		weather.ResolvedName,
 		desc,
 		weather.Temperature.Degrees,
@@ -90,8 +113,8 @@ func (p *WeatherPlugin) getWeatherResponse(location string) string {
 	)
 }
 
-func (p *WeatherPlugin) replyWeather(channel, location string) {
-	response := p.getWeatherResponse(location)
+func (p *WeatherPlugin) replyWeather(channel, location, lang string) {
+	response := p.getWeatherResponse(location, lang)
 	if response != "" {
 		p.bot.SendMessage(channel, response)
 	}
@@ -147,7 +170,7 @@ func geocodeWithGoogle(apiKey, query, lang string) (float64, float64, string, er
 		url.QueryEscape(query), url.QueryEscape(lang), url.QueryEscape(apiKey),
 	)
 
-	resp, err := http.Get(endpoint)
+	resp, err := httpx.Get(endpoint)
 	if err != nil {
 		return 0, 0, "", err
 	}
@@ -181,7 +204,7 @@ func geocodeWithOpenMeteo(query, lang string) (float64, float64, string, error) 
 		url.QueryEscape(query), url.QueryEscape(lang),
 	)
 
-	resp, err := http.Get(endpoint)
+	resp, err := httpx.Get(endpoint)
 	if err != nil {
 		return 0, 0, "", err
 	}
@@ -202,7 +225,7 @@ func geocodeWithOpenMeteo(query, lang string) (float64, float64, string, error) 
 	}
 
 	if len(geo.Results) == 0 {
-		return 0, 0, "", fmt.Errorf("helyszín nem található: %s", query)
+		return 0, 0, "", fmt.Errorf(ynmPickLang(lang, "helyszín nem található: %s", "locația nu a fost găsită: %s", "location not found: %s", "местоположение не найдено: %s", "Ort nicht gefunden: %s"), query)
 	}
 
 	r := geo.Results[0]
@@ -237,7 +260,7 @@ func resolveCoordinates(apiKey, location, lang string) (float64, float64, string
 		return lat, lng, name, nil
 	}
 
-	return 0, 0, "", fmt.Errorf("helyszín nem található: %s", location)
+	return 0, 0, "", fmt.Errorf(ynmPickLang(lang, "helyszín nem található: %s", "locația nu a fost găsită: %s", "location not found: %s", "местоположение не найдено: %s", "Ort nicht gefunden: %s"), location)
 }
 
 type googleAPIError struct {
@@ -277,7 +300,7 @@ func getWeather(apiKey, location, units, lang string) (*googleWeatherResponse, e
 		url.QueryEscape(apiKey), lat, lng, unitSystem, url.QueryEscape(cleanLang),
 	)
 
-	resp, err := http.Get(reqURL)
+	resp, err := httpx.Get(reqURL)
 	if err != nil {
 		return nil, err
 	}

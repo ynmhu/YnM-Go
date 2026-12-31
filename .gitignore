@@ -1,3 +1,25 @@
+# ╔══════════════════════════════════════════════════════════
+# ║                      YnM-Go IRC Bot
+# ║        Modern, többhálózatos IRC-bot Go nyelven
+# ╠══════════════════════════════════════════════════════════
+# ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+# ║
+# ║  🌐 https://ynm.hu        – YnM főoldal
+# ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+# ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+# ║  🧪 https://demo.ynm.hu   – Online demo
+# ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+# ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+# ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+# ║
+# ║  Az YnM-Go rendszert Márkus építette és irányítja,
+# ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+# ║
+# ║  Minden jog fenntartva. A kód Márkus tulajdona;
+# ║  terjesztése vagy módosítása csak a szerző írásos
+# ║  engedélyével engedélyezett.
+# ╚══════════════════════════════════════════════════════════
+
 # Bináris fájlok és build outputok
 /YnM-Go
 
@@ -18,6 +40,10 @@
 !YnMConfig/forum.yaml
 !YnMConfig/example-rss.yaml
 !YnMConfig/example-whatsapp.yaml
+!YnMConfig/example-telegram.yaml
+!YnMConfig/example-ai-providers.yaml
+!YnMConfig/example-facebook.yaml
+!YnMConfig/example-authentik.yaml
 !YnMConfig/.keep
 
 # Privát fájlformátumok, ne kerüljenek a repóba
@@ -70,6 +96,8 @@ Makefile
 # (telefonszámok, csoport azonosítók, session = belépési adat)
 YnMConfig/whatsapp.yaml
 whatsapp.yaml
+YnMConfig/telegram.yaml
+telegram.yaml
 whatsapp.db
 whatsapp.db-wal
 whatsapp.db-shm
@@ -77,3 +105,13 @@ sent_messages.db
 sent_messages.db-wal
 sent_messages.db-shm
 data/whatsapp/
+
+/YnM-Go.prev-*
+/YnMModuls/slaves/slave.prev-*
+*.integrity.key
+data/integrity-manifest.json
+data/integrity-status.json
+
+# Build binarisok / prev masolatok - nem repoba
+*.prev
+/ynm-integrity

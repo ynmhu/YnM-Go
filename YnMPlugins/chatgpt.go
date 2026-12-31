@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -26,7 +35,6 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
 	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
 // rateLimitedError jelzi, hogy a hívás upstream 429-et kapott (kvóta/rate limit)
@@ -79,51 +87,11 @@ func (p *ChatGPTPlugin) SetFallbackModels(models []string) {
 	p.fallbacks = models
 }
 
+// HandleMessage: a !gpt parancsot az AI providerek plugin kezeli
+// (csak owner, saját API kulccsal, panel -> AI providerek).
+// Ez a plugin a webes AI chatot szolgálja (AskWeb/AskWebStream).
 func (p *ChatGPTPlugin) HandleMessage(msg YnMIrC.Message) string {
-	var nick, hostmask string
-
-	if msg.Sender != "" {
-		// IRC user
-		nick = strings.Split(msg.Sender, "!")[0]
-		simplifiedHostmask := YnMModule.SimplifyHostmask(msg.Sender)
-
-		if session, exists := p.adminPlugin.GetSessionByHost(simplifiedHostmask); exists {
-			hostmask = session.LoggedInHost
-		} else {
-			// Ha nincs session, használjuk az eredeti hostmask-ot
-			hostmask = simplifiedHostmask
-		}
-		hostmask = p.adminPlugin.GetEffectiveHostmask(simplifiedHostmask)
-	} else if msg.Nick != "" {
-		// Discord user
-		userInfo, err := p.adminPlugin.Db.GetUserByDiscordID(msg.Nick)
-		if err != nil {
-			return ""
-		}
-		nick = userInfo.Nick
-		hostmask = userInfo.Hostmask
-	} else {
-		return ""
-	}
-
-	prefix := p.adminPlugin.GetPrefixForHost(hostmask)
-	minLevel := 1
-
-	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, minLevel) {
-		return ""
-	}
-	text := strings.TrimSpace(msg.Text)
-	if !(strings.ToLower(text) == strings.ToLower(prefix+"gpt") || strings.HasPrefix(strings.ToLower(text), strings.ToLower(prefix+"gpt "))) {
-		return ""
-	}
-
-	parts := strings.Fields(msg.Text)
-	if len(parts) < 2 {
-		return fmt.Sprintf("Usage: %sgpt <question>", prefix)
-	}
-	prompt := strings.Join(parts[1:], " ")
-
-	return p.askSync(prompt)
+	return ""
 }
 
 // callAPIOnce - egyetlen HTTP hívás egy adott modellel, retry nélkül

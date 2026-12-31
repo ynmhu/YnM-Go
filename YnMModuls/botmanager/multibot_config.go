@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package botmanager
 
 import (
@@ -7,6 +29,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -79,6 +102,11 @@ func (cfg SlaveConfig) UseTLS() bool {
 }
 func (cfg SlaveConfig) RememberHostEnabled() bool {
 	return cfg.RememberHost == nil || *cfg.RememberHost
+}
+
+// LoginBeforeJoinEnabled: alapból true (régi viselkedés nem törik).
+func (cfg SlaveConfig) LoginBeforeJoinEnabled() bool {
+	return cfg.LoginBeforeJoin == nil || *cfg.LoginBeforeJoin
 }
 func (cfg SlaveConfig) NetworkName(name string) string {
 	if strings.TrimSpace(cfg.Network) != "" {
@@ -245,6 +273,7 @@ type PublicSlaveConfig struct {
 	Plugins             map[string]bool `json:"plugins,omitempty"`
 	Commands            map[string]bool `json:"commands,omitempty"`
 	RememberHost        bool            `json:"remember_host"`
+	LoginBeforeJoin     bool            `json:"login_before_join"`
 	Language            string          `json:"language,omitempty"`
 	TopicChannel        string          `json:"topic_channel,omitempty"`
 	ConsoleChannel      string          `json:"console_channel,omitempty"`
@@ -260,6 +289,7 @@ type PublicSlaveConfig struct {
 	HasUndernetPassword bool            `json:"has_undernet_password"`
 	UndernetModes       string          `json:"undernet_modes,omitempty"`
 	Status              string          `json:"status"`
+	IRCConnected        bool            `json:"irc_connected"`
 	PID                 int             `json:"pid,omitempty"`
 	SocketConnected     bool            `json:"socket_connected"`
 	StartedAt           string          `json:"started_at,omitempty"`
@@ -268,13 +298,27 @@ type PublicSlaveConfig struct {
 	DBRights            int             `json:"db_rights,omitempty"`
 }
 
+// derivedSlaveStatus: real online only with fresh socket + IRC registration.
+func derivedSlaveStatus(slave *ManagedSlave) string {
+	if slave == nil || slave.Conn == nil {
+		return "offline"
+	}
+	if !slave.LastSeen.IsZero() && time.Since(slave.LastSeen) > 3*time.Minute {
+		return "offline"
+	}
+	if !slave.IRCConnected {
+		return "irc_offline"
+	}
+	return "running"
+}
+
 func (bm *BotManagerPlugin) publicConfig(name string, cfg SlaveConfig) PublicSlaveConfig {
 	p := PublicSlaveConfig{
 		Name: name, Enabled: cfg.IsEnabled(), AutoStart: cfg.AutoStart,
 		Network: cfg.NetworkName(name), Server: cfg.Server, Port: cfg.Port, TLS: cfg.UseTLS(),
 		Nickname: cfg.Nickname, Username: cfg.Username, Realname: cfg.Realname,
 		Channels: cfg.Channels, Plugins: cfg.Plugins, Commands: cfg.Commands,
-		RememberHost: cfg.RememberHostEnabled(), Language: cfg.Language,
+		RememberHost: cfg.RememberHostEnabled(), LoginBeforeJoin: cfg.LoginBeforeJoinEnabled(), Language: cfg.Language,
 		TopicChannel: cfg.TopicChannel, ConsoleChannel: cfg.EffectiveConsoleChannel(), TopicUpdateInterval: cfg.TopicUpdateInterval,
 		DailyQuoteChannels: cfg.DailyQuoteChannels,
 		HasServerPassword:  cfg.ServerPassword != "", SASLUser: cfg.SASLUser,
@@ -296,7 +340,8 @@ func (bm *BotManagerPlugin) publicConfig(name string, cfg SlaveConfig) PublicSla
 	}
 	bm.mutex.RLock()
 	if slave, ok := bm.slaves[name]; ok && slave != nil {
-		p.Status = slave.Status
+		p.Status = derivedSlaveStatus(slave)
+		p.IRCConnected = slave.IRCConnected
 		p.PID = slave.PID
 		p.SocketConnected = slave.Conn != nil
 		if !slave.StartedAt.IsZero() {

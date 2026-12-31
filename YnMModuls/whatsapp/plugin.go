@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 // YnM-Go WhatsApp module: the former YnM-Bridge, merged into the bot.
@@ -56,6 +78,21 @@ type Dispatcher interface {
 	UpsertWhatsAppUser(nick, hostmask, role, addedBy string) (string, error)
 	// RemoveWhatsAppUser unlinks a WhatsApp identity account.
 	RemoveWhatsAppUser(nick, hostmask string) error
+	// UpsertHostUser saves an IRC host/hostmask account + role
+	// (IRC !add form), preserving any WhatsApp identity.
+	UpsertHostUser(nick, hostmask, role, addedBy string) (string, error)
+	// RemoveHostUser removes the IRC (non-WhatsApp) hostmasks of
+	// nick and returns them.
+	RemoveHostUser(nick string) ([]string, error)
+	// ListHostUsers lists accounts with IRC hostmasks.
+	ListHostUsers() ([]HostUser, error)
+}
+
+// HostUser is one IRC host-bound account for !add list on IRC.
+type HostUser struct {
+	Nick      string
+	Role      string
+	Hostmasks []string
 }
 
 type recentMessage struct {
@@ -68,15 +105,18 @@ type recentMessage struct {
 
 type queuedMessage struct {
 	channel    string
+	groupJID   string // exact target pair (private, never logged)
+	relay      bool   // false = source-side command reply (direction-exempt)
 	senderNick string
 	message    string
 	enqueuedAt time.Time
 }
 
 type ircQueuedMessage struct {
-	channel string
-	text    string
-	at      time.Time
+	channel  string
+	groupJID string // exact source pair (private, never logged)
+	text     string
+	at       time.Time
 }
 
 type Plugin struct {
@@ -89,6 +129,10 @@ type Plugin struct {
 
 	waClient *whatsmeow.Client
 	store    *sentStore
+
+	// Second WhatsApp account ("YnM"); nil until init. Existing
+	// session/relay/puppet/alert behaviour is unchanged.
+	ynm *ynmAccount
 
 	// Join-request screening (private store + group-admin state).
 	joinClient     joinWhatsAppClient
@@ -129,6 +173,8 @@ type Plugin struct {
 	qrCode             string
 	qrExpiry           time.Time
 	manualDisconnected bool
+
+	puppets *puppetManager
 
 	startOnce sync.Once
 	stopOnce  sync.Once
@@ -174,9 +220,13 @@ func (p *Plugin) Start() {
 			log.Printf("⚠️ WhatsApp modul inicializálási hiba: %v", err)
 			return
 		}
+		if err := p.initYnMAccount(); err != nil {
+			log.Printf("⚠️ YnM WhatsApp fiók inicializálási hiba (meglévő út marad): %v", err)
+		}
 		go p.sendQueueWorker()
 		go p.cleanupLoop()
 		go p.joinRequestLoop()
+		go p.puppetAutoLoop()
 		if p.waClient.Store.ID == nil {
 			log.Println("⚠️ WhatsApp: nincs tárolt session, párosítás kell (QR) — modul várakozik")
 			return
@@ -192,10 +242,22 @@ func (p *Plugin) Start() {
 
 func (p *Plugin) Stop() {
 	p.stopOnce.Do(func() {
+		if p.puppets != nil {
+			seen := map[string]bool{}
+			for _, st := range p.puppetStates() {
+				if !seen[st.Nick] {
+					seen[st.Nick] = true
+					p.puppetStop(st.Nick, "")
+				}
+			}
+		}
 		close(p.stopped)
 		p.cancel()
 		if p.waClient != nil {
 			p.waClient.Disconnect()
+		}
+		if p.ynm != nil && p.ynm.client != nil {
+			p.ynm.client.Disconnect()
 		}
 		if p.store != nil {
 			p.store.close()
@@ -315,14 +377,25 @@ func (p *Plugin) flushIRCQueue() {
 		if time.Since(item.at) > 30*time.Minute {
 			continue
 		}
+		if item.groupJID != "" && !p.cfg.allowsWhatsAppToIRCGroup(item.groupJID) {
+			continue
+		}
 		p.dispatcher.SendIRC(item.channel, item.text)
 	}
 }
 
-// sendToIRC relays a WhatsApp message to IRC with the sender prefix
-// ([whatsapp][+phone][role][nick]), queueing while IRC is down
-// instead of dropping it.
-func (p *Plugin) sendToIRC(channel, prefix, message string) {
+// sendToIRC relays a WhatsApp message to IRC with the nick-only
+// sender prefix ([<nick>]), queueing while IRC is down
+// instead of dropping it. The pair direction must allow
+// WhatsApp->IRC; commands still dispatch on WhatsApp regardless.
+func (p *Plugin) sendToIRC(channel, groupJID, prefix, message string) {
+	if groupJID != "" {
+		if !p.cfg.allowsWhatsAppToIRCGroup(groupJID) {
+			return
+		}
+	} else if !p.cfg.allowsWhatsAppToIRCChannel(channel) {
+		return
+	}
 	message = convertWAFormatting(p.convertWhatsAppMentionsToIRC(message))
 	parts := splitIRCMessage(message, 400)
 	for i, part := range parts {
@@ -336,7 +409,7 @@ func (p *Plugin) sendToIRC(channel, prefix, message string) {
 		}
 		p.ircQueueMutex.Lock()
 		if len(p.ircQueue) < 200 {
-			p.ircQueue = append(p.ircQueue, ircQueuedMessage{channel: channel, text: text, at: time.Now()})
+			p.ircQueue = append(p.ircQueue, ircQueuedMessage{channel: channel, groupJID: groupJID, text: text, at: time.Now()})
 		}
 		p.ircQueueMutex.Unlock()
 	}
@@ -348,6 +421,20 @@ func (p *Plugin) sendToIRC(channel, prefix, message string) {
 func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 	if msg.Source == "whatsapp" || msg.Replay {
 		return ""
+	}
+	if YnMIrC.IsPuppetSender(msg.Sender) || YnMIrC.IsPuppetSender(msg.Hostmask) {
+		return "" // puppet echo: no command, no relay back to WhatsApp
+	}
+	// YnM-Muse nick is IRC-only (Markus 2026-12-31): its lines
+	// (and any [Muse] line) never relay to WhatsApp as human chat.
+	if strings.EqualFold(msg.Nick, "YnM-Muse") {
+		return ""
+	}
+	if _, ok := claudeReplyText(msg.Text); ok {
+		return ""
+	}
+	if msg.Command != "" && !strings.EqualFold(msg.Command, "PRIVMSG") {
+		return "" // MODE/JOIN/... room events never relay to WhatsApp
 	}
 	// !add (owner-only WhatsApp user/role management) works from any
 	// IRC channel/private and is never relayed to WhatsApp: it
@@ -370,7 +457,39 @@ func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 		reply, _ := p.handleJoinCommand(msg)
 		return reply
 	}
+	// !fb (owner Facebook posting) is never relayed to WhatsApp:
+	// it carries the unpublished post text / confirmation code.
+	if waCommandName(msg.Text) == "fb" {
+		return ""
+	}
+	// !apitoken / !api is never relayed to WhatsApp: the confirmation
+	// code must not land in a group.
+	if waCommandName(msg.Text) == "apitoken" || waCommandName(msg.Text) == "api" || waCommandName(msg.Text) == "owner" || waCommandName(msg.Text) == "chgpass" || waCommandName(msg.Text) == "forgetpass" || waCommandName(msg.Text) == "meghivo" || waCommandName(msg.Text) == "meghívó" || waCommandName(msg.Text) == "invite" {
+		return ""
+	}
 	channel := msg.Channel
+	// !clean / !clear (admin): revoke bot WhatsApp messages in the
+	// mapped group AND clean the bot's own logs. Works from any
+	// room/private too; unmapped rooms just clean the logs.
+	if cmd := parseClearCommand(msg.Text); cmd.isCommand {
+		if !p.isIRCAdmin(msg) {
+			return "🧹 !clean: csak admin/owner használhatja."
+		}
+		if !cmd.valid {
+			return "🧹 Használat: !clean | !clean <darab> | !clean @nick (WhatsApp üzenetek + bot napló tisztítása)"
+		}
+		nick, replyFunc := msg.Nick, msg.ReplyFunc
+		go func() {
+			summary := p.executeClear(channel, cmd, nick)
+			switch {
+			case strings.HasPrefix(channel, "#") && p.dispatcher != nil:
+				p.dispatcher.SendIRC(channel, summary)
+			case replyFunc != nil:
+				replyFunc(summary)
+			}
+		}()
+		return ""
+	}
 	if !p.cfg.isMappedChannel(channel) {
 		return ""
 	}
@@ -384,7 +503,7 @@ func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 			return "📌 IRC-ről: !topic <szöveg> — kiírja és kitűzi a WhatsApp csoportban. Levenni WhatsAppon lehet reply + !unpin paranccsal."
 		}
 		go func() {
-			summary := p.executeTopicPin(channel, cmd, nil, msg.Nick)
+			summary := p.executeTopicPinIRC(channel, cmd, msg.Nick)
 			if p.dispatcher != nil {
 				p.dispatcher.SendIRC(channel, summary)
 			}
@@ -395,36 +514,47 @@ func (p *Plugin) HandleMessage(msg YnMIrC.Message) string {
 		return "" // bot's own lines relay via RelayOutgoing
 	}
 	text := msg.Text
-	if cmd := parseClearCommand(text); cmd.isCommand {
-		if !p.isIRCAdmin(msg) {
-			return "🧹 !clear: csak admin használhatja."
-		}
-		if !cmd.valid {
-			return "🧹 Használat: !clear | !clear <darab> | !clear @nick"
-		}
-		go func() {
-			summary := p.executeClear(channel, cmd)
-			if p.dispatcher != nil {
-				p.dispatcher.SendIRC(channel, summary)
-			}
-		}()
-		return ""
-	}
 	p.relayIRCMessage(channel, msg.Nick, text)
 	return ""
 }
 
-// RelayOutgoing relays the bot's own IRC channel announcements to the
-// mapped WhatsApp group (quote, bills, film/music notices, join/shutdown).
+// RelayOutgoing mirrors the bot's own IRC channel messages to the
+// mapped WhatsApp group(s) in EVERY relay-direction setting
+// (Márkus, 2026-12-30): the direction setting governs human chat
+// only; the bot itself always shows on both sides. Mode events
+// (+v/-v/...) are room state, not bot chat, and never mirror.
 func (p *Plugin) RelayOutgoing(channel, text string) {
-	if !p.cfg.isMappedChannel(channel) {
+	if !p.cfg.isMappedChannel(channel) || isModeEventText(text) {
+		return // mode events (+v/-v/...) never go to WhatsApp
+	}
+	// Muse replies (Markus 2026-12-31): a [Muse] bot line is
+	// IRC-ONLY here. It must NEVER go to WhatsApp from the bot
+	// outgoing path, not even via the YnM-Muse account: an
+	// IRC-origin Muse reply stays on IRC. WhatsApp-origin
+	// replies are sent explicitly by the Claude webhook
+	// (Source=whatsapp/both) via SendClaudeWhatsApp, from the
+	// YnM-Muse account only, no prefix, never bot-mirrored.
+	if _, ok := claudeReplyText(text); ok {
 		return
 	}
 	sender := ""
 	if p.dispatcher != nil {
 		sender = p.dispatcher.BotNick()
 	}
-	p.sendToWhatsApp(channel, sender, stripIRCCodes(text))
+	p.sendBotToWhatsApp(channel, sender, p.convertIRCMentions(stripIRCCodes(text)))
+}
+
+// sendBotToWhatsApp queues a bot-originated message for every group
+// mapped to channel, exempt from the human relay direction
+// (relay=false, so queue purge/drain never drops it on a direction
+// change). Mode-event text is still dropped.
+func (p *Plugin) sendBotToWhatsApp(channel, senderNick, message string) {
+	if isModeEventText(message) {
+		return
+	}
+	for _, jid := range p.cfg.groupJIDsForChannel(channel) {
+		p.enqueueWhatsApp(channel, jid, false, senderNick, message)
+	}
 }
 
 func (p *Plugin) relayIRCMessage(channel, sender, message string) {
@@ -448,12 +578,15 @@ func (p *Plugin) relayIRCMessage(channel, sender, message string) {
 		log.Printf("WhatsApp relay rate limit: dropping message from %s in %s", sender, channel)
 		return
 	}
-	p.sendToWhatsApp(channel, sender, p.convertIRCMentions(message))
+	p.sendToWhatsAppRelay(channel, sender, p.convertIRCMentions(message))
 }
 
 // --- Admin checks ---
 
 func (p *Plugin) isIRCAdmin(msg YnMIrC.Message) bool {
+	if YnMIrC.IsPuppetSender(msg.Sender) || YnMIrC.IsPuppetSender(msg.Hostmask) {
+		return false
+	}
 	for _, admin := range p.cfg.Admins.IRC {
 		if strings.EqualFold(msg.Nick, admin) {
 			return true
@@ -489,7 +622,7 @@ func parseClearCommand(message string) clearCommand {
 		return clearCommand{}
 	}
 	cmd := strings.ToLower(fields[0])
-	if cmd != "!clear" && cmd != "!del" {
+	if cmd != "!clear" && cmd != "!clean" && cmd != "!del" {
 		return clearCommand{}
 	}
 	c := clearCommand{isCommand: true, valid: true}
@@ -516,17 +649,20 @@ func parseClearCommand(message string) clearCommand {
 	return c
 }
 
-func (p *Plugin) executeClear(channel string, cmd clearCommand) string {
+func (p *Plugin) executeClear(channel string, cmd clearCommand, actor string) string {
+	// Bot log cleaning always runs (Márkus, 2026-12-31), even if
+	// WhatsApp is down or there is nothing to revoke.
+	logRes := cleanBotLogs(actor, channel)
 	if p.waClient == nil || !p.waClient.IsConnected() {
-		return "🧹 !clear: a WhatsApp kapcsolat nem él, próbáld újra később."
+		return "🧹 !clean: WhatsApp kapcsolat nem él, üzenet nem törölve; " + logRes.summary() + "."
 	}
 	msgs, err := p.store.list(channel, cmd.nick, cmd.limit)
 	if err != nil {
 		log.Printf("!clear: store query failed: %v", err)
-		return "🧹 !clear: hiba az üzenettár olvasásakor."
+		return "🧹 !clean: hiba az üzenettár olvasásakor; " + logRes.summary() + "."
 	}
 	if len(msgs) == 0 {
-		return "🧹 !clear: nincs törölhető bot-üzenet ebben a szobában."
+		return "🧹 !clean: nincs törölhető bot-üzenet ebben a szobában; " + logRes.summary() + "."
 	}
 	for i, j := 0, len(msgs)-1; i < j; i, j = i+1, j-1 {
 		msgs[i], msgs[j] = msgs[j], msgs[i]
@@ -560,7 +696,7 @@ func (p *Plugin) executeClear(channel string, cmd clearCommand) string {
 		p.messageMutex.Unlock()
 	}
 	log.Printf("!clear %s: %d revoked, %d failed, %d older than ~2.5 days", channel, deleted, failed, tooOld)
-	summary := fmt.Sprintf("🧹 !clear: %d üzenet visszavonva mindenkinek", deleted)
+	summary := fmt.Sprintf("🧹 !clean: %d üzenet visszavonva mindenkinek; %s", deleted, logRes.summary())
 	if failed > 0 {
 		summary += fmt.Sprintf(", %d hiba", failed)
 	}
@@ -577,11 +713,18 @@ func (p *Plugin) convertIRCMentions(message string) string {
 	for i, word := range words {
 		if strings.HasPrefix(word, "@") {
 			nick := strings.TrimRight(strings.TrimPrefix(word, "@"), ":,.")
+			phone := ""
 			if jid, ok := p.cfg.NickToJID[nick]; ok {
-				phone := extractPhoneNumber(jid)
-				if phone != "" {
-					words[i] = "@" + phone + strings.TrimPrefix(word, "@"+nick)
+				phone = extractPhoneNumber(jid)
+			}
+			if phone == "" {
+				// Fallback: contact display nick (e.g. @Markus) -> owner identity.
+				if number, ok := p.phoneByNick(nick); ok {
+					phone = number
 				}
+			}
+			if phone != "" {
+				words[i] = "@" + phone + strings.TrimPrefix(word, "@"+nick)
 			}
 		}
 	}
@@ -679,7 +822,33 @@ const (
 	waSendTimeout   = 30 * time.Second
 )
 
+// sendToWhatsAppRelay queues a HUMAN IRC->WhatsApp relay message
+// for every mapped group whose pair direction allows it. Bot
+// messages use sendBotToWhatsApp instead and ignore direction.
+// Mode-event text is dropped in every direction.
+func (p *Plugin) sendToWhatsAppRelay(channel, senderNick, message string) {
+	if isModeEventText(message) {
+		return
+	}
+	for _, jid := range p.cfg.groupJIDsForChannel(channel) {
+		if p.cfg.allowsIRCToWhatsAppGroup(jid) {
+			p.enqueueWhatsApp(channel, jid, true, senderNick, message)
+		}
+	}
+}
+
+// sendToWhatsApp queues a source-side WhatsApp command reply /
+// warning. Direction settings do not block replies to a command
+// asked on WhatsApp; mode-event text still never goes out.
 func (p *Plugin) sendToWhatsApp(channel, senderNick, message string) {
+	if isModeEventText(message) {
+		return
+	}
+	jid, _ := p.cfg.groupJIDForChannel(channel)
+	p.enqueueWhatsApp(channel, jid, false, senderNick, message)
+}
+
+func (p *Plugin) enqueueWhatsApp(channel, groupJID string, relay bool, senderNick, message string) {
 	p.queueMutex.Lock()
 	if len(p.sendQueue) >= sendQueueMax {
 		p.queueMutex.Unlock()
@@ -687,7 +856,8 @@ func (p *Plugin) sendToWhatsApp(channel, senderNick, message string) {
 		return
 	}
 	p.sendQueue = append(p.sendQueue, queuedMessage{
-		channel: channel, senderNick: senderNick, message: message, enqueuedAt: time.Now(),
+		channel: channel, groupJID: groupJID, relay: relay,
+		senderNick: senderNick, message: message, enqueuedAt: time.Now(),
 	})
 	p.queueMutex.Unlock()
 	select {
@@ -727,7 +897,18 @@ func (p *Plugin) drainSendQueue() {
 		if p.waClient == nil || !p.waClient.IsConnected() {
 			return
 		}
-		if err := p.sendToWhatsAppDirect(item.channel, item.senderNick, item.message); err != nil {
+		if item.relay && (isModeEventText(item.message) ||
+			(item.groupJID != "" && !p.cfg.allowsIRCToWhatsAppGroup(item.groupJID))) {
+			// Direction changed while queued: drop, do not send.
+			p.queueMutex.Lock()
+			if len(p.sendQueue) > 0 && p.sendQueue[0].enqueuedAt.Equal(item.enqueuedAt) &&
+				p.sendQueue[0].message == item.message {
+				p.sendQueue = p.sendQueue[1:]
+			}
+			p.queueMutex.Unlock()
+			continue
+		}
+		if err := p.sendToWhatsAppDirect(item.channel, item.groupJID, item.senderNick, item.message); err != nil {
 			log.Printf("Failed to send to WhatsApp (%s): %v", item.channel, err)
 			return
 		}
@@ -740,10 +921,14 @@ func (p *Plugin) drainSendQueue() {
 	}
 }
 
-func (p *Plugin) sendToWhatsAppDirect(channel, senderNick, message string) error {
-	jidStr, ok := p.cfg.groupJIDForChannel(channel)
-	if !ok {
-		return fmt.Errorf("no WhatsApp group mapped to channel %s", channel)
+func (p *Plugin) sendToWhatsAppDirect(channel, groupJID, senderNick, message string) error {
+	jidStr := groupJID
+	if jidStr == "" {
+		var ok bool
+		jidStr, ok = p.cfg.groupJIDForChannel(channel)
+		if !ok {
+			return fmt.Errorf("no WhatsApp group mapped to channel %s", channel)
+		}
 	}
 	jid, err := types.ParseJID(jidStr)
 	if err != nil {
@@ -928,6 +1113,13 @@ func (p *Plugin) sendReply(channel, senderPhone, text string, direct bool) {
 			continue
 		}
 		p.sendToWhatsApp(channel, "", line)
+		// Bot replies show on BOTH sides in every relay-direction
+		// setting (Márkus, 2026-12-30); direction governs human
+		// chat only. SendIRC is NoRelay, so this cannot loop back
+		// to WhatsApp. Direct/secret replies above never mirror.
+		if p.dispatcher != nil && p.cfg.isMappedChannel(channel) && !isModeEventText(line) {
+			p.dispatcher.SendIRC(channel, line)
+		}
 	}
 }
 

@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package main
 
@@ -115,6 +125,42 @@ func (sb *SlaveBot) uptimeLogOnce(msg string) {
 	log.Printf("[%s] 📊 %s", sb.config.Name, msg)
 }
 
+// handleUptimeVerifyResponse pending bizonyítást tárol és PM-et küld
+// a verifier nicknek a slave saját IRC kapcsolatáról (relay nélkül).
+// Csak API-tól kapott egyszeri kód + verifier nick alapján.
+func (sb *SlaveBot) handleUptimeVerifyResponse(resp map[string]interface{}) {
+	code, _ := resp["verify_code"].(string)
+	verifier, _ := resp["verifier_nick"].(string)
+	if code == "" || verifier == "" {
+		return
+	}
+	expires := time.Now().Add(10 * time.Minute)
+	if exp, ok := resp["verify_expires"].(float64); ok && exp > 0 {
+		expires = time.Unix(int64(exp), 0)
+	}
+	sb.uptimeVerifyCode = code
+	sb.uptimeVerifyNick = verifier
+	sb.uptimeVerifyExpires = expires
+	sb.uptimeVerifySent = time.Time{}
+	log.Printf("[%s] 📊 Uptime nick bizonyítás pending, kód küldése privátban: %s", sb.config.Name, verifier)
+	sb.sendUptimeVerifyPM()
+}
+
+func (sb *SlaveBot) sendUptimeVerifyPM() {
+	if sb.uptimeVerifyCode == "" || sb.uptimeVerifyNick == "" || sb.ircClient == nil {
+		return
+	}
+	if time.Now().After(sb.uptimeVerifyExpires) {
+		sb.uptimeVerifyCode, sb.uptimeVerifyNick = "", ""
+		return
+	}
+	if time.Since(sb.uptimeVerifySent) < 20*time.Second {
+		return
+	}
+	sb.uptimeVerifySent = time.Now()
+	sb.ircClient.SendMessageDirectNoRelay(sb.uptimeVerifyNick, "YnM-VERIFY "+sb.uptimeVerifyCode)
+}
+
 // ensureUptimeKey betölti a mentett API kulcsot, vagy regisztrálja a
 // slave botot az uptime oldalra és elmenti a kulcsot (0600).
 func (sb *SlaveBot) ensureUptimeKey() string {
@@ -131,6 +177,7 @@ func (sb *SlaveBot) ensureUptimeKey() string {
 		"irc_server": sb.uptimePublicServer(),
 		"version":    owner.YnMVersion,
 		"bot_type":   slaveUptimeBotType,
+		"irc_tls":    sb.config.TLS,
 	})
 	if err != nil || code != http.StatusOK {
 		sb.uptimeLogOnce(fmt.Sprintf("Uptime oldal regisztráció hiba (%d): %v", code, err))
@@ -150,6 +197,7 @@ func (sb *SlaveBot) ensureUptimeKey() string {
 	} else {
 		_ = os.Chmod(keyFile, 0600)
 	}
+	sb.handleUptimeVerifyResponse(resp)
 	log.Printf("[%s] 📊 Regisztrálva az uptime.ynm.hu oldalra (%s @ %s)",
 		sb.config.Name, sb.config.Nickname, sb.uptimePublicServer())
 	return key
@@ -172,7 +220,8 @@ func (sb *SlaveBot) sendUptimeHeartbeat(connected, register bool) {
 	if sb.ircClient != nil && sb.ircClient.GetNick() != "" {
 		nick = sb.ircClient.GetNick()
 	}
-	_, code, err := sb.uptimeRequest("/heartbeat", key, map[string]interface{}{
+	sb.sendUptimeVerifyPM()
+	resp, code, err := sb.uptimeRequest("/heartbeat", key, map[string]interface{}{
 		"nick":           nick,
 		"uptime_seconds": int64(time.Since(sb.startTime).Seconds()),
 		"version":        owner.YnMVersion,
@@ -180,6 +229,7 @@ func (sb *SlaveBot) sendUptimeHeartbeat(connected, register bool) {
 		"owner":          slaveUptimeOwner,
 		"connected":      connected,
 		"bot_type":       slaveUptimeBotType,
+		"irc_tls":        sb.config.TLS,
 	})
 	if code == http.StatusUnauthorized {
 		// A kulcs már nem érvényes (pl. törölték az oldalon):
@@ -189,8 +239,14 @@ func (sb *SlaveBot) sendUptimeHeartbeat(connected, register bool) {
 		return
 	}
 	if err != nil || code != http.StatusOK {
-		sb.uptimeLogOnce(fmt.Sprintf("Uptime oldal heartbeat hiba (%d): %v", code, err))
+		if code != http.StatusForbidden { // 403 = bizonyítás pending
+			sb.uptimeLogOnce(fmt.Sprintf("Uptime oldal heartbeat hiba (%d): %v", code, err))
+		}
 		return
+	}
+	sb.handleUptimeVerifyResponse(resp)
+	if _, pending := resp["pending_nick_change"]; !pending {
+		sb.uptimeVerifyCode, sb.uptimeVerifyNick = "", ""
 	}
 	sb.uptimeLastErr = ""
 	if !sb.uptimeLoggedOK {
@@ -208,7 +264,7 @@ func (sb *SlaveBot) uptimeHeartbeatLoop() {
 		time.Sleep(time.Second)
 	}
 	for sb.running {
-		connected := sb.ircClient != nil && sb.ircClient.IsConnected()
+		connected := sb.ircClient != nil && sb.ircClient.IsRegistered()
 		sb.sendUptimeHeartbeat(connected, true)
 		for i := 0; i < int(slaveUptimeInterval/time.Second) && sb.running; i++ {
 			time.Sleep(time.Second)

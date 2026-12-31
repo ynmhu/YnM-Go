@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 // !topic on WhatsApp = pin a message in the group, like the IRC
@@ -123,16 +145,25 @@ func (p *Plugin) topicScopeAllowed(msg YnMIrC.Message) bool {
 	return allowed
 }
 
-// executeTopicPin pins/unpins in the WhatsApp group mapped to channel.
+// executeTopicPinIRC pins in the first group mapped to channel.
+// !topic is a bot action, so the human relay direction does not
+// gate it (Márkus, 2026-12-30).
+func (p *Plugin) executeTopicPinIRC(channel string, cmd topicCommand, senderNick string) string {
+	for _, jidStr := range p.cfg.groupJIDsForChannel(channel) {
+		return p.executeTopicPinGroup(channel, jidStr, cmd, nil, senderNick)
+	}
+	return "📌 !topic: ehhez a szobához nincs WhatsApp csoport kötve."
+}
+
+// executeTopicPinGroup pins/unpins in one exact WhatsApp group.
 // key is the quoted message key (may be nil when text is given: the
 // bot posts the text first and pins its own message).
 // Returns a Hungarian summary for the caller.
-func (p *Plugin) executeTopicPin(channel string, cmd topicCommand, key *waProto.MessageKey, senderNick string) string {
+func (p *Plugin) executeTopicPinGroup(channel, jidStr string, cmd topicCommand, key *waProto.MessageKey, senderNick string) string {
 	if p.waClient == nil || !p.waClient.IsConnected() {
 		return "📌 !topic: a WhatsApp kapcsolat nem él, próbáld újra később."
 	}
-	jidStr, ok := p.cfg.groupJIDForChannel(channel)
-	if !ok {
+	if jidStr == "" {
 		return "📌 !topic: ehhez a szobához nincs WhatsApp csoport kötve."
 	}
 	groupJID, err := types.ParseJID(jidStr)

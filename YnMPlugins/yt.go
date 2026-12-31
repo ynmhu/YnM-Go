@@ -1,7 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  Discord kompatibilis YouTubePlugin
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -50,6 +67,8 @@ type YouTubeResponse struct {
 	} `json:"items"`
 }
 
+var youtubeLinkRegex = regexp.MustCompile(`(?:https?://)?(?:www\.)?(?:youtube\.com/(?:watch\?v=|shorts/)|youtu\.be/)([a-zA-Z0-9_-]{11})(?:\S*[?&]t=([0-9]+[hms]?|[0-9]+))?`)
+
 func NewYouTubePlugin(bot *YnMIrC.Client, config YouTubeConfig) *YouTubePlugin {
 	return &YouTubePlugin{
 		bot:    bot,
@@ -78,9 +97,7 @@ func (p *YouTubePlugin) HandleMessage(msg YnMIrC.Message) string {
 		return "" // Nem engedélyezett channel
 	}
 
-	// YouTube link regex (normál videók és shorts)
-	youtubeRegex := regexp.MustCompile(`(?:https?://)?(?:www\.)?(?:youtube\.com/(?:watch\?v=|shorts/)|youtu\.be/)([a-zA-Z0-9_-]{11})(?:\S*[?&]t=([0-9]+[hms]?|[0-9]+))?`)
-	matches := youtubeRegex.FindStringSubmatch(msg.Text)
+	matches := youtubeLinkRegex.FindStringSubmatch(msg.Text)
 	
 	if len(matches) < 2 {
 		return "" // Nincs YouTube link

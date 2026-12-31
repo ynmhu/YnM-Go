@@ -1,8 +1,31 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMDb
 
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,17 +46,28 @@ func denialHost(hostmask string) string {
 	return strings.ToLower(normalizeHostmask(hostmask))
 }
 
+var denialEnsured sync.Map // *sql.DB -> bool; DDL once per handle, not per command
+
 func (a *AdminDB) EnsureDenialNotices() error {
 	if a == nil || a.db == nil {
 		return fmt.Errorf("database unavailable")
 	}
-	_, err := a.db.Exec(`CREATE TABLE IF NOT EXISTS denial_notices (
+	if _, ok := denialEnsured.Load(a.db); ok {
+		return nil
+	}
+	if _, err := a.db.Exec(`CREATE TABLE IF NOT EXISTS denial_notices (
 		scope TEXT NOT NULL COLLATE NOCASE,
 		host TEXT NOT NULL COLLATE NOCASE,
 		notified_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 		PRIMARY KEY (scope, host)
-	)`)
-	return err
+	)`); err != nil {
+		return err
+	}
+	if _, err := a.db.Exec(`CREATE INDEX IF NOT EXISTS idx_denial_notices_notified_at ON denial_notices(notified_at)`); err != nil {
+		return err
+	}
+	denialEnsured.Store(a.db, true)
+	return nil
 }
 
 // MarkDenialNotice records the host as told-once. It returns true only

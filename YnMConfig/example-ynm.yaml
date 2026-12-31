@@ -1,15 +1,24 @@
-# ========================================================
-#  Szerzői jog © 2025 Markus (markus@ynm.hu)
-#  https://ynm.hu        – főoldal
-#  https://forum.ynm.hu  – hivatalos fórum
-#  https://bot.ynm.hu    – bot oldala és dokumentáció
-#
-#  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-#  módosítani a szerző írásos engedélye nélkül.
-#
-#  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-# ========================================================
-
+# ╔══════════════════════════════════════════════════════════
+# ║                      YnM-Go IRC Bot
+# ║        Modern, többhálózatos IRC-bot Go nyelven
+# ╠══════════════════════════════════════════════════════════
+# ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+# ║
+# ║  🌐 https://ynm.hu        – YnM főoldal
+# ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+# ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+# ║  🧪 https://demo.ynm.hu   – Online demo
+# ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+# ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+# ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+# ║
+# ║  Az YnM-Go rendszert Márkus építette és irányítja,
+# ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+# ║
+# ║  Minden jog fenntartva. A kód Márkus tulajdona;
+# ║  terjesztése vagy módosítása csak a szerző írásos
+# ║  engedélyével engedélyezett.
+# ╚══════════════════════════════════════════════════════════
 
 # ────────── Plugins (true/false) ──────────
 
@@ -108,6 +117,9 @@ Plugins:
   enable_pinghost: false         # Ping specific hosts
   enable_uptime: false           # Show Uptime !uptime
   enable_discord: false          # Discord
+  enable_ai_providers: true      # AI providerek (!Muse !Claude !Deepseek !Gpt !Gemini, csak owner; saját kulcsok panelen, privát YnMConfig/ai-providers.yaml 0600)
+  enable_moderation: true # Ban/kick/gag/exempt + csatorna vedelmek (!ban, panel: Channels Bans)
+  enable_facebook: true      # Facebook oldal poszt (!fb, csak owner; privát YnMConfig/facebook.yaml 0600, panelen összekötve, posztolás ott kapcsolható)
   enable_whatsapp: false         # WhatsApp modul (privát config: YnMConfig/whatsapp.yaml, 0600; minta: example-whatsapp.yaml)
   enable_joinmessage: false
   enable_joinmessage_discord: false

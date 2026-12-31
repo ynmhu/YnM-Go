@@ -1,20 +1,31 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
+		"git.ynm.hu/markus/YnM-Go/internal/httpx"
 	"net/url"
 	"os"
 	"strconv"
@@ -155,7 +166,7 @@ func (p *IMDBPlugin) searchByTitle(title string) string {
 	searchURL := fmt.Sprintf("https://api.themoviedb.org/3/search/movie?api_key=%s&language=%s&query=%s",
 		p.config.APIKey, p.config.DefaultLang, url.QueryEscape(title))
 	
-	resp, err := http.Get(searchURL)
+	resp, err := httpx.Get(searchURL)
 	if err != nil {
 		return "Hiba a TMDb API elérésekor"
 	}
@@ -175,7 +186,7 @@ func (p *IMDBPlugin) searchByTitle(title string) string {
 }
 
 func (p *IMDBPlugin) searchAPI(apiURL string) string {
-	resp, err := http.Get(apiURL)
+	resp, err := httpx.Get(apiURL)
 	if err != nil {
 		return "Hiba a TMDb API elérésekor"
 	}

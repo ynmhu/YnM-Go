@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMCmd
 
 import (
@@ -88,6 +110,20 @@ func replyModeText(lang, key, nick, mode string) string {
 			"invalid": "%s: ❌ Unknown reply mode. Use: !replymode private|notice|channel",
 			"login":   "%s: 🔐 Log in privately to save your reply mode: login <username> <password>",
 			"error":   "%s: ❌ Could not save the reply mode.",
+		},
+		"ru": {
+			"current": "%s: 💬 Режим ответа: %s (по умолчанию: private). Установка: !replymode private|notice|channel",
+			"set":     "%s: ✅ Режим ответа установлен: %s",
+			"invalid": "%s: ❌ Неизвестный режим ответа. Используйте: !replymode private|notice|channel",
+			"login":   "%s: 🔐 Войдите в личном сообщении, чтобы сохранить режим ответа: login <имя> <пароль>",
+			"error":   "%s: ❌ Не удалось сохранить режим ответа.",
+		},
+		"de": {
+			"current": "%s: 💬 Antwortmodus: %s (Standard: private). Einstellen: !replymode private|notice|channel",
+			"set":     "%s: ✅ Antwortmodus eingestellt: %s",
+			"invalid": "%s: ❌ Unbekannter Antwortmodus. Verwendung: !replymode private|notice|channel",
+			"login":   "%s: 🔐 Melde dich privat an, um deinen Antwortmodus zu speichern: login <Benutzername> <Passwort>",
+			"error":   "%s: ❌ Antwortmodus konnte nicht gespeichert werden.",
 		},
 	}
 	byKey, ok := texts[lang]

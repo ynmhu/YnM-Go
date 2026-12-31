@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://ynm-go.ynm.hu – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -59,12 +68,24 @@ type TransmissionPlugin struct {
 	stop      chan struct{}
 	sessionID string
 	lastErr   string
+	// lastDoneTitles: ebben a pollban elkészült letöltések címei
+	// (Tamagotchi etetés hookhoz; felnőtt tartalom sosem kerül bele).
+	lastDoneTitles []string
 }
 
 type transmissionSeen struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 	Done bool   `json:"done"`
+	// Tartós értesítési előzmény torrent-hash alapján. A torrent
+	// eltűnése/visszatérése, új ellenőrzése vagy bot-restart nem
+	// küldheti ki újra ugyanazt az indulás/kész jelzést.
+	StartedNotified bool   `json:"started_notified,omitempty"`
+	DoneNotified    bool   `json:"done_notified,omitempty"`
+	Upgrade         bool   `json:"upgrade,omitempty"`
+	MovieKey        string `json:"movie_key,omitempty"`
+	FirstSeen       int64  `json:"first_seen,omitempty"`
+	LastSeen        int64  `json:"last_seen,omitempty"`
 }
 
 type transmissionState struct {
@@ -193,6 +214,20 @@ func (p *TransmissionPlugin) loadState() bool {
 		return false
 	}
 	p.seen = st.Torrents
+	// Régi állapotfájl migrációja: ami már benne volt, arról az
+	// indulásjelzés már kiment; kész torrentről a kész jelzés is.
+	// Így például a Sense and Sensibility meglévő két változata sem
+	// megy ki újra az új kóddal való első induláskor.
+	for hash, seen := range p.seen {
+		seen.StartedNotified = true
+		if seen.Done {
+			seen.DoneNotified = true
+		}
+		if seen.MovieKey == "" {
+			seen.MovieKey = transmissionMovieKey(seen.Name)
+		}
+		p.seen[strings.ToLower(hash)] = seen
+	}
 	return true
 }
 
@@ -202,8 +237,12 @@ func (p *TransmissionPlugin) saveState() {
 		return
 	}
 	tmp := p.cfg.StateFile + ".tmp"
-	if os.WriteFile(tmp, data, 0644) == nil {
-		_ = os.Rename(tmp, p.cfg.StateFile)
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		log.Printf("[Transmission] állapot mentési hiba: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, p.cfg.StateFile); err != nil {
+		log.Printf("[Transmission] állapot mentési hiba: %v", err)
 	}
 }
 
@@ -236,54 +275,181 @@ func (p *TransmissionPlugin) poll(first bool) {
 	}
 	p.lastErr = ""
 
-	current := make(map[string]transmissionSeen, len(torrents))
-	for _, t := range torrents {
-		current[t.Hash] = transmissionSeen{Name: t.Name, Size: t.Size, Done: t.Done}
+	messages := p.processTorrents(torrents, first, hadState, time.Now())
+	doneTitles := p.lastDoneTitles
+	p.lastDoneTitles = nil
+	// Előbb tartósan rögzítjük, hogy az értesítés kimegy, és csak
+	// utána küldjük. Restart/crash esetén így nem ismétlődik.
+	p.saveState()
+	for _, msg := range messages {
+		log.Printf("[Transmission] %s", msg)
+		if p.bot == nil {
+			continue
+		}
+		for _, ch := range p.channels {
+			p.bot.SendMessage(ch, msg)
+		}
 	}
+	// Tamagotchi etetés: kész letöltés = étel a robotnak.
+	for _, title := range doneTitles {
+		FireDownloadDone(title)
+	}
+}
+
+// processTorrents egyesíti az aktuális listát a tartós előzménnyel.
+// A hiányzó torrenteket szándékosan nem törli: Radarr import/minőségcsere
+// után a régi torrent eltűnhet, majd ugyanaz a hash visszatérhet, de
+// értesítés akkor sem jár újra. Új hash azonos filmre minőségcsereként
+// jelenik meg, nem új filmként.
+func (p *TransmissionPlugin) processTorrents(torrents []transmissionTorrent, first, hadState bool, now time.Time) []string {
+	if p.seen == nil {
+		p.seen = make(map[string]transmissionSeen)
+	}
+	// Dedupe egy listán belül is, hash kisbetűsítve.
+	unique := make(map[string]transmissionTorrent, len(torrents))
+	order := make([]string, 0, len(torrents))
+	for _, t := range torrents {
+		t.Hash = strings.ToLower(strings.TrimSpace(t.Hash))
+		if t.Hash == "" || t.Name == "" {
+			continue
+		}
+		if _, exists := unique[t.Hash]; !exists {
+			order = append(order, t.Hash)
+		}
+		unique[t.Hash] = t
+	}
+	sort.Strings(order)
 
 	if first && !hadState {
-		p.seen = current
-		p.saveState()
-		log.Printf("[Transmission] alapállapot rögzítve: %d meglévő torrent, róluk nincs jelzés", len(current))
-		return
+		for _, hash := range order {
+			t := unique[hash]
+			p.seen[hash] = transmissionSeen{
+				Name: t.Name, Size: t.Size, Done: t.Done,
+				StartedNotified: true, DoneNotified: t.Done,
+				MovieKey:  transmissionMovieKey(t.Name),
+				FirstSeen: now.Unix(), LastSeen: now.Unix(),
+			}
+		}
+		log.Printf("[Transmission] alapállapot rögzítve: %d meglévő torrent, róluk nincs jelzés", len(order))
+		return nil
 	}
 
-	// Új letöltések és befejezések, név szerint rendezve.
-	var fresh, finished []transmissionTorrent
-	for _, t := range torrents {
-		old, known := p.seen[t.Hash]
+	// Előbb minden új hash osztályozása a poll előtti előzmény alapján,
+	// hogy egy pollban érkező két változat se legyen két "új film".
+	upgradeByHash := make(map[string]bool)
+	for _, hash := range order {
+		if _, known := p.seen[hash]; known {
+			continue
+		}
+		key := transmissionMovieKey(unique[hash].Name)
+		if key == "" {
+			continue
+		}
+		for oldHash, old := range p.seen {
+			if oldHash == hash {
+				continue
+			}
+			oldKey := old.MovieKey
+			if oldKey == "" {
+				oldKey = transmissionMovieKey(old.Name)
+			}
+			if oldKey == key && (old.Done || old.DoneNotified || old.StartedNotified) {
+				upgradeByHash[hash] = true
+				break
+			}
+		}
+	}
+
+	var messages []string
+	for _, hash := range order {
+		t := unique[hash]
+		seen, known := p.seen[hash]
 		if !known {
-			fresh = append(fresh, t)
-		} else if t.Done && !old.Done {
-			finished = append(finished, t)
+			seen = transmissionSeen{
+				Upgrade:   upgradeByHash[hash],
+				MovieKey:  transmissionMovieKey(t.Name),
+				FirstSeen: now.Unix(),
+			}
 		}
-	}
-	sort.Slice(fresh, func(i, j int) bool { return fresh[i].Name < fresh[j].Name })
-	sort.Slice(finished, func(i, j int) bool { return finished[i].Name < finished[j].Name })
+		seen.Name = t.Name
+		seen.Size = t.Size
+		seen.Done = t.Done
+		seen.LastSeen = now.Unix()
+		if seen.MovieKey == "" {
+			seen.MovieKey = transmissionMovieKey(t.Name)
+		}
+		if seen.FirstSeen == 0 {
+			seen.FirstSeen = now.Unix()
+		}
 
-	for _, t := range fresh {
-		if transmissionIsAdult(t.Name) {
-			continue
-		} // xxx/adult: IRC-n nem jelenik meg
-		msg := fmt.Sprintf("∿∿🤖∿∿ 🎬 Új film letöltés elindult: %s%s", t.Name, transmissionSizeSuffix(t.Size))
-		log.Printf("[Transmission] %s", msg)
-		for _, ch := range p.channels {
-			p.bot.SendMessage(ch, msg)
+		adult := transmissionIsAdult(t.Name)
+		if t.Done {
+			if !seen.DoneNotified {
+				seen.StartedNotified = true
+				seen.DoneNotified = true
+				if !adult {
+					p.lastDoneTitles = append(p.lastDoneTitles, t.Name)
+					if seen.Upgrade {
+						messages = append(messages, fmt.Sprintf("∿∿🤖∿∿ ♻️ Minőségcsere kész: %s%s", t.Name, transmissionSizeSuffix(t.Size)))
+					} else {
+						messages = append(messages, fmt.Sprintf("∿∿🤖∿∿ ✅ Letöltés kész: %s%s", t.Name, transmissionSizeSuffix(t.Size)))
+					}
+				}
+			}
+		} else if !seen.StartedNotified {
+			seen.StartedNotified = true
+			if !adult {
+				if seen.Upgrade {
+					messages = append(messages, fmt.Sprintf("∿∿🤖∿∿ ♻️ Minőségcsere letöltése elindult: %s%s", t.Name, transmissionSizeSuffix(t.Size)))
+				} else {
+					messages = append(messages, fmt.Sprintf("∿∿🤖∿∿ 🎬 Új film letöltés elindult: %s%s", t.Name, transmissionSizeSuffix(t.Size)))
+				}
+			}
 		}
+		p.seen[hash] = seen
 	}
-	for _, t := range finished {
-		if transmissionIsAdult(t.Name) {
-			continue
-		}
-		msg := fmt.Sprintf("∿∿🤖∿∿ ✅ Letöltés kész: %s%s", t.Name, transmissionSizeSuffix(t.Size))
-		log.Printf("[Transmission] %s", msg)
-		for _, ch := range p.channels {
-			p.bot.SendMessage(ch, msg)
-		}
-	}
+	return messages
+}
 
-	p.seen = current
-	p.saveState()
+// transmissionMovieKey csak a minőségcsere felismerésére szolgál; a
+// duplikációvédelem elsődleges kulcsa továbbra is a torrent hash.
+// Cím + év, sorozatnál cím + évad/epizód marad meg, a release
+// minőség/forrás/kodek/csoport része nem.
+func transmissionMovieKey(name string) string {
+	n := strings.ToLower(name)
+	for _, sep := range []string{".", "_", "-", "[", "]", "(", ")", "/"} {
+		n = strings.ReplaceAll(n, sep, " ")
+	}
+	fields := strings.Fields(n)
+	if len(fields) == 0 {
+		return ""
+	}
+	stop := map[string]bool{
+		"480p": true, "576p": true, "720p": true, "1080p": true, "2160p": true, "4k": true,
+		"webrip": true, "webdl": true, "web": true, "bluray": true, "brrip": true, "bdrip": true,
+		"hdtv": true, "dvdrip": true, "hdlight": true, "x264": true, "x265": true, "h264": true, "h265": true,
+		"hevc": true, "avc": true, "hun": true, "hu": true, "ma": true, "nf": true, "amzn": true,
+	}
+	var key []string
+	for _, f := range fields {
+		if len(f) == 4 && (strings.HasPrefix(f, "19") || strings.HasPrefix(f, "20")) {
+			if _, err := strconv.Atoi(f); err == nil {
+				key = append(key, f)
+				break
+			}
+		}
+		if stop[f] {
+			break
+		}
+		key = append(key, f)
+		// Sorozat: S01 vagy S01E02 után a release többi része már nem kell.
+		if len(f) >= 3 && f[0] == 's' {
+			if _, err := strconv.Atoi(f[1:3]); err == nil {
+				break
+			}
+		}
+	}
+	return strings.Join(key, " ")
 }
 
 func transmissionSizeSuffix(size int64) string {

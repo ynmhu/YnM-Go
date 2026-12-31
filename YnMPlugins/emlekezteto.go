@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 // !emlekezteto – perzisztens emlékeztető (sqlite: data/emlekezteto.db).
@@ -128,13 +150,13 @@ func (p *EmlekeztetoPlugin) fireDue() {
 	for _, r := range due {
 		late := ""
 		if time.Since(r.RemindAt) > 5*time.Minute {
-			late = " (pótolva, eredetileg " + r.RemindAt.In(bucharestLoc).Format("01-02 15:04") + ")"
+			late = ynmPick(r.Nick, " (pótolva, eredetileg ", " (livrat cu întârziere, inițial ", " (delivered late, originally ", " (доставлено с опозданием, изначально ", " (verspätet zugestellt, ursprünglich ") + r.RemindAt.In(bucharestLoc).Format("01-02 15:04") + ")"
 		}
 		target := r.Channel
 		if !strings.HasPrefix(target, "#") {
 			target = r.Nick
 		}
-		p.bot.SendMessage(target, fmt.Sprintf("⏰ @%s Emlékeztető: %s%s", r.Nick, r.Text, late))
+		p.bot.SendMessage(target, fmt.Sprintf(ynmPick(r.Nick, "⏰ @%s Emlékeztető: %s%s", "⏰ @%s Memento: %s%s", "⏰ @%s Reminder: %s%s", "⏰ @%s Напоминание: %s%s", "⏰ @%s Erinnerung: %s%s"), r.Nick, r.Text, late))
 		time.Sleep(400 * time.Millisecond)
 	}
 }
@@ -148,7 +170,7 @@ var (
 // parseReminderTime az emlékeztető idejét és szövegét bontja fel.
 // Támogatott: "30 perc mulva X", "2 ora mulva X", "ma 18:00 X",
 // "holnap 8:00 X", "holnap X" (8:00), "2026-12-30 8:00 X", "18:00 X".
-func parseReminderTime(args string, now time.Time) (time.Time, string, error) {
+func parseReminderTime(args string, now time.Time, lang string) (time.Time, string, error) {
 	now = now.In(bucharestLoc)
 	folded := foldHU(args)
 	if m := reRelDur.FindStringSubmatch(folded); m != nil {
@@ -166,14 +188,14 @@ func parseReminderTime(args string, now time.Time) (time.Time, string, error) {
 		}
 		text := originalTail(args, m[4])
 		if text == "" {
-			return time.Time{}, "", fmt.Errorf("hiányzik az emlékeztető szövege")
+			return time.Time{}, "", fmt.Errorf("%s", ynmPickLang(lang, "hiányzik az emlékeztető szövege", "lipsește textul mementoului", "the reminder text is missing", "отсутствует текст напоминания", "der Erinnerungstext fehlt"))
 		}
 		return now.Add(d), text, nil
 	}
 
 	tokens := strings.Fields(args)
 	if len(tokens) == 0 {
-		return time.Time{}, "", fmt.Errorf("hiányzik az idő és a szöveg")
+		return time.Time{}, "", fmt.Errorf("%s", ynmPickLang(lang, "hiányzik az idő és a szöveg", "lipsesc ora și textul", "the time and text are missing", "отсутствуют время и текст", "Zeit und Text fehlen"))
 	}
 	day := time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, bucharestLoc)
 	consumed := 0
@@ -206,7 +228,7 @@ func parseReminderTime(args string, now time.Time) (time.Time, string, error) {
 			h, _ := strconv.Atoi(m[1])
 			mi, _ := strconv.Atoi(m[2])
 			if h > 23 || mi > 59 {
-				return time.Time{}, "", fmt.Errorf("érvénytelen idő: %s", tokens[consumed])
+				return time.Time{}, "", fmt.Errorf(ynmPickLang(lang, "érvénytelen idő: %s", "oră invalidă: %s", "invalid time: %s", "неверное время: %s", "ungültige Zeit: %s"), tokens[consumed])
 			}
 			day = time.Date(day.Year(), day.Month(), day.Day(), h, mi, 0, 0, bucharestLoc)
 			consumed++
@@ -214,18 +236,18 @@ func parseReminderTime(args string, now time.Time) (time.Time, string, error) {
 		}
 	}
 	if !hasDay {
-		return time.Time{}, "", fmt.Errorf("nem értem az időt, példa: !emlekezteto holnap 8:00 orvos")
+		return time.Time{}, "", fmt.Errorf("%s", ynmPickLang(lang, "nem értem az időt, példa: !emlekezteto holnap 8:00 orvos", "nu înțeleg ora, exemplu: !emlekezteto holnap 8:00 orvos", "I do not understand the time, example: !emlekezteto holnap 8:00 orvos", "не понимаю время, пример: !emlekezteto holnap 8:00 orvos", "Ich verstehe die Zeit nicht, Beispiel: !emlekezteto holnap 8:00 orvos"))
 	}
 	text := strings.TrimSpace(strings.Join(tokens[consumed:], " "))
 	if text == "" {
-		return time.Time{}, "", fmt.Errorf("hiányzik az emlékeztető szövege")
+		return time.Time{}, "", fmt.Errorf("%s", ynmPickLang(lang, "hiányzik az emlékeztető szövege", "lipsește textul mementoului", "the reminder text is missing", "отсутствует текст напоминания", "der Erinnerungstext fehlt"))
 	}
 	// Csak óra:perc megadásnál, ha ma már elmúlt, holnapra tesszük.
 	if consumed == 1 && day.Before(now) {
 		day = day.AddDate(0, 0, 1)
 	}
 	if day.Before(now.Add(-time.Minute)) {
-		return time.Time{}, "", fmt.Errorf("ez az időpont már elmúlt: %s", day.Format("2006-01-02 15:04"))
+		return time.Time{}, "", fmt.Errorf(ynmPickLang(lang, "ez az időpont már elmúlt: %s", "acest moment a trecut deja: %s", "that time has already passed: %s", "это время уже прошло: %s", "diese Zeit ist bereits vergangen: %s"), day.Format("2006-01-02 15:04"))
 	}
 	return day, text, nil
 }
@@ -248,7 +270,7 @@ func (p *EmlekeztetoPlugin) HandleMessage(msg YnMIrC.Message) string {
 	}
 	if p.db == nil {
 		if cmd == "emlekezteto" || cmd == "emlekeztetok" {
-			return "⏰ Emlékeztető nem elérhető (DB hiba)."
+			return ynmPick(ynmMsgNick(msg), "⏰ Emlékeztető nem elérhető (DB hiba).", "⏰ Mementoul nu este disponibil (eroare DB).", "⏰ Reminder unavailable (DB error).", "⏰ Напоминание недоступно (ошибка БД).", "⏰ Erinnerung nicht verfügbar (DB-Fehler).")
 		}
 		return ""
 	}
@@ -264,7 +286,7 @@ func (p *EmlekeztetoPlugin) HandleMessage(msg YnMIrC.Message) string {
 			nick)
 		p.mu.Unlock()
 		if err != nil {
-			return "⏰ Hiba: " + err.Error()
+			return ynmPick(nick, "⏰ Hiba: ", "⏰ Eroare: ", "⏰ Error: ", "⏰ Ошибка: ", "⏰ Fehler: ") + err.Error()
 		}
 		defer rows.Close()
 		var lines []string
@@ -276,9 +298,9 @@ func (p *EmlekeztetoPlugin) HandleMessage(msg YnMIrC.Message) string {
 			}
 		}
 		if len(lines) == 0 {
-			return "⏰ Nincs aktív emlékeztetőd. Új: !emlekezteto holnap 8:00 orvos"
+			return ynmPick(nick, "⏰ Nincs aktív emlékeztetőd. Új: !emlekezteto holnap 8:00 orvos", "⏰ Nu ai mementouri active. Nou: !emlekezteto holnap 8:00 orvos", "⏰ You have no active reminders. New: !emlekezteto holnap 8:00 orvos", "⏰ У вас нет активных напоминаний. Новое: !emlekezteto holnap 8:00 orvos", "⏰ Du hast keine aktiven Erinnerungen. Neu: !emlekezteto holnap 8:00 orvos")
 		}
-		return replyLines(p.bot, msg, append([]string{"⏰ Emlékeztetőid:"}, lines...))
+		return replyLines(p.bot, msg, append([]string{ynmPick(nick, "⏰ Emlékeztetőid:", "⏰ Mementourile tale:", "⏰ Your reminders:", "⏰ Ваши напоминания:", "⏰ Deine Erinnerungen:")}, lines...))
 	}
 
 	if cmd != "emlekezteto" {
@@ -288,21 +310,21 @@ func (p *EmlekeztetoPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if len(fields) >= 2 && foldHU(fields[0]) == "torol" {
 		id, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil {
-			return "⏰ Használat: !emlekezteto torol <ID>"
+			return ynmPick(nick, "⏰ Használat: !emlekezteto torol <ID>", "⏰ Utilizare: !emlekezteto torol <ID>", "⏰ Usage: !emlekezteto torol <ID>", "⏰ Использование: !emlekezteto torol <ID>", "⏰ Verwendung: !emlekezteto torol <ID>")
 		}
 		p.mu.Lock()
 		res, err := p.db.Exec("DELETE FROM reminders WHERE id = ? AND lower(nick) = lower(?) AND sent = 0", id, nick)
 		p.mu.Unlock()
 		if err != nil {
-			return "⏰ Hiba: " + err.Error()
+			return ynmPick(nick, "⏰ Hiba: ", "⏰ Eroare: ", "⏰ Error: ", "⏰ Ошибка: ", "⏰ Fehler: ") + err.Error()
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			return fmt.Sprintf("⏰ Nincs ilyen aktív emlékeztetőd: #%d", id)
+			return fmt.Sprintf(ynmPick(nick, "⏰ Nincs ilyen aktív emlékeztetőd: #%d", "⏰ Nu ai un astfel de memento activ: #%d", "⏰ You have no such active reminder: #%d", "⏰ У вас нет такого активного напоминания: #%d", "⏰ Du hast keine solche aktive Erinnerung: #%d"), id)
 		}
-		return fmt.Sprintf("⏰ Emlékeztető törölve: #%d", id)
+		return fmt.Sprintf(ynmPick(nick, "⏰ Emlékeztető törölve: #%d", "⏰ Memento șters: #%d", "⏰ Reminder deleted: #%d", "⏰ Напоминание удалено: #%d", "⏰ Erinnerung gelöscht: #%d"), id)
 	}
 
-	when, text, err := parseReminderTime(args, time.Now())
+	when, text, err := parseReminderTime(args, time.Now(), ynmLang(nick))
 	if err != nil {
 		return "⏰ " + err.Error()
 	}
@@ -316,9 +338,9 @@ func (p *EmlekeztetoPlugin) HandleMessage(msg YnMIrC.Message) string {
 		nick, channel, text, when, time.Now())
 	p.mu.Unlock()
 	if err != nil {
-		return "⏰ Hiba: " + err.Error()
+		return ynmPick(nick, "⏰ Hiba: ", "⏰ Eroare: ", "⏰ Error: ", "⏰ Ошибка: ", "⏰ Fehler: ") + err.Error()
 	}
 	id, _ := res.LastInsertId()
-	return fmt.Sprintf("⏰ Rendben @%s, szólok: %s — %s (#%d, törlés: !emlekezteto torol %d)",
+	return fmt.Sprintf(ynmPick(nick, "⏰ Rendben @%s, szólok: %s — %s (#%d, törlés: !emlekezteto torol %d)", "⏰ Bine @%s, te anunț: %s — %s (#%d, ștergere: !emlekezteto torol %d)", "⏰ OK @%s, I will remind you: %s — %s (#%d, delete: !emlekezteto torol %d)", "⏰ Хорошо @%s, напомню: %s — %s (#%d, удаление: !emlekezteto torol %d)", "⏰ OK @%s, ich erinnere dich: %s — %s (#%d, löschen: !emlekezteto torol %d)"),
 		nick, when.In(bucharestLoc).Format("2006-01-02 15:04"), text, id, id)
 }

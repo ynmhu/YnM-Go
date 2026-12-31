@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package owner
 
@@ -23,6 +33,7 @@ import (
 //	"git.ynm.hu/markus/YnM-Go/YnMLang"
 //	"git.ynm.hu/markus/YnM-Go/YnMDb"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMDebug"
 )
 
 func (p *YnmAdminPlugin) HandlePrivateMessage(fullHostmask, message string) {
@@ -60,6 +71,7 @@ func (p *YnmAdminPlugin) HandleLoginWithHostmask(hostmask string, args []string,
 
     // Verify password for TARGET nick
     valid, err := p.Db.VerifyPassword(targetNick, password)
+    YnMDebug.AuthAttempt(authSourceFromHostmask(hostmask), targetNick, len(password), hostmask, err == nil && valid)
     if err != nil {
         p.Bot.SendMessage(originalNick, "Hiba a bejelentkezés során.")
         return
@@ -92,4 +104,18 @@ func (p *YnmAdminPlugin) HandleLogoutWithHostmask(hostmask string, isPrivate boo
         p.Bot.SendMessage(originalNick, "❌ Nincs aktív session.")
         fmt.Printf("[DEBUG] No session found for: %s (simplified: %s)\n", hostmask, simplifiedHostmask)
     }
+}
+
+// authSourceFromHostmask: WhatsApp/Discord puppet host alapján forrás,
+// különben IRC. Telefonszám maszkolását az YnMDebug.AuthAttempt végzi.
+func authSourceFromHostmask(hostmask string) string {
+	lower := strings.ToLower(hostmask)
+	switch {
+	case strings.Contains(lower, "whatsapp"):
+		return "WhatsApp"
+	case strings.Contains(lower, "discord"):
+		return "Discord"
+	default:
+		return "IRC"
+	}
 }

@@ -1,18 +1,29 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package botmanager
 
 import (
+	"git.ynm.hu/markus/YnM-Go/internal/command"
 	//	"encoding/json"
 	"fmt"
 	"log"
@@ -20,6 +31,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
@@ -50,6 +62,11 @@ type BotManagerPlugin struct {
 	denialMu      sync.Mutex
 	denialNotices map[string]time.Time
 	writeMu       sync.Mutex
+	debugMu       sync.Mutex
+	debugSeen     map[string]time.Time
+	debugSent     []time.Time
+	statusMu      sync.Mutex
+	statusPending map[string]chan slaveStatusSnapshot
 }
 
 type PluginManagerInterface interface {
@@ -60,11 +77,15 @@ type PrivateMessageHandler interface {
 	HandlePrivateMessage(nick, target, msg, hostmask string, isPrivate bool) string
 }
 type SlavesConfig struct {
-	Slaves     map[string]SlaveConfig `yaml:"slaves"`
-	Socket     SocketConfig           `yaml:"socket"`
-	StateFile  string                 `yaml:"state_file"`
-	BinaryPath string                 `yaml:"binary_path,omitempty"`
-	API        MultiBotAPIConfig      `yaml:"api,omitempty"`
+	// DebugChannel: slave/főbot hibák ide mennek a fő szerveren.
+	// Alap #YnM-Debug, DebugErrors=false kikapcsolja.
+	DebugChannel string                 `yaml:"debug_channel,omitempty"`
+	DebugErrors  *bool                  `yaml:"debug_errors,omitempty"`
+	Slaves       map[string]SlaveConfig `yaml:"slaves"`
+	Socket       SocketConfig           `yaml:"socket"`
+	StateFile    string                 `yaml:"state_file"`
+	BinaryPath   string                 `yaml:"binary_path,omitempty"`
+	API          MultiBotAPIConfig      `yaml:"api,omitempty"`
 }
 
 type MultiBotAPIConfig struct {
@@ -72,31 +93,34 @@ type MultiBotAPIConfig struct {
 }
 
 type SlaveConfig struct {
-	Enabled        *bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	AutoStart      bool            `yaml:"auto_start" json:"auto_start"`
-	Network        string          `yaml:"network,omitempty" json:"network,omitempty"`
-	Server         string          `yaml:"server" json:"server"`
-	Port           int             `yaml:"port" json:"port"`
-	SSL            bool            `yaml:"ssl" json:"ssl"`
-	TLS            *bool           `yaml:"tls,omitempty" json:"tls,omitempty"`
-	Nickname       string          `yaml:"nickname" json:"nickname"`
-	Username       string          `yaml:"username" json:"username"`
-	Realname       string          `yaml:"realname" json:"realname"`
-	Channels       []ChannelConfig `yaml:"channels" json:"channels"`
-	Plugins        map[string]bool `yaml:"plugins,omitempty" json:"plugins,omitempty"`
-	Commands       map[string]bool `yaml:"commands,omitempty" json:"commands,omitempty"`
-	RememberHost   *bool           `yaml:"remember_host,omitempty" json:"remember_host,omitempty"`
-	Language       string          `yaml:"language,omitempty" json:"language,omitempty"`
-	ServerPassword string          `yaml:"server_password,omitempty" json:"server_password,omitempty"`
-	SASLUser       string          `yaml:"sasl_user,omitempty" json:"sasl_user,omitempty"`
-	SASLPass       string          `yaml:"sasl_pass,omitempty" json:"sasl_pass,omitempty"`
-	NickServBot    string          `yaml:"nickserv_bot,omitempty" json:"nickserv_bot,omitempty"`
-	NickServNick   string          `yaml:"nickserv_nick,omitempty" json:"nickserv_nick,omitempty"`
-	NickServPass   string          `yaml:"nickserv_pass,omitempty" json:"nickserv_pass,omitempty"`
-	UndernetUser   string          `yaml:"undernet_user,omitempty" json:"undernet_user,omitempty"`
-	UndernetPass   string          `yaml:"undernet_pass,omitempty" json:"undernet_pass,omitempty"`
-	UndernetModes  string          `yaml:"undernet_modes,omitempty" json:"undernet_modes,omitempty"`
-	TopicChannel   string          `yaml:"topic_channel,omitempty" json:"topic_channel,omitempty"`
+	Enabled      *bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	AutoStart    bool            `yaml:"auto_start" json:"auto_start"`
+	Network      string          `yaml:"network,omitempty" json:"network,omitempty"`
+	Server       string          `yaml:"server" json:"server"`
+	Port         int             `yaml:"port" json:"port"`
+	SSL          bool            `yaml:"ssl" json:"ssl"`
+	TLS          *bool           `yaml:"tls,omitempty" json:"tls,omitempty"`
+	Nickname     string          `yaml:"nickname" json:"nickname"`
+	Username     string          `yaml:"username" json:"username"`
+	Realname     string          `yaml:"realname" json:"realname"`
+	Channels     []ChannelConfig `yaml:"channels" json:"channels"`
+	Plugins      map[string]bool `yaml:"plugins,omitempty" json:"plugins,omitempty"`
+	Commands     map[string]bool `yaml:"commands,omitempty" json:"commands,omitempty"`
+	RememberHost *bool           `yaml:"remember_host,omitempty" json:"remember_host,omitempty"`
+	// LoginBeforeJoin: true (alap) = loginig semmilyen szobába nem lép
+	// be, console-ba sem; false = login nélkül is beléphet szobákba.
+	LoginBeforeJoin *bool  `yaml:"login_before_join,omitempty" json:"login_before_join,omitempty"`
+	Language        string `yaml:"language,omitempty" json:"language,omitempty"`
+	ServerPassword  string `yaml:"server_password,omitempty" json:"server_password,omitempty"`
+	SASLUser        string `yaml:"sasl_user,omitempty" json:"sasl_user,omitempty"`
+	SASLPass        string `yaml:"sasl_pass,omitempty" json:"sasl_pass,omitempty"`
+	NickServBot     string `yaml:"nickserv_bot,omitempty" json:"nickserv_bot,omitempty"`
+	NickServNick    string `yaml:"nickserv_nick,omitempty" json:"nickserv_nick,omitempty"`
+	NickServPass    string `yaml:"nickserv_pass,omitempty" json:"nickserv_pass,omitempty"`
+	UndernetUser    string `yaml:"undernet_user,omitempty" json:"undernet_user,omitempty"`
+	UndernetPass    string `yaml:"undernet_pass,omitempty" json:"undernet_pass,omitempty"`
+	UndernetModes   string `yaml:"undernet_modes,omitempty" json:"undernet_modes,omitempty"`
+	TopicChannel    string `yaml:"topic_channel,omitempty" json:"topic_channel,omitempty"`
 	// ConsoleChannel: kötelező console csatorna (panelen állítható online).
 	// Üresen a slave nem menthető és nem indul el.
 	ConsoleChannel      string `yaml:"console_channel,omitempty" json:"console_channel,omitempty"`
@@ -124,6 +148,11 @@ type ManagedSlave struct {
 	// LastSeen az utolsó slave üzenet (pong is) ideje; health check
 	// ez alapján dönti el, él-e még a kapcsolat.
 	LastSeen time.Time
+	// IRCConnected: slave reported real IRC registration (001) in pong.
+	IRCConnected  bool
+	HealthFails   int
+	HealthAlerted bool
+	Stopping      bool
 }
 
 type SlaveState struct {
@@ -175,6 +204,7 @@ func NewBotManagerPlugin(bot *YnMIrC.Client, configPath string, pluginManager Pl
 		sessions:      make(map[string]*multiBotSession),
 		loginFails:    make(map[string][]time.Time),
 		denialNotices: make(map[string]time.Time),
+		statusPending: make(map[string]chan slaveStatusSnapshot),
 	}
 
 	socketDir := filepath.Dir(bm.socketPath)
@@ -183,6 +213,43 @@ func NewBotManagerPlugin(bot *YnMIrC.Client, configPath string, pluginManager Pl
 	}
 
 	bm.loadState()
+
+	// Ping-only slave default migration (Márkus, 2026-12-30):
+	// record the slave rooms that exist now so they keep working;
+	// slaves/rooms added later start ping-only. Seeds only on
+	// first creation of the legacy table.
+	if adminPlugin != nil && adminPlugin.Db != nil {
+		var pairs [][2]string
+		for name, cfg := range config.Slaves {
+			if cfg.ConsoleChannel != "" {
+				pairs = append(pairs, [2]string{name, cfg.ConsoleChannel})
+			}
+			for _, ch := range cfg.Channels {
+				if ch.IsEnabled() {
+					pairs = append(pairs, [2]string{name, ch.Name})
+				}
+			}
+		}
+		// Legacy slave rooms become explicit room activations
+		// (Márkus, 2026-12-31): default is OFF everywhere, what
+		// was on stays on visibly in the panel, and switching a
+		// plugin off for the room really switches it off.
+		if legacy, err := adminPlugin.Db.SlaveLegacyPairs(); err == nil {
+			var keys []string
+			for key := range command.CommandsByPlugin() {
+				keys = append(keys, key)
+			}
+			keys = append(keys, "enable_help", "enable_ping")
+			for _, pair := range legacy {
+				_, _ = adminPlugin.Db.SeedPluginScopeRoomActive(pair[0], pair[1], keys)
+			}
+		}
+		if n, err := adminPlugin.Db.SeedSlaveLegacy(pairs); err != nil {
+			log.Printf("⚠️ Slave legacy seed: %v", err)
+		} else if n > 0 {
+			log.Printf("📌 Slave ping-only alap: %d meglévő slave szoba legacy-ként megőrizve", n)
+		}
+	}
 
 	//log.Printf("✅ BotManager plugin inicializálva")
 	//log.Printf("   📁 Slave botok: %d db", len(config.Slaves))
@@ -260,7 +327,7 @@ func (bm *BotManagerPlugin) Start() {
 
 // ✅ ÚJ FÜGGVÉNY - Periodikus health check
 func (bm *BotManagerPlugin) healthCheckLoop() {
-	ticker := time.NewTicker(5 * time.Minute)
+	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 
 	//log.Printf("🏥 Health check loop started (every 5 minutes)")
@@ -286,37 +353,104 @@ func (bm *BotManagerPlugin) performHealthCheck() {
 		}
 	}()
 
+	// Restart grace: master/slaves reconnecting, never spam debug.
+	bm.mutex.RLock()
+	grace := bm.shuttingDown || time.Since(bm.startTime) < 2*time.Minute
+	bm.mutex.RUnlock()
+
 	type target struct {
 		name string
 		conn net.Conn
 	}
 	var pings []target
+	var restart []string
 	bm.mutex.Lock()
 	for name, slave := range bm.slaves {
-		if slave == nil || slave.Conn == nil {
+		if slave == nil || slave.Stopping {
+			continue
+		}
+		var cfg SlaveConfig
+		known := false
+		if bm.config != nil {
+			cfg, known = bm.config.Slaves[name]
+		}
+		enabled := known && cfg.IsEnabled()
+		// Dead adopted process (no cmd.Wait watcher): PID gone.
+		if enabled && slave.PID > 0 && slave.Process == nil {
+			if proc, err := os.FindProcess(slave.PID); err == nil {
+				if err := proc.Signal(syscall.Signal(0)); err != nil {
+					if !slave.HealthAlerted {
+						slave.HealthAlerted = true
+						log.Printf("❌ Slave %s process nem fut (PID %d), újraindítás", name, slave.PID)
+						go bm.sendSlaveDebugAlert("🔴 Baj: " + name + " slave bot leállt, újraindítom")
+					}
+					slave.Conn = nil
+					slave.IRCConnected = false
+					restart = append(restart, name)
+					continue
+				}
+			}
+		}
+		if slave.Conn == nil {
+			// Persistent silence: alert once + auto-restart (not in grace).
+			if enabled && !grace && !slave.LastSeen.IsZero() && time.Since(slave.LastSeen) > 3*time.Minute {
+				if !slave.HealthAlerted {
+					slave.HealthAlerted = true
+					log.Printf("❌ Slave %s nincs életjel %s óta, újraindítás", name, slave.LastSeen.Format("15:04:05"))
+					go bm.sendSlaveDebugAlert("🔴 Baj: " + name + " slave bot nem válaszol, újraindítom")
+				}
+				restart = append(restart, name)
+			}
 			continue
 		}
 		if !slave.LastSeen.IsZero() && time.Since(slave.LastSeen) > 7*time.Minute {
-			log.Printf("❌ Health check: %s - nincs életjel %s óta, kapcsolat zárása", name, slave.LastSeen.Format("15:04:05"))
 			slave.Conn.Close()
 			slave.Conn = nil
+			slave.IRCConnected = false
 			continue
 		}
 		pings = append(pings, target{name, slave.Conn})
 	}
 	bm.mutex.Unlock()
 
+	for _, name := range restart {
+		bm.restartSlaveQuiet(name)
+	}
+
 	for _, t := range pings {
 		if _, err := bm.writeConn(t.conn, []byte("{\"type\":\"ping\"}\n")); err != nil {
-			log.Printf("❌ Health check ping hiba (%s): %v", t.name, err)
+			// Transient broken pipe (restart/reconnect race): silent.
+			// Only persistent silence above alerts, once.
 			bm.mutex.Lock()
 			if slave, ok := bm.slaves[t.name]; ok && slave != nil && slave.Conn == t.conn {
 				slave.Conn.Close()
 				slave.Conn = nil
+				slave.IRCConnected = false
+				slave.HealthFails++
 			}
 			bm.mutex.Unlock()
 		}
 	}
+}
+
+// restartSlaveQuiet restarts a dead/silent enabled slave once per
+// health cycle; register/pong clears the alert state.
+func (bm *BotManagerPlugin) restartSlaveQuiet(name string) {
+	bm.mutex.RLock()
+	cfg, ok := bm.config.Slaves[name]
+	slave := bm.slaves[name]
+	bm.mutex.RUnlock()
+	if !ok || !cfg.IsEnabled() || (slave != nil && slave.Stopping) {
+		return
+	}
+	_ = bm.stopSlaveAsync(name)
+	time.Sleep(2 * time.Second)
+	if err := bm.startSlaveAsync(name, cfg); err != nil {
+		log.Printf("❌ Slave %s auto-restart hiba: %v", name, err)
+		return
+	}
+	log.Printf("🔄 Slave %s auto-restart kész", name)
+	bm.saveState()
 }
 
 // Stop leállítja a bot managert

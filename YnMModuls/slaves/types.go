@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package main
 
@@ -65,6 +75,7 @@ type SlaveConfig struct {
 	UndernetUser        string         `json:"undernet_user,omitempty"`
 	UndernetPass        string         `json:"undernet_pass,omitempty"`
 	UndernetModes       string         `json:"undernet_modes,omitempty"`
+	LoginBeforeJoin     *bool          `json:"login_before_join,omitempty"`
 	TopicChannel        string         `json:"topic_channel"`
 	ConsoleChannel      string         `json:"console_channel"`
 	TopicUpdateInterval string         `json:"topic_update_interval"`
@@ -89,18 +100,19 @@ func (c SlaveConfig) ChannelNames() []string {
 
 // MasterMessage - Master és Slave közötti üzenet formátum
 type MasterMessage struct {
-	Type      string      `json:"type"`
-	BotName   string      `json:"bot_name,omitempty"`
-	Channel   string      `json:"channel,omitempty"`
-	User      string      `json:"user,omitempty"`
-	Hostmask  string      `json:"hostmask,omitempty"`
-	Message   string      `json:"message,omitempty"`
-	Command   string      `json:"command,omitempty"`
-	Reply     string      `json:"reply,omitempty"`
-	ReplyMode string      `json:"reply_mode,omitempty"` // private|notice|channel
-	Source    string      `json:"source,omitempty"`     // "master" vagy "slave-BotName"
-	Data      interface{} `json:"data,omitempty"`       // ÚJ: Session adatok
-	Action    string      `json:"action,omitempty"`     // ÚJ: Session műveletek
+	Type         string      `json:"type"`
+	BotName      string      `json:"bot_name,omitempty"`
+	Channel      string      `json:"channel,omitempty"`
+	User         string      `json:"user,omitempty"`
+	Hostmask     string      `json:"hostmask,omitempty"`
+	Message      string      `json:"message,omitempty"`
+	Command      string      `json:"command,omitempty"`
+	Reply        string      `json:"reply,omitempty"`
+	ReplyMode    string      `json:"reply_mode,omitempty"`    // private|notice|channel
+	Source       string      `json:"source,omitempty"`        // "master" vagy "slave-BotName"
+	Data         interface{} `json:"data,omitempty"`          // ÚJ: Session adatok
+	Action       string      `json:"action,omitempty"`        // ÚJ: Session műveletek
+	DelaySeconds int         `json:"delay_seconds,omitempty"` // !cycle várakozás mp-ben
 }
 
 // SlaveBot - Slave bot fő struktúra
@@ -127,7 +139,18 @@ type SlaveBot struct {
 	uptimeKeyPath  string // csak teszthez felülírható
 	uptimeLastErr  string
 	uptimeLoggedOK bool
-	slaveDB        *YnMDb.SlaveDB
+	// Függő uptime nick bizonyítás (csak pending alatt).
+	uptimeVerifyCode    string
+	uptimeVerifyNick    string
+	uptimeVerifyExpires time.Time
+	uptimeVerifySent    time.Time
+	slaveDB             *YnMDb.SlaveDB
+	rescanMu            sync.Mutex
+	rescanTimers        map[string]*time.Timer
+	// Master offline alatt esedékessé vált automode scanek
+	// (kulcs: kisbetűs csatorna); master visszatérésekor futnak.
+	rescanPending    map[string]string
+	ownModesOverride func(channel string) string // csak teszthez
 }
 
 // UserSession - Felhasználói session

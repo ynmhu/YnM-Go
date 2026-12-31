@@ -1,14 +1,25 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMDb
 
 import (
@@ -357,7 +368,7 @@ func NewAdminDB() (*AdminDB, error) {
 	}
 
 	dbPath := filepath.Join("data", "ynm.db")
-	db, err := sql.Open("sqlite3", dbPath+"?_foreign_keys=1&_journal_mode=WAL")
+	db, err := sql.Open("sqlite3", dbPath+"?_foreign_keys=1&_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL")
 	if err != nil {
 		return nil, fmt.Errorf("couldn't open database: %v", err)
 	}
@@ -601,6 +612,9 @@ func createIndexes(db *sql.DB) error {
 	indexes := []string{
 		// users tábla indexek
 		`CREATE INDEX IF NOT EXISTS idx_users_nick ON users(nick COLLATE NOCASE)`,
+		`CREATE INDEX IF NOT EXISTS idx_users_hostmask ON users(hostmask COLLATE NOCASE)`,
+		`CREATE INDEX IF NOT EXISTS idx_users_discord_id ON users(discord_id COLLATE NOCASE)`,
+		`CREATE INDEX IF NOT EXISTS idx_users_telegram_id ON users(telegram_id COLLATE NOCASE)`,
 		`CREATE INDEX IF NOT EXISTS idx_users_password_expires ON users(password_expires)`,
 		`CREATE INDEX IF NOT EXISTS idx_users_password_created ON users(password_created DESC)`,
 		
@@ -613,6 +627,7 @@ func createIndexes(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_channel_users_nick ON channel_users(nick COLLATE NOCASE)`,
 		`CREATE INDEX IF NOT EXISTS idx_channel_users_channel ON channel_users(channel COLLATE NOCASE)`,
 		`CREATE INDEX IF NOT EXISTS idx_channel_users_nick_channel ON channel_users(nick, channel)`,
+		`CREATE INDEX IF NOT EXISTS idx_channel_users_hostmask_channel ON channel_users(hostmask COLLATE NOCASE, channel COLLATE NOCASE)`,
 		
 		// channel_modes tábla indexek
 		`CREATE INDEX IF NOT EXISTS idx_channel_modes_channel ON channel_modes(channel COLLATE NOCASE)`,

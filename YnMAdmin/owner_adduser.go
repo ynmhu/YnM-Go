@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package owner
 
@@ -76,7 +86,9 @@ func (p *YnmAdminPlugin) handleAddUserToChannelCommandFlexible(fullHostmask stri
 
         var autoOp, autoVoice, autoHalfop int
         switch role {
-        case "admin":
+        case "admin", "owner":
+            autoVoice = 1
+        case "operator":
             autoOp = 1
         case "vip":
             autoVoice = 1
@@ -91,15 +103,9 @@ func (p *YnmAdminPlugin) handleAddUserToChannelCommandFlexible(fullHostmask stri
             return
         }
 
-        // MODE parancs a megfelelő jogokhoz
-        switch role {
-        case "admin":
-            p.Bot.SendRaw(fmt.Sprintf("MODE %s +o %s", channelName, targetNick))
-        case "mod":
-            p.Bot.SendRaw(fmt.Sprintf("MODE %s +h-o %s %s", channelName, targetNick, targetNick))
-        case "vip":
-            p.Bot.SendRaw(fmt.Sprintf("MODE %s +voh %s %s %s", channelName, targetNick, targetNick, targetNick))
-        }
+        // Azonnali mód a rang szerint (VIP +v, mod +h, operator +o,
+        // admin/owner alap +v), automode beállítást tiszteletben tartva.
+        p.AutoApplyUserModes(targetNick, targetHostmask, channelName)
 
         // Visszajelzés a parancsot kiadó csatornába
         p.Bot.SendMessage(issuingChannel, fmt.Sprintf("Felhasználó hozzáadva: %s -> %s (%s)", targetNick, channelName, role))

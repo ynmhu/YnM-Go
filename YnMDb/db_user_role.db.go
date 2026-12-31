@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMDb
 
 import (
@@ -39,6 +48,87 @@ func normalizeHostmask(hostmask string) string {
 		return hostmask
 	}
 	return "*!*@" + hostmask
+}
+
+// globMatchHost is a case-insensitive * / ? glob match for hostmasks.
+func globMatchHost(pattern, value string) bool {
+	pattern = strings.ToLower(pattern)
+	value = strings.ToLower(value)
+	px, vx, starP, starV := 0, 0, -1, -1
+	for vx < len(value) {
+		if px < len(pattern) && (pattern[px] == '?' || pattern[px] == value[vx]) {
+			px++
+			vx++
+		} else if px < len(pattern) && pattern[px] == '*' {
+			starP = px
+			starV = vx
+			px++
+		} else if starP >= 0 {
+			px = starP + 1
+			starV++
+			vx = starV
+		} else {
+			return false
+		}
+	}
+	for px < len(pattern) && pattern[px] == '*' {
+		px++
+	}
+	return px == len(pattern)
+}
+
+// wildcardHostRole finds a role whose stored hostmask list contains
+// a wildcard pattern (e.g. *!*@*.ynm.hu) matching the caller's
+// host. Nick must also match the account, so a broad wildcard does
+// not hand the role to every other user under the same domain.
+func (a *AdminDB) wildcardHostRole(nick, normalizedHost, channel string) string {
+	if nick == "" {
+		return ""
+	}
+	queries := []struct {
+		q    string
+		args []interface{}
+	}{
+		{`SELECT hostmask, role FROM users WHERE nick = ? COLLATE NOCASE`, []interface{}{nick}},
+	}
+	if channel != "" {
+		queries = append(queries, struct {
+			q    string
+			args []interface{}
+		}{`SELECT hostmask, role FROM channel_users WHERE nick = ? COLLATE NOCASE AND LOWER(channel) = LOWER(?)`, []interface{}{nick, channel}})
+	}
+	best := ""
+	bestLevel := -1
+	levels := map[string]int{"owner": 5, "admin": 4, "mod": 3, "operator": 3, "vip": 2, "user": 1}
+	for _, query := range queries {
+		rows, err := a.db.Query(query.q, query.args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var hosts, role string
+			if err := rows.Scan(&hosts, &role); err != nil {
+				continue
+			}
+			for _, h := range splitHostmaskList(hosts) {
+				h = normalizeHostmask(h)
+				if !strings.Contains(h, "*") && !strings.Contains(h, "?") {
+					continue
+				}
+				// The canonical *!*@ prefix alone is not a wildcard host.
+				hostPart := strings.TrimPrefix(h, "*!*@")
+				if !strings.ContainsAny(hostPart, "*?") {
+					continue
+				}
+				if globMatchHost(h, normalizedHost) && levels[strings.ToLower(role)] > bestLevel {
+					best = strings.ToLower(role)
+					bestLevel = levels[best]
+				}
+			}
+		}
+		rows.Close()
+	}
+	return best
 }
 
 func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, error) {
@@ -138,6 +228,13 @@ func (a *AdminDB) GetUserRoleInChannel(nick, hostmask, channel string) (string, 
 		} else if err == sql.ErrNoRows {
 			if YnMModule.ShouldDebugForHostmask(normalizedHost) {
 			}
+		}
+	}
+
+	// ========== 2b. WILDCARD HOST (pl. *!*@*.ynm.hu, nick+host) ==========
+	if len(roles) == 0 {
+		if r := a.wildcardHostRole(nick, normalizedHost, channel); r != "" {
+			roles = append(roles, r)
 		}
 	}
 

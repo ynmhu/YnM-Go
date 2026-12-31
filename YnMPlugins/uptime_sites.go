@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 // UptimeSitesPlugin: az YnM szolgáltatások állapotát elsődlegesen az
@@ -378,11 +387,14 @@ func (p *UptimeSitesPlugin) runCheck(alert bool) []uptimeResult {
 	}
 	p.mu.Unlock()
 
-	if alert && p.bot != nil {
-		for _, a := range alerts {
-			log.Printf("📡 Uptime riasztás: %s", a)
-			for _, ch := range p.cfg.AlertChannels {
-				p.bot.SendMessage(ch, "∿∿🤖∿∿ "+a)
+	if alert {
+		SendMonitorAlertsWhatsApp(alerts)
+		if p.bot != nil {
+			for _, a := range alerts {
+				log.Printf("📡 Uptime riasztás: %s", a)
+				for _, ch := range p.cfg.AlertChannels {
+					p.bot.SendMessage(ch, "∿∿🤖∿∿ "+a)
+				}
 			}
 		}
 	}
@@ -446,6 +458,18 @@ func (p *UptimeSitesPlugin) HandleMessage(msg YnMIrC.Message) string {
 	prefix := "!"
 	if p.adminPlugin != nil {
 		prefix = p.adminPlugin.GetPrefixForHost(YnMModule.SimplifyHostmask(msg.Sender))
+	}
+	if strings.EqualFold(strings.TrimSpace(msg.Text), prefix+"alerttest") {
+		if p.adminPlugin != nil {
+			nick, hostmask := YnMModule.GetEffectiveNickAndHost(p.adminPlugin, msg.Sender)
+			if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, 3) {
+				return ""
+			}
+		}
+		if SendWhatsAppAlert("(Teszt) 🔔 WhatsApp riasztás próba: minden monitor/szolgáltatás bajáról szólok itt és privátban – " + time.Now().Format("15:04")) {
+			return "✅ (Teszt) WhatsApp riasztás elküldve csoportba + owner privátba."
+		}
+		return "⚠️ WhatsApp riasztás nem aktív (kapcsoló: YnMConfig/alerts.yaml)."
 	}
 	if !isUptimeSitesCommand(msg.Text, prefix) {
 		return ""

@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package main
 
@@ -49,7 +59,7 @@ func (sb *SlaveBot) Start() error {
 		UserName:              sb.config.Username,
 		RealName:              sb.config.Realname,
 		Channels:              sb.config.ChannelNames(),
-		ReconnectOnDisconnect: 5,
+		ReconnectOnDisconnect: 5 * time.Second,
 		ServerPassword:        sb.config.ServerPassword,
 		UseSASL:               sb.config.SASLUser != "" && sb.config.SASLPass != "",
 		SASLUser:              sb.config.SASLUser,
@@ -62,8 +72,8 @@ func (sb *SlaveBot) Start() error {
 			Enabled:  sb.config.UndernetUser != "" || sb.config.UndernetModes != "",
 			Username: sb.config.UndernetUser, Password: sb.config.UndernetPass, Modes: sb.config.UndernetModes,
 		},
-		AutoJoinWithoutLogin: false, // login előtt csak console szoba
-		Version:              "YnM-Go Multi-Bot 2.0",
+		AutoJoinWithoutLogin: sb.config.LoginBeforeJoin != nil && !*sb.config.LoginBeforeJoin, // login-before-join opció
+		Version:              "🤖 (YnM-Go v1.0.40.98)",
 		ConsoleChannel:       sb.config.ConsoleChannel,
 		TopicUpdateInterval:  sb.config.TopicUpdateInterval,
 		WebURL:               sb.config.WebURL,
@@ -80,6 +90,9 @@ func (sb *SlaveBot) Start() error {
 
 		// ✅ NIL adminPlugin átadása - slave botnak nincs rá szüksége
 		sb.topicUpdater = YnMCmd.NewTopicUpdaterPlugin(sb.ircClient, ircConfig, nil)
+		// Slave-nél join (332/MODE +o) és StartAutoInit is topic-triggert
+		// ad induláskor: dedupe ablakkal csak egyszer állítunk topicot.
+		sb.topicUpdater.EnableDedupe(90 * time.Second)
 
 		sb.topicUpdater.StartAutoInit(15 * time.Second)
 		go sb.topicTickerLoop()

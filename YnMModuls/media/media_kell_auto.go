@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package media
 
 import (
@@ -480,7 +502,7 @@ func (p *MoviePlugin) tryAutoMovieRequest(channel, requester, title string, year
 		if e.HasFile {
 			return true, fmt.Sprintf("🎬 @%s '%s' (%d) már megvan a könyvtárban: %s PIN: %s", requester, displayKellTitle(m), m.Year, e.Path, pin)
 		}
-		return true, fmt.Sprintf("🎬 @%s '%s' (%d) már Radarrban van, keresés/letöltés folyamatban. Mappa: %s PIN: %s, Jellyfinben megjelenéskor jelzek.", requester, displayKellTitle(m), m.Year, e.RootFolderPath, pin)
+		return true, fmt.Sprintf("🎬 @%s '%s' (%d) már Radarrban van, keresés/letöltés folyamatban. Mappa: %s PIN: %s, YnM Medián megjelenéskor jelzek.", requester, displayKellTitle(m), m.Year, e.RootFolderPath, pin)
 	}
 	profile := p.arr.ProfileID
 	if profile == 0 {
@@ -524,7 +546,7 @@ func (p *MoviePlugin) tryAutoMovieRequest(channel, requester, title string, year
 		_, _ = p.arrReq("POST", p.arr.RadarrURL, "/api/v3/command", p.arr.RadarrAPIKey, map[string]interface{}{"name": "MoviesSearch", "movieIds": []int{movieID}}, nil)
 		go p.reportReleaseCheck(channel, requester, m, movieID, root)
 	}
-	return true, fmt.Sprintf("🎬 @%s Találat: '%s' (%d) — Film hozzáadva letöltéshez, Radarr/Prowlarr keres magyar, max 1080p, max 3GB változatot. Kategória: %s, mappa: %s PIN: %s, Jellyfinben megjelenéskor jelzek.", requester, displayKellTitle(m), m.Year, label, root, pin)
+	return true, fmt.Sprintf("🎬 @%s Találat: '%s' (%d) — Film hozzáadva letöltéshez, Radarr/Prowlarr keres magyar, max 1080p, max 3GB változatot. Kategória: %s, mappa: %s PIN: %s, YnM Medián megjelenéskor jelzek.", requester, displayKellTitle(m), m.Year, label, root, pin)
 }
 
 func (p *MoviePlugin) radarrMovieExists(tmdbID int) bool {

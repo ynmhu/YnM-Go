@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 import (
@@ -30,7 +52,8 @@ var blockedWhatsAppCommands = map[string]bool{
 var directReplyCommands = map[string]bool{
 	"szamla": true, "számla": true, "szamlak": true, "számlák": true, "viz": true, "víz": true,
 	"villany": true, "aram": true, "áram": true, "gaz": true, "gáz": true,
-	"kesz": true, "kész": true, "whoami": true, "web": true, "add": true, "join": true,
+	"die": true, "kesz": true, "kész": true, "whoami": true, "web": true, "add": true, "join": true, "msg": true, "fb": true, "apitoken": true, "api": true, "meghivo": true, "meghívó": true, "invite": true,
+	"muse": true, "claude": true, "deepseek": true, "gpt": true, "gemini": true,
 }
 
 // isYnmInfoText reports "!ynm info ..." — account data, so the
@@ -59,14 +82,80 @@ func commandName(text string) string {
 	return first
 }
 
-func isCommandText(text string) bool {
+// waCommandName is commandName plus nick-addressed forms
+// ("YnM-Go msg Lajos Szia", "YnM-Beta: .msg ...").
+func waCommandName(text string) string {
 	fields := strings.Fields(strings.TrimSpace(text))
-	if len(fields) == 0 {
+	if len(fields) >= 2 {
+		first := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(fields[0], "@"), ":"), ","))
+		if first == "ynm-go" || first == "ynm-beta" || strings.HasPrefix(first, "ynm-") {
+			return commandName(strings.Join(fields[1:], " "))
+		}
+	}
+	return commandName(text)
+}
+
+// isMsgCommandText: owner !msg in any prefix/nick/bare-DM form.
+// Its body must never be relayed to IRC or logged.
+func isMsgCommandText(text string) bool {
+	if waCommandName(text) != "msg" {
 		return false
 	}
-	first := fields[0]
-	return strings.HasPrefix(first, "!") || strings.HasPrefix(first, "??") ||
-		(strings.HasPrefix(first, ".") && len(first) > 1)
+	if isCommandText(text) {
+		return true
+	}
+	// Nick-addressed: "YnM-Beta: !msg ..." / "YnM-Go msg ..."
+	fields := strings.Fields(strings.TrimSpace(text))
+	if len(fields) >= 2 {
+		first := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(fields[0], "@"), ":"), ","))
+		if first == "ynm-go" || first == "ynm-beta" || strings.HasPrefix(first, "ynm-") {
+			return true
+		}
+	}
+	return false
+}
+
+// isJoinChannelCommandText: "!join #channel [key]" — the IRC
+// channel form (owner, main bot), not the WhatsApp join-request
+// form (!join list/approve/reject/status).
+func isJoinChannelCommandText(text string) bool {
+	if waCommandName(text) != "join" {
+		return false
+	}
+	fields := strings.Fields(strings.TrimSpace(text))
+	// Skip nick-addressed first field if present.
+	if len(fields) >= 2 {
+		first := strings.ToLower(strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(fields[0], "@"), ":"), ","))
+		if first == "ynm-go" || first == "ynm-beta" || strings.HasPrefix(first, "ynm-") {
+			fields = fields[1:]
+		}
+	}
+	return len(fields) >= 2 && (strings.HasPrefix(fields[1], "#") || strings.HasPrefix(fields[1], "&"))
+}
+
+func isCommandText(text string) bool {
+	// Every line counts: a command on the second line of a WhatsApp
+	// message must not slip through the puppet echo either.
+	for _, line := range strings.Split(text, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		first := fields[0]
+		lower := strings.ToLower(first)
+		if strings.HasPrefix(first, "!") || strings.HasPrefix(first, "??") ||
+			(strings.HasPrefix(first, ".") && len(first) > 1) ||
+			(strings.HasPrefix(first, "-") && len(first) > 1) {
+			return true
+		}
+		switch lower {
+		case "kapu", "login", "logout", "whoami", "auth", "session",
+			"setpass", "chgpass", "addhost", "delhost", "forgetpass",
+			"ynm-go", "ynm-beta", "ynm":
+			return true
+		}
+	}
+	return false
 }
 
 // --- Connection events / reconnect ---
@@ -142,9 +231,37 @@ func (p *Plugin) scheduleWAReconnect() {
 
 // --- Incoming WhatsApp messages ---
 
+// relayHumanToIRC shows one human WhatsApp message on IRC: through
+// the sender's own puppet nick for VIP+ identities (any text,
+// command prefixes included), otherwise as a nick-only "[<nick>]"
+// line from the main bot. Phone number, JID and role never appear.
+func (p *Plugin) relayHumanToIRC(channel, groupJID, senderPhone, displayName, text string) {
+	if nick, account, hostmask := p.identityFor(senderPhone); account != "" && p.dispatcher != nil {
+		switch strings.ToLower(p.dispatcher.UserRole(nick, hostmask, channel)) {
+		case "vip", "mod", "operator", "admin", "owner":
+			if p.puppetSendFromGroup(nick, channel, groupJID, text) {
+				return
+			}
+		default:
+			p.puppetStop(nick, channel)
+		}
+	}
+	p.sendToIRC(channel, groupJID, p.relayPrefix(channel, senderPhone, displayName), text)
+}
+
 func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	v, ok := evt.(*events.Message)
-	if !ok || v.Message == nil {
+	if !ok {
+		return
+	}
+	// EARLIEST filter (Markus 2026-12-31): YnM-Beta must not even
+	// see what YnM-Muse writes on WhatsApp. Drop by phone JID/LID
+	// (incl. LID->phone resolution) before anything else: no log,
+	// no queue, no relay/puppet, no command, no recent-store.
+	if p.isYnMAccountEvent(v) {
+		return
+	}
+	if v.Message == nil {
 		return
 	}
 	targetChannel, isAllowed := p.cfg.channelForGroupJID(v.Info.Chat.String())
@@ -160,6 +277,9 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 			senderPhone = pn.User
 		}
 	}
+	if p.isYnMAccountPhone(senderPhone) {
+		return // YnM account's own messages: no queue/relay/command
+	}
 	msg := unwrapMessage(v.Message)
 
 	// Own messages (bridge account from a linked device): only
@@ -169,12 +289,12 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 		if text := plainText(msg); text != "" {
 			if cmd := parseClearCommand(text); cmd.isCommand && cmd.valid {
 				log.Printf("!clear received from WhatsApp account in %s", targetChannel)
-				go p.executeClear(targetChannel, cmd)
+				go p.executeClear(targetChannel, cmd, "WhatsApp account")
 			} else if cmd := parseTopicCommand(text); cmd.isCommand {
 				log.Printf("!topic received from WhatsApp account in %s", targetChannel)
 				key := quotedMessageKey(msg, v.Info.Chat)
 				go func() {
-					summary := p.executeTopicPin(targetChannel, cmd, key, "")
+					summary := p.executeTopicPinGroup(targetChannel, v.Info.Chat.String(), cmd, key, "")
 					p.sendReply(targetChannel, "", summary, false)
 				}()
 			}
@@ -183,7 +303,6 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	}
 
 	displayName := p.displayName(senderPhone)
-	relayPrefix := p.relayPrefix(targetChannel, senderPhone, displayName)
 
 	// !clear / !del from a WhatsApp admin: execute, do not relay.
 	if text := plainText(msg); text != "" {
@@ -191,10 +310,9 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 			if p.isWhatsAppAdmin(senderPhone) && cmd.valid {
 				log.Printf("!clear received from WhatsApp admin in %s", targetChannel)
 				go func() {
-					summary := p.executeClear(targetChannel, cmd)
-					if p.dispatcher != nil {
-						p.dispatcher.SendIRC(targetChannel, summary)
-					}
+					summary := p.executeClear(targetChannel, cmd, displayName)
+					// Bot summary on both sides, any direction.
+					p.sendReply(targetChannel, "", summary, false)
 				}()
 			}
 			return
@@ -217,12 +335,11 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 				return
 			}
 			key := quotedMessageKey(msg, v.Info.Chat)
+			groupJID := v.Info.Chat.String()
 			go func() {
-				summary := p.executeTopicPin(targetChannel, cmd, key, nick)
+				summary := p.executeTopicPinGroup(targetChannel, groupJID, cmd, key, nick)
+				// sendReply mirrors the bot summary to IRC too.
 				p.sendReply(targetChannel, senderPhone, summary, false)
-				if p.dispatcher != nil {
-					p.dispatcher.SendIRC(targetChannel, summary)
-				}
 			}()
 			return
 		}
@@ -232,18 +349,18 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	if protoMsg := msg.GetProtocolMessage(); protoMsg != nil {
 		switch protoMsg.GetType() {
 		case waProto.ProtocolMessage_REVOKE:
-			p.sendToIRC(targetChannel, relayPrefix, "[Üzenet visszavonva]")
+			p.relayHumanToIRC(targetChannel, v.Info.Chat.String(), senderPhone, displayName, "[Üzenet visszavonva]")
 		case waProto.ProtocolMessage_MESSAGE_EDIT:
 			if edited := protoMsg.GetEditedMessage(); edited != nil {
 				if text := extractMessageText(unwrapMessage(edited)); text != "" {
-					p.sendToIRC(targetChannel, relayPrefix, "[Szerkesztve] "+text)
+					p.relayHumanToIRC(targetChannel, v.Info.Chat.String(), senderPhone, displayName, "[Szerkesztve] "+text)
 				}
 			}
 		}
 		return
 	}
 	if v.Info.Edit == types.EditAttributeSenderRevoke || v.Info.Edit == types.EditAttributeAdminRevoke {
-		p.sendToIRC(targetChannel, relayPrefix, "[Üzenet visszavonva]")
+		p.relayHumanToIRC(targetChannel, v.Info.Chat.String(), senderPhone, displayName, "[Üzenet visszavonva]")
 		return
 	}
 
@@ -262,12 +379,12 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 		if orig := p.getRecentMessage(reaction.GetKey().GetID()); orig != nil && orig.Text != "" {
 			line += fmt.Sprintf(" (\"%s\")", truncateRunes(orig.Text, 60))
 		}
-		p.sendToIRC(targetChannel, relayPrefix, line)
+		p.relayHumanToIRC(targetChannel, v.Info.Chat.String(), senderPhone, displayName, line)
 		return
 	}
 
 	// Voice transcription (off by default; paid, needs approval).
-	if p.transcribeVoiceMessage(targetChannel, relayPrefix, displayName, msg) {
+	if p.transcribeVoiceMessage(targetChannel, v.Info.Chat.String(), senderPhone, displayName, msg) {
 		return
 	}
 
@@ -283,17 +400,23 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 	}
 	p.storeRecentMessage(v.Info.ID, displayName, targetChannel, text)
 
-	// !add carries a phone number and !join replies carry phone/
-	// answer data: never relay them to IRC, only run them (DM reply).
-	if isAddCommandText(plainText(msg)) || isJoinCommandText(plainText(msg)) {
+	// !add carries a phone number, !die/!apitoken/!owner may carry a
+	// confirmation code or password, blocked credential commands
+	// (login/chgpass/...) carry passwords and !join replies carry
+	// phone/answer data: never relay them to IRC, only run them
+	// (DM reply).
+	if isAddCommandText(plainText(msg)) || isJoinCommandText(plainText(msg)) || isMsgCommandText(plainText(msg)) || commandName(plainText(msg)) == "die" || waCommandName(plainText(msg)) == "fb" || waCommandName(plainText(msg)) == "apitoken" || waCommandName(plainText(msg)) == "api" || waCommandName(plainText(msg)) == "owner" || waCommandName(plainText(msg)) == "meghivo" || waCommandName(plainText(msg)) == "meghívó" || waCommandName(plainText(msg)) == "invite" || blockedWhatsAppCommands[waCommandName(plainText(msg))] {
 		go p.dispatch(targetChannel, senderPhone, displayName, plainText(msg), true)
 		return
 	}
 
 	// Relay to IRC first (chat continuity), then run commands through
 	// the bot dispatch. Commands work even when IRC is down: dispatch
-	// is in-process, the reply goes back to WhatsApp.
-	p.sendToIRC(targetChannel, relayPrefix, text)
+	// is in-process, the reply goes back to WhatsApp. Human text of
+	// every form (plain, !ping, -ping, .ping, !ssh) goes through the
+	// user's puppet when possible; the puppet echo is inert for the
+	// main bot, so dispatch below runs the command exactly once.
+	p.relayHumanToIRC(targetChannel, v.Info.Chat.String(), senderPhone, displayName, text)
 
 	if !p.cfg.Features.RelayCommands || p.dispatcher == nil {
 		return
@@ -313,6 +436,9 @@ func (p *Plugin) handleWhatsAppMessage(evt interface{}) {
 func (p *Plugin) handleWhatsAppDM(v *events.Message) {
 	if v.Info.IsFromMe || v.Info.IsGroup {
 		return
+	}
+	if p.isYnMAccountSender(v.Info.Sender, v.Info.SenderAlt, v.Info.Chat, false) {
+		return // YnM-Muse client: relay nowhere, no DM commands
 	}
 	if v.Info.Chat.Server != types.DefaultUserServer && v.Info.Chat.Server != types.HiddenUserServer {
 		return
@@ -342,6 +468,11 @@ func (p *Plugin) handleWhatsAppDM(v *events.Message) {
 		senderJIDs = append(senderJIDs, v.Info.SenderAlt.ToNonAD().String())
 	}
 
+	if isJoinChannelCommandText(text) {
+		// Owner "!join #channel" from WhatsApp DM: main bot joins.
+		go p.dispatch("", senderPhone, v.Info.PushName, text, true)
+		return
+	}
 	if isJoinCommandText(text) {
 		nick, account, hostmask := p.identityFor(senderPhone)
 		go func() {
@@ -358,6 +489,18 @@ func (p *Plugin) handleWhatsAppDM(v *events.Message) {
 		}()
 		return
 	}
+	// DM-ben !help/!lang megy (látogatónak jog/regisztráció üzenet
+	// rate limittel), owner !msg is (IRC főbotról küld), a többi
+	// DM továbbra is join-szűrés.
+	if cmd := waCommandName(text); cmd == "help" || cmd == "lang" || cmd == "die" || cmd == "msg" || cmd == "fb" || cmd == "apitoken" || cmd == "api" || cmd == "meghivo" || cmd == "meghívó" || cmd == "invite" {
+		go p.dispatch("", senderPhone, v.Info.PushName, text, true)
+		return
+	}
+	// Web Help válasz owner privátban: "#A1 szöveg", idézve, vagy
+	// kód nélkül egy aktív beszélgetésnél (Márkus, 2026-12-31).
+	if p.handleWebHelpDM(v, senderPhone, text, quotedText(msg)) {
+		return
+	}
 	go p.handleJoinAnswerDM(senderJIDs, senderPhone, v.Info.PushName, text)
 }
 
@@ -365,19 +508,22 @@ func (p *Plugin) handleWhatsAppDM(v *events.Message) {
 // dispatch with the sender's mapped identity and sends the reply
 // back to WhatsApp (group, or DM for sensitive commands).
 func (p *Plugin) dispatch(channel, senderPhone, displayName, text string, isCommand bool) {
+	if p.isYnMAccountPhone(senderPhone) {
+		return // YnM-Muse client never runs commands
+	}
 	if isCommand {
 		// "Bot is typing" in the group while the command runs; the
 		// reply (group or private DM) clears it.
 		p.sendTypingGroup(channel)
 	}
-	cmd := commandName(text)
+	cmd := waCommandName(text)
 	if isCommand && blockedWhatsAppCommands[cmd] {
 		p.sendReply(channel, senderPhone,
 			"⛔ Ez a parancs WhatsApp csoportban nem használható (jelszó/biztonság). IRC privátban igen.", true)
 		return
 	}
 	nick, account, hostmask := p.identityFor(senderPhone)
-	if isCommand && cmd == "join" {
+	if isCommand && cmd == "join" && !isJoinChannelCommandText(text) {
 		reply, _ := p.handleJoinCommand(YnMIrC.Message{
 			Sender: hostmask, Nick: nick, Hostmask: hostmask,
 			Channel: channel, Text: text, Source: "whatsapp",
@@ -395,7 +541,7 @@ func (p *Plugin) dispatch(channel, senderPhone, displayName, text string, isComm
 		p.sendReply(channel, senderPhone, reply, true)
 		return
 	}
-	direct := directReplyCommands[cmd] || isYnmInfoText(text)
+	direct := directReplyCommands[cmd] || isYnmInfoText(text) || channel == ""
 	ircMsg := YnMIrC.Message{
 		Sender:    hostmask,
 		Nick:      nick,
@@ -539,7 +685,10 @@ func withCaption(label, caption string) string {
 
 // --- Voice transcription (off by default) ---
 
-func (p *Plugin) transcribeVoiceMessage(channel, relayPrefix, displayName string, msg *waProto.Message) bool {
+func (p *Plugin) transcribeVoiceMessage(channel, groupJID, senderPhone, displayName string, msg *waProto.Message) bool {
+	if !p.cfg.allowsWhatsAppToIRCGroup(groupJID) {
+		return true // relay direction off: no paid transcription, no IRC line
+	}
 	cfg := p.cfg.Transcribe
 	if !cfg.Enabled || cfg.BotURL == "" || cfg.SharedSecret == "" {
 		return false
@@ -563,10 +712,10 @@ func (p *Plugin) transcribeVoiceMessage(channel, relayPrefix, displayName string
 		text, err := p.requestTranscription(audio, maxBytes)
 		if err != nil {
 			log.Printf("Transcribe failed, fallback label: %v", err)
-			p.sendToIRC(channel, relayPrefix, "[Hangüzenet]")
+			p.relayHumanToIRC(channel, groupJID, senderPhone, displayName, "[Hangüzenet]")
 			return
 		}
-		p.sendToIRC(channel, relayPrefix, "[Hangüzenet] "+text)
+		p.relayHumanToIRC(channel, groupJID, senderPhone, displayName, "[Hangüzenet] "+text)
 	}()
 	return true
 }

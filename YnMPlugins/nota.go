@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 // !nota – Legszebb Nóták keresés IRC-ről.
@@ -233,24 +255,24 @@ func (p *NotaPlugin) HandleMessage(msg YnMIrC.Message) string {
 	}
 	query := strings.TrimSpace(args)
 	if query == "" {
-		return ynmTr(msg.Nick, "🎵 Használat: !nota keresőszó (pl. !nota akácos út)", "🎵 Utilizare: !nota cuvânt de căutare (ex. !nota akácos út)", "🎵 Usage: !nota search term (e.g. !nota akácos út)")
+		return ynmPick(ynmMsgNick(msg), "🎵 Használat: !nota keresőszó (pl. !nota akácos út)", "🎵 Utilizare: !nota cuvânt de căutare (ex. !nota akácos út)", "🎵 Usage: !nota search term (e.g. !nota akácos út)", "🎵 Использование: !nota поисковое слово (напр. !nota akácos út)", "🎵 Verwendung: !nota Suchbegriff (z. B. !nota akácos út)")
 	}
 	nick := msg.Nick
 	if nick == "" {
 		nick = strings.Split(msg.Sender, "!")[0]
 	}
 	if !p.limiter.allow(strings.ToLower(nick)) {
-		return "🎵 Lassabban, pár másodperc múlva próbáld újra."
+		return ynmPick(nick, "🎵 Lassabban, pár másodperc múlva próbáld újra.", "🎵 Mai încet, încearcă din nou peste câteva secunde.", "🎵 Slow down, try again in a few seconds.", "🎵 Помедленнее, попробуйте снова через несколько секунд.", "🎵 Langsam, versuche es in ein paar Sekunden erneut.")
 	}
 	songs, err := p.loadSongs()
 	if err != nil {
-		return "🎵 Dalindex nem elérhető, próbáld később."
+		return ynmPick(nick, "🎵 Dalindex nem elérhető, próbáld később.", "🎵 Indexul de cântece nu este disponibil, încearcă mai târziu.", "🎵 Song index unavailable, try later.", "🎵 Индекс песен недоступен, попробуйте позже.", "🎵 Song-Index nicht verfügbar, versuche es später.")
 	}
 	results := searchNota(songs, query, 5)
 	if len(results) == 0 {
-		return fmt.Sprintf("🎵 Nincs találat erre: %s (%d dal között kerestem)", query, len(songs))
+		return fmt.Sprintf(ynmPick(nick, "🎵 Nincs találat erre: %s (%d dal között kerestem)", "🎵 Niciun rezultat pentru: %s (am căutat printre %d cântece)", "🎵 No match for: %s (searched %d songs)", "🎵 Нет совпадений для: %s (искал среди %d песен)", "🎵 Keine Übereinstimmung für: %s (%d Songs durchsucht)"), query, len(songs))
 	}
-	lines := []string{fmt.Sprintf("🎵 Találatok (%d dal között):", len(songs))}
+	lines := []string{fmt.Sprintf(ynmPick(nick, "🎵 Találatok (%d dal között):", "🎵 Rezultate (printre %d cântece):", "🎵 Results (among %d songs):", "🎵 Результаты (среди %d песен):", "🎵 Ergebnisse (unter %d Songs):"), len(songs))}
 	for _, song := range results {
 		lines = append(lines, fmt.Sprintf("🎶 %s — %s", song.Title, song.URL))
 	}

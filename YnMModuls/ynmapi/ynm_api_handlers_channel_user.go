@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynmapi
 
 import (
@@ -183,13 +192,37 @@ func (p *YnMApiPlugin) handleChannelUsersUpdate(w http.ResponseWriter, r *http.R
 			callerChanLevel := roleLevelOf(p.GetEffectiveRole(currentNick, tChannel))
 			if req.Field == "role" {
 				newRole := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", req.Value)))
-				if !validRoleName(newRole) || roleLevelOf(newRole) > callerChanLevel {
+				callerRole := strings.ToLower(p.GetEffectiveRole(currentNick, tChannel))
+				var curRole string
+				_ = db.QueryRow("SELECT role FROM channel_users WHERE id = ?", req.ID).Scan(&curRole)
+				if curRole == "" {
+					curRole = p.GetEffectiveRole(tNick, tChannel)
+				}
+				if !validRoleName(newRole) || !canGrantRole(callerRole, curRole, newRole) {
 					http.Error(w, "Ilyen szerepet nem adhatsz ebben a csatornában", http.StatusForbidden)
 					return
 				}
 			}
-			if strings.EqualFold(tNick, currentNick) && callerChanLevel < roleLevelOf("mod") &&
-				(req.Field == "role" || req.Field == "auto_op" || req.Field == "auto_voice" || req.Field == "auto_halfop") {
+			if req.Field == "auto_op" || req.Field == "auto_voice" || req.Field == "auto_halfop" {
+				// Automode ladder: admin sets operator/mod/vip,
+				// operator sets mod/vip, mod sets vip, vip nobody
+				// else; self always (admin/owner self up to +o).
+				// Mode cap is the target rank maximum.
+				callerRole := strings.ToLower(p.GetEffectiveRole(currentNick, tChannel))
+				fieldRank := map[string]int{"auto_voice": 1, "auto_halfop": 2, "auto_op": 3}[req.Field]
+				var targetRole string
+				_ = db.QueryRow("SELECT role FROM channel_users WHERE id = ?", req.ID).Scan(&targetRole)
+				if targetRole == "" {
+					targetRole = p.GetEffectiveRole(tNick, tChannel)
+				}
+				targetMax := map[string]int{"vip": 1, "mod": 2, "operator": 3, "admin": 3, "owner": 3}[strings.ToLower(targetRole)]
+				if grantRoleLevel(callerRole) == 0 || fieldRank > targetMax ||
+					(!strings.EqualFold(tNick, currentNick) && grantRoleLevel(callerRole) <= grantRoleLevel(targetRole)) {
+					http.Error(w, "Automode: csak magadnak vagy kisebb rangúnak, saját módodig", http.StatusForbidden)
+					return
+				}
+			}
+			if strings.EqualFold(tNick, currentNick) && callerChanLevel < roleLevelOf("mod") && req.Field == "role" {
 				http.Error(w, "Saját jogaidat nem emelheted", http.StatusForbidden)
 				return
 			}
@@ -262,6 +295,35 @@ func (p *YnMApiPlugin) handleChannelUsersUpdate(w http.ResponseWriter, r *http.R
 			"error":   "Channel user not found",
 		})
 		return
+	}
+
+	// Panel automode sync: highest enabled flag wins, all off = off
+	// (role default would otherwise switch it back on at join).
+	if req.Field == "auto_op" || req.Field == "auto_voice" || req.Field == "auto_halfop" {
+		var n, h, ch string
+		var ao, av, ah bool
+		if err := db.QueryRow("SELECT nick,hostmask,channel,auto_op,auto_voice,auto_halfop FROM channel_users WHERE id=?", req.ID).Scan(&n, &h, &ch, &ao, &av, &ah); err == nil {
+			mode := "off"
+			if av {
+				mode = "+v"
+			}
+			if ah {
+				mode = "+h"
+			}
+			if ao {
+				mode = "+o"
+			}
+			server := ""
+			if p.cfg != nil {
+				server = p.cfg.TLSServerName
+				if server == "" {
+					server = p.cfg.Server
+				}
+			}
+			_, _ = db.Exec(`CREATE TABLE IF NOT EXISTS automode_settings (server TEXT NOT NULL COLLATE NOCASE, channel TEXT NOT NULL COLLATE NOCASE, nick TEXT NOT NULL COLLATE NOCASE, hostmask TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL, updated_by TEXT NOT NULL DEFAULT '', updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(server,channel,nick))`)
+			_, _ = db.Exec(`INSERT INTO automode_settings(server,channel,nick,hostmask,mode,updated_by,updated_at) VALUES(?,?,?,?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(server,channel,nick) DO UPDATE SET hostmask=excluded.hostmask,mode=excluded.mode,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`,
+				strings.ToLower(server), strings.ToLower(ch), n, h, mode, currentNick)
+		}
 	}
 
 	// ========== IRC MODE PARANCS KÜLDÉSE ==========
@@ -427,34 +489,16 @@ func (p *YnMApiPlugin) handleChannelUsersAdd(w http.ResponseWriter, r *http.Requ
 	// local role (az adott csatornában milyen)
 	channelName := strings.TrimSpace(req.Channel)
 	currentChannelRole := strings.ToLower(strings.TrimSpace(p.GetUserChannelRole(addedBy, channelName)))
-	if requestedRole == "admin" || requestedRole == "owner" {
-		if globalRole != "owner" && globalRole != "admin" {
-			http.Error(w, "Only global admin/owner can assign admin/owner role", http.StatusForbidden)
-			return
-		}
+	// Grant ladder on the stronger of global/local role:
+	// admin -> operator/mod/vip, operator -> mod/vip, mod -> vip,
+	// vip/user -> nobody; only owner assigns admin/owner.
+	callerRole := globalRole
+	if grantRoleLevel(currentChannelRole) > grantRoleLevel(callerRole) {
+		callerRole = currentChannelRole
 	}
-	// Globál owner/admin: mindent adhat
-	if globalRole != "owner" && globalRole != "admin" {
-		switch currentChannelRole {
-		case "owner", "admin":
-			// local admin -> adhat vip-et és mod-ot
-			if requestedRole != "vip" && requestedRole != "mod" {
-				http.Error(w, "Local admin can only add vip or mod", http.StatusForbidden)
-				return
-			}
-
-		case "mod":
-			// local mod -> csak vip-et adhat
-			if requestedRole != "vip" {
-				http.Error(w, "Local mod can only add vip", http.StatusForbidden)
-				return
-			}
-
-		default:
-			// vip/user/unknown -> nem adhat hozzá senkit
-			http.Error(w, "Insufficient permissions to add channel user", http.StatusForbidden)
-			return
-		}
+	if !canGrantRole(callerRole, "", requestedRole) {
+		http.Error(w, "Ilyen szerepet nem adhatsz (jogadás: admin>operator>mod>vip)", http.StatusForbidden)
+		return
 	}
 	// ===== PERMISSION END =====
 	stmt, err := db.Prepare(`

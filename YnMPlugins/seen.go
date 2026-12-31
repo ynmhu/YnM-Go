@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -208,7 +218,7 @@ func (p *SeenPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if strings.HasPrefix(strings.ToLower(text), strings.ToLower(prefix+"seen")) {
 		parts := strings.Fields(text)
 		if len(parts) < 2 {
-			return "Usage: " + prefix + "seen <nick>"
+			return ynmPick(ynmMsgNick(msg), "Használat: ", "Utilizare: ", "Usage: ", "Использование: ", "Verwendung: ") + prefix + "seen <nick>"
 		}
 		targetNick := parts[1]
 
@@ -216,7 +226,7 @@ func (p *SeenPlugin) HandleMessage(msg YnMIrC.Message) string {
 			fmt.Fprintf(os.Stderr, "Failed to store search: %v\n", err)
 		}
 
-		return p.querySeen(targetNick)
+		return p.querySeen(targetNick, ynmLang(ynmMsgNick(msg)))
 	}
 
 	// ========== PASSZÍV MENTÉS & ÉRTESÍTÉS ==========
@@ -249,7 +259,7 @@ func (p *SeenPlugin) HandleMessage(msg YnMIrC.Message) string {
 					ts, _ := time.Parse(TimeFormat, timestampStr)
 					if now.Sub(ts) > p.searchNotificationDelay {
 						notifications = append(notifications,
-							fmt.Sprintf("🚨 @%s, @%s searched for you (%s)", originalNick, searcher, ts.Format(DisplayTimeFormat)))
+							fmt.Sprintf(ynmPick(originalNick, "🚨 @%s, @%s keresett téged (%s)", "🚨 @%s, @%s te-a căutat (%s)", "🚨 @%s, @%s searched for you (%s)", "🚨 @%s, @%s искал(а) вас (%s)", "🚨 @%s, @%s hat nach dir gesucht (%s)"), originalNick, searcher, ts.Format(DisplayTimeFormat)))
 					}
 				}
 			}
@@ -295,7 +305,7 @@ func (p *SeenPlugin) storeSeen(nick, message string, timestamp time.Time) error 
 	return err
 }
 
-func (p *SeenPlugin) querySeen(nick string) string {
+func (p *SeenPlugin) querySeen(nick, lang string) string {
 	p.dbMutex.RLock()
 	defer p.dbMutex.RUnlock()
 
@@ -310,7 +320,7 @@ func (p *SeenPlugin) querySeen(nick string) string {
 	`, nick).Scan(&record.User, &record.LastMessage, &timestampStr)
 
 	if err != nil {
-		return fmt.Sprintf("No data found for '@%s'.", nick)
+		return fmt.Sprintf(ynmPickLang(lang, "Nincs adat róla: '@%s'.", "Nu există date pentru '@%s'.", "No data found for '@%s'.", "Нет данных о '@%s'.", "Keine Daten für '@%s' gefunden."), nick)
 	}
 
 	storedTime, err := time.Parse(TimeFormat, timestampStr)
@@ -318,24 +328,24 @@ func (p *SeenPlugin) querySeen(nick string) string {
 		storedTime = time.Now().UTC()
 	}
 
-	return fmt.Sprintf("%s's last message: '%s' (%s, %s)",
-		record.User, record.LastMessage, storedTime.Format(DisplayTimeFormat), p.formatTimeAgo(storedTime))
+	return fmt.Sprintf(ynmPickLang(lang, "%s utolsó üzenete: '%s' (%s, %s)", "Ultimul mesaj al lui %s: '%s' (%s, %s)", "%s's last message: '%s' (%s, %s)", "Последнее сообщение %s: '%s' (%s, %s)", "Letzte Nachricht von %s: '%s' (%s, %s)"),
+		record.User, record.LastMessage, storedTime.Format(DisplayTimeFormat), p.formatTimeAgo(storedTime, lang))
 }
 
-func (p *SeenPlugin) formatTimeAgo(timestamp time.Time) string {
+func (p *SeenPlugin) formatTimeAgo(timestamp time.Time, lang string) string {
 	duration := time.Since(timestamp)
 
 	switch {
 	case duration < time.Second:
-		return "just now"
+		return ynmPickLang(lang, "épp most", "chiar acum", "just now", "только что", "gerade eben")
 	case duration < time.Minute:
-		return fmt.Sprintf("%d seconds ago", int(duration.Seconds()))
+		return fmt.Sprintf(ynmPickLang(lang, "%d másodperce", "acum %d secunde", "%d seconds ago", "%d сек. назад", "vor %d Sekunden"), int(duration.Seconds()))
 	case duration < time.Hour:
-		return fmt.Sprintf("%d minutes ago", int(duration.Minutes()))
+		return fmt.Sprintf(ynmPickLang(lang, "%d perce", "acum %d minute", "%d minutes ago", "%d мин. назад", "vor %d Minuten"), int(duration.Minutes()))
 	case duration < 24*time.Hour:
-		return fmt.Sprintf("%d hours ago", int(duration.Hours()))
+		return fmt.Sprintf(ynmPickLang(lang, "%d órája", "acum %d ore", "%d hours ago", "%d ч. назад", "vor %d Stunden"), int(duration.Hours()))
 	default:
-		return fmt.Sprintf("%d days ago", int(duration.Hours()/24))
+		return fmt.Sprintf(ynmPickLang(lang, "%d napja", "acum %d zile", "%d days ago", "%d дн. назад", "vor %d Tagen"), int(duration.Hours()/24))
 	}
 }
 

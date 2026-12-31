@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 // Uptime Kuma státusz API integráció.
@@ -219,12 +241,27 @@ func (p *UptimeSitesPlugin) sendUptimeAlert(alert string) {
 		return
 	}
 	log.Printf("📡 Uptime Kuma riasztás: %s", alert)
+	SendWhatsAppAlert(formatMonitorAlertWhatsApp(alert))
 	if p.bot == nil {
 		return
 	}
 	for _, ch := range p.cfg.AlertChannels {
 		p.bot.SendMessage(ch, "∿∿🤖∿∿ "+alert)
 	}
+}
+
+// sendUptimeAlerts: IRC egyenként, WhatsApp tömeges leállásnál
+// egy összefoglaló sorban (minden névvel), flood nélkül.
+func (p *UptimeSitesPlugin) sendUptimeAlerts(alerts []string) {
+	for _, alert := range alerts {
+		log.Printf("📡 Uptime Kuma riasztás: %s", alert)
+		if p.bot != nil {
+			for _, ch := range p.cfg.AlertChannels {
+				p.bot.SendMessage(ch, "∿∿🤖∿∿ "+alert)
+			}
+		}
+	}
+	SendMonitorAlertsWhatsApp(alerts)
 }
 
 // pollKuma lekérdezi az API-t, frissíti a cache-t és állapotváltáskor riaszt.
@@ -271,9 +308,7 @@ func (p *UptimeSitesPlugin) pollKuma(initial bool) ([]uptimeResult, error) {
 	p.kumaLastOK = time.Now()
 	p.kumaMu.Unlock()
 
-	for _, alert := range alerts {
-		p.sendUptimeAlert(alert)
-	}
+	p.sendUptimeAlerts(alerts)
 	return results, nil
 }
 

@@ -1,14 +1,25 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu          – főoldal
-//  https://forum.ynm.hu    – hivatalos fórum
-//  https://ynm-go.ynm.hu   – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMCmd
 
 import (
@@ -20,7 +31,7 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
-// LangPlugin: !lang hu|ro|en – a felhasználó nyelvének beállítása.
+// LangPlugin: !lang hu|ro|en|ru|de – a felhasználó nyelvének beállítása.
 // A választás a data/user_lang.json fájlba mentődik, és ha a felhasználónak
 // van DB sora, a users.lang mező is frissül (Hu/Ro/En). Közös alapnyelv:
 // panel/API beállítás, ennek hiányában angol. Egyéni !lang ezt felülírja.

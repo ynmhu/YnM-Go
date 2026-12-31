@@ -1,9 +1,33 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMCmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,12 +35,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"net/http"
-	"encoding/json"
 
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
@@ -30,10 +52,10 @@ type UnifiedUpdatePlugin struct {
 	adminPlugin       *owner.YnmAdminPlugin
 	lastCheck         time.Time
 	lastNotify        time.Time
-	lastVersion       map[string]time.Time  // For !version command rate limiting
+	lastVersion       map[string]time.Time // For !version command rate limiting
 	hasUpdate         bool
 	latestTag         string
-	lastETag string
+	lastETag          string
 	checkInterval     time.Duration
 	notifyInterval    time.Duration
 	enabled           bool
@@ -77,8 +99,8 @@ func NewUnifiedUpdatePlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugi
 		lastVersion:       make(map[string]time.Time),
 	}
 
-//	log.Printf("[UnifiedUpdate] Plugin initialized - enabled: %v, auto_upgrade: %v, check_interval: %v", 
-//		plugin.enabled, plugin.autoUpgrade, plugin.checkInterval)
+	//	log.Printf("[UnifiedUpdate] Plugin initialized - enabled: %v, auto_upgrade: %v, check_interval: %v",
+	//		plugin.enabled, plugin.autoUpgrade, plugin.checkInterval)
 
 	return plugin
 }
@@ -99,8 +121,6 @@ func (p *UnifiedUpdatePlugin) HandleMessage(msg YnMIrC.Message) string {
 	if role != "owner" {
 		return ""
 	}
-
-
 
 	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
 	if err != nil {
@@ -216,12 +236,12 @@ func (p *UnifiedUpdatePlugin) OnTick() []YnMIrC.Message {
 
 			if p.autoUpgrade && !p.upgrading {
 				// Check cooldown period
-				if p.failedAttempts >= p.maxFailedAttempts && 
-				   time.Since(p.lastFailedTime) < p.cooldownPeriod {
+				if p.failedAttempts >= p.maxFailedAttempts &&
+					time.Since(p.lastFailedTime) < p.cooldownPeriod {
 					log.Printf("[UnifiedUpdate] In cooldown period, skipping auto-upgrade")
 					messages = append(messages, YnMIrC.Message{
 						Channel: p.adminPlugin.Cfg.ConsoleChannel,
-						Text: fmt.Sprintf("⏳ Auto-upgrade in cooldown after %d failed attempts. Next attempt in %v", 
+						Text: fmt.Sprintf("⏳ Auto-upgrade in cooldown after %d failed attempts. Next attempt in %v",
 							p.failedAttempts, p.cooldownPeriod-time.Since(p.lastFailedTime)),
 					})
 				} else {
@@ -229,16 +249,16 @@ func (p *UnifiedUpdatePlugin) OnTick() []YnMIrC.Message {
 					go func(targetTag string) {
 						if err := p.performUpgrade(targetTag, false); err != nil {
 							log.Printf("[UnifiedUpdate] Auto-upgrade failed: %v", err)
-							p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel, 
+							p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel,
 								fmt.Sprintf("❌ Auto-upgrade failed: %v", err))
-							
+
 							if p.failedAttempts < p.maxFailedAttempts {
-								p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel, 
-									fmt.Sprintf("🔄 Will retry on next check (%d/%d attempts)", 
+								p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel,
+									fmt.Sprintf("🔄 Will retry on next check (%d/%d attempts)",
 										p.failedAttempts, p.maxFailedAttempts))
 							} else {
-								p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel, 
-									fmt.Sprintf("🚫 Auto-upgrade disabled for %v after %d failed attempts", 
+								p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel,
+									fmt.Sprintf("🚫 Auto-upgrade disabled for %v after %d failed attempts",
 										p.cooldownPeriod, p.maxFailedAttempts))
 							}
 						}
@@ -253,7 +273,7 @@ func (p *UnifiedUpdatePlugin) OnTick() []YnMIrC.Message {
 		p.lastNotify = now
 		messages = append(messages, YnMIrC.Message{
 			Channel: p.adminPlugin.Cfg.ConsoleChannel,
-			Text: fmt.Sprintf("ℹ️ New version available: %s (current: %s) | Use: !upgrade", 
+			Text: fmt.Sprintf("ℹ️ New version available: %s (current: %s) | Use: !upgrade",
 				p.latestTag, owner.YnMVersion),
 		})
 	}
@@ -272,56 +292,55 @@ func (p *UnifiedUpdatePlugin) checkForUpdate() (bool, string, error) {
 
 // checkForUpdateSync - synchronous version for manual commands
 func (p *UnifiedUpdatePlugin) checkForUpdateSync(dir string) (bool, string, error) {
-    currentVersion := owner.YnMVersion
+	currentVersion := owner.YnMVersion
 
-    ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-    defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
-    req, err := http.NewRequestWithContext(ctx, "GET",
-        "https://git.ynm.hu/api/v1/repos/markus/YnM-Go/tags?limit=1", nil)
-    if err != nil {
-        return false, "", fmt.Errorf("request error: %v", err)
-    }
+	req, err := http.NewRequestWithContext(ctx, "GET",
+		"https://git.ynm.hu/api/v1/repos/markus/YnM-Go/tags?limit=1", nil)
+	if err != nil {
+		return false, "", fmt.Errorf("request error: %v", err)
+	}
 
-    if p.lastETag != "" {
-        req.Header.Set("If-None-Match", p.lastETag)
-    }
+	if p.lastETag != "" {
+		req.Header.Set("If-None-Match", p.lastETag)
+	}
 
-    resp, err := http.DefaultClient.Do(req)
-    if err != nil {
-        return false, "", fmt.Errorf("http error: %v", err)
-    }
-    defer resp.Body.Close()
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return false, "", fmt.Errorf("http error: %v", err)
+	}
+	defer resp.Body.Close()
 
-    if et := resp.Header.Get("ETag"); et != "" {
-        p.lastETag = et
-    }
+	if et := resp.Header.Get("ETag"); et != "" {
+		p.lastETag = et
+	}
 
-    switch resp.StatusCode {
-    case http.StatusNotModified:
-        return false, "", nil // 304 → nincs újdonság, ~0 bájt ✅
-    case http.StatusOK:
-        // feldolgozzuk lent
-    default:
-        return false, "", fmt.Errorf("unexpected status: %d", resp.StatusCode)
-    }
+	switch resp.StatusCode {
+	case http.StatusNotModified:
+		return false, "", nil // 304 → nincs újdonság, ~0 bájt ✅
+	case http.StatusOK:
+		// feldolgozzuk lent
+	default:
+		return false, "", fmt.Errorf("unexpected status: %d", resp.StatusCode)
+	}
 
-    var tags []struct {
-        Name string `json:"name"` // pl. "YnM-v1.0.40.84"
-    }
-    if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
-        return false, "", fmt.Errorf("json error: %v", err)
-    }
-    if len(tags) == 0 {
-        return false, "", fmt.Errorf("no tags found")
-    }
+	var tags []struct {
+		Name string `json:"name"` // pl. "YnM-v1.0.40.84"
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
+		return false, "", fmt.Errorf("json error: %v", err)
+	}
+	if len(tags) == 0 {
+		return false, "", fmt.Errorf("no tags found")
+	}
 
-    latestTag := tags[0].Name
-    comparison := p.compareVersions(currentVersion, latestTag)
+	latestTag := tags[0].Name
+	comparison := p.compareVersions(currentVersion, latestTag)
 
-    return comparison < 0, latestTag, nil
+	return comparison < 0, latestTag, nil
 }
-
 
 func (p *UnifiedUpdatePlugin) performUpgrade(targetTag string, isManual bool) error {
 	if p.upgrading {
@@ -352,7 +371,7 @@ func (p *UnifiedUpdatePlugin) performUpgrade(targetTag string, isManual bool) er
 	log.Printf("[UnifiedUpdate] Starting %s: %s -> %s", upgradeType, owner.YnMVersion, targetTag)
 
 	// Send initial message
-	p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel, 
+	p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel,
 		fmt.Sprintf("⬇️ %s starting: %s -> %s", upgradeType, owner.YnMVersion, targetTag))
 
 	// Set PATH
@@ -366,14 +385,14 @@ func (p *UnifiedUpdatePlugin) performUpgrade(targetTag string, isManual bool) er
 	}
 	tmpDir := filepath.Join(homeDir, ".cache", "ynm-build-tmp")
 	cacheDir := filepath.Join(homeDir, ".cache", "go-build")
-	
+
 	// Create directories if they don't exist
 	os.MkdirAll(tmpDir, 0755)
 	os.MkdirAll(cacheDir, 0755)
-	
+
 	os.Setenv("TMPDIR", tmpDir)
 	os.Setenv("GOCACHE", cacheDir)
-	
+
 	log.Printf("[UnifiedUpdate] Using TMPDIR=%s, GOCACHE=%s", tmpDir, cacheDir)
 
 	// Find Go binary
@@ -485,10 +504,10 @@ func (p *UnifiedUpdatePlugin) updateFromGit(dir string) error {
 		output := strings.TrimSpace(string(out))
 		if strings.Contains(output, "would be overwritten by merge") {
 			p.bot.SendMessage(p.adminPlugin.Cfg.ConsoleChannel, "⚠️ Overwriting local changes (git reset --hard)...")
-			
+
 			ctx2, cancel2 := context.WithTimeout(context.Background(), 1*time.Minute)
 			defer cancel2()
-			
+
 			cmdReset := exec.CommandContext(ctx2, "git", "reset", "--hard")
 			cmdReset.Dir = dir
 			if resetOut, resetErr := cmdReset.CombinedOutput(); resetErr != nil {
@@ -497,7 +516,7 @@ func (p *UnifiedUpdatePlugin) updateFromGit(dir string) error {
 
 			ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel3()
-			
+
 			cmdGit2 := exec.CommandContext(ctx3, "git", "pull")
 			cmdGit2.Dir = dir
 			if out2, err2 := cmdGit2.CombinedOutput(); err2 != nil {
@@ -532,9 +551,19 @@ func (p *UnifiedUpdatePlugin) buildBinary(goBinary, dir string) error {
 	return nil
 }
 
+// cleanVersion strips display/tag prefixes: "YnM-Go v1.0.."
+// (current display) and legacy "YnM-v1.0.." git tags.
+func cleanVersion(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(v, "YnM-Go v")
+	v = strings.TrimPrefix(v, "YnM-Go ")
+	v = strings.TrimPrefix(v, "YnM-v")
+	return strings.TrimPrefix(v, "v")
+}
+
 func (p *UnifiedUpdatePlugin) compareVersions(v1, v2 string) int {
-	clean1 := strings.TrimPrefix(v1, "YnM-v")
-	clean2 := strings.TrimPrefix(v2, "YnM-v")
+	clean1 := cleanVersion(v1)
+	clean2 := cleanVersion(v2)
 
 	parts1 := strings.Split(clean1, ".")
 	parts2 := strings.Split(clean2, ".")
@@ -625,7 +654,7 @@ func (p *UnifiedUpdatePlugin) sortVersionTags(tags []string) []string {
 	var vers []ver
 
 	for _, t := range tags {
-		versionStr := strings.TrimPrefix(t, "YnM-v")
+		versionStr := cleanVersion(t)
 		nums := strings.Split(versionStr, ".")
 		var parts []int
 		valid := true
@@ -686,19 +715,19 @@ func (p *UnifiedUpdatePlugin) SetAutoUpgrade(enabled bool) {
 
 func (p *UnifiedUpdatePlugin) GetStatus() map[string]interface{} {
 	return map[string]interface{}{
-		"enabled":              p.enabled,
-		"auto_upgrade":         p.autoUpgrade,
-		"upgrading":            p.upgrading,
-		"has_update":           p.hasUpdate,
-		"latest_tag":           p.latestTag,
-		"current_version":      owner.YnMVersion,
-		"last_check":           p.lastCheck,
-		"last_notify":          p.lastNotify,
-		"check_interval":       p.checkInterval.String(),
-		"notify_interval":      p.notifyInterval.String(),
-		"failed_attempts":      p.failedAttempts,
-		"max_failed_attempts":  p.maxFailedAttempts,
-		"cooldown_period":      p.cooldownPeriod.String(),
-		"last_failed_time":     p.lastFailedTime,
+		"enabled":             p.enabled,
+		"auto_upgrade":        p.autoUpgrade,
+		"upgrading":           p.upgrading,
+		"has_update":          p.hasUpdate,
+		"latest_tag":          p.latestTag,
+		"current_version":     owner.YnMVersion,
+		"last_check":          p.lastCheck,
+		"last_notify":         p.lastNotify,
+		"check_interval":      p.checkInterval.String(),
+		"notify_interval":     p.notifyInterval.String(),
+		"failed_attempts":     p.failedAttempts,
+		"max_failed_attempts": p.maxFailedAttempts,
+		"cooldown_period":     p.cooldownPeriod.String(),
+		"last_failed_time":    p.lastFailedTime,
 	}
 }

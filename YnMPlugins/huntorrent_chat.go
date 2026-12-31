@@ -1,41 +1,56 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
 	"fmt"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"io"
 	"log"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 )
 
 type HunTorrentPlugin struct {
-	bot         *YnMIrC.Client
-	config      *YnMConfig.HunTorrentConfig
+	bot          *YnMIrC.Client
+	config       *YnMConfig.HunTorrentConfig
 	lastMessages map[string]bool // üzenetek követése duplikáció ellen
-	initialized bool            // első futás jelzése
+	initialized  bool            // első futás jelzése
+	stopChan     chan struct{}
+	stopOnce     sync.Once
 }
 
 func NewHunTorrentPlugin(bot *YnMIrC.Client, config *YnMConfig.HunTorrentConfig) *HunTorrentPlugin {
 	return &HunTorrentPlugin{
-		bot:         bot,
-		config:      config,
+		bot:          bot,
+		config:       config,
 		lastMessages: make(map[string]bool),
 		initialized:  false,
+		stopChan:     make(chan struct{}),
 	}
 }
 
@@ -43,16 +58,26 @@ func (p *HunTorrentPlugin) Start() {
 	go p.monitorChat()
 }
 
+func (p *HunTorrentPlugin) Stop() {
+	p.stopOnce.Do(func() {
+		if p.stopChan != nil {
+			close(p.stopChan)
+		}
+	})
+}
+
 func (p *HunTorrentPlugin) monitorChat() {
 	ticker := time.NewTicker(60 * time.Second)
 	defer ticker.Stop()
 
 	//log.Printf("[HunTorrentPlugin] Chat monitoring elindítva, ellenőrzés 60 másodpercenként")
-	
+
 	for {
 		select {
 		case <-ticker.C:
 			p.checkNewMessages()
+		case <-p.stopChan:
+			return
 		}
 	}
 }
@@ -114,7 +139,7 @@ func (p *HunTorrentPlugin) fetchChatMessages() ([]ChatMessage, error) {
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 	}
-	
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -136,9 +161,9 @@ func (p *HunTorrentPlugin) parseChatMessages(html string) ([]ChatMessage, error)
 
 	// HTML tag eltávolító regex
 	htmlTagRegex := regexp.MustCompile(`<[^>]*>`)
-	
+
 	var messages []ChatMessage
-	
+
 	for _, m := range matches {
 		nick := p.unescapeHTML(m[1])
 		message := p.unescapeHTML(m[2])
@@ -146,7 +171,7 @@ func (p *HunTorrentPlugin) parseChatMessages(html string) ([]ChatMessage, error)
 
 		// HTML tagek eltávolítása
 		message = htmlTagRegex.ReplaceAllString(message, "")
-		
+
 		// Többszörös szóközök normalizálása
 		message = regexp.MustCompile(`\s+`).ReplaceAllString(message, " ")
 		message = strings.TrimSpace(message)

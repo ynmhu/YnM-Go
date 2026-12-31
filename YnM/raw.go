@@ -1,14 +1,25 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnM
 
 import (
@@ -163,7 +174,7 @@ func (p *CTCPPlugin) HandleMessage(msg YnMIrC.Message) string {
 	switch command {
 	case "VERSION":
 		// owner package-ből importálva (YnMAdmin/owner_monitor.go-ból)
-		versionResponse := fmt.Sprintf("(%s) - https://bot.ynm.hu", owner.YnMVersion)
+		versionResponse := fmt.Sprintf("🤖 (%s) - https://ynm-go.ynm.hu", owner.YnMVersion)
 		p.bot.SendRaw(fmt.Sprintf("NOTICE %s :\001VERSION %s\001", nick, versionResponse))
 		
 	case "PING":
@@ -174,7 +185,7 @@ func (p *CTCPPlugin) HandleMessage(msg YnMIrC.Message) string {
 		p.bot.SendRaw(fmt.Sprintf("NOTICE %s :\001TIME %s\001", nick, timeResponse))
 		
 	case "FINGER":
-		fingerResponse := fmt.Sprintf("(%s) - https://bot.ynm.hu", owner.YnMVersion)
+		fingerResponse := fmt.Sprintf("🤖 (%s) - https://ynm-go.ynm.hu", owner.YnMVersion)
 		p.bot.SendRaw(fmt.Sprintf("NOTICE %s :\001FINGER %s\001", nick, fingerResponse))
 		
 	case "CLIENTINFO":

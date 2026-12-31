@@ -1,12 +1,37 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMModule
 
 import (
-	"fmt"
-	"gopkg.in/yaml.v3"
 	"crypto/tls"
+	"fmt"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"gopkg.in/yaml.v3"
 	"io/ioutil"
+	"mime"
+	"net"
 	"net/smtp"
-		"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"strings"
 )
 
 type SMTPConfig struct {
@@ -14,6 +39,8 @@ type SMTPConfig struct {
 	Port     int    `yaml:"port"`
 	User     string `yaml:"user"`
 	Password string `yaml:"password"`
+	TLS      string `yaml:"tls"`  // none | starttls | tls (üres = tls, régi viselkedés)
+	From     string `yaml:"from"` // feladó (üres = user)
 }
 
 var SMTP SMTPConfig
@@ -40,24 +67,32 @@ func LoadSMTPConfig(path string) error {
 
 // SendEmailInsecure elküld egy e-mailt, és elfogadja a self-signed tanúsítványt
 func SendEmail(cfg *YnMConfig.Config, to, subject, body string) error {
-	addr := fmt.Sprintf("%s:%d", cfg.SMTP.Host, cfg.SMTP.Port)
+	addr := net.JoinHostPort(cfg.SMTP.Host, fmt.Sprintf("%d", cfg.SMTP.Port))
 	auth := smtp.PlainAuth("", cfg.SMTP.User, cfg.SMTP.Password, cfg.SMTP.Host)
 
-	// TLS konfiguráció self-signed tanúsítványhoz
 	tlsConfig := &tls.Config{
-		InsecureSkipVerify: true,       // figyelem: nem biztonságos éles környezetben
+		InsecureSkipVerify: true, // figyelem: nem biztonságos éles környezetben
 		ServerName:         cfg.SMTP.Host,
 	}
-
-	// TLS kapcsolat létrehozása
-	conn, err := tls.Dial("tcp", addr, tlsConfig)
+	mode := strings.ToLower(strings.TrimSpace(cfg.SMTP.TLS))
+	if mode == "" {
+		mode = "tls" // régi viselkedés: implicit TLS
+	}
+	var conn net.Conn
+	var err error
+	if mode == "tls" {
+		conn, err = tls.Dial("tcp", addr, tlsConfig)
+	} else {
+		conn, err = net.Dial("tcp", addr)
+	}
 	if err != nil {
-		fmt.Printf("[DEBUG SendEmail] TLS connection failed: %v\n", err)
+		fmt.Printf("[DEBUG SendEmail] connection failed: %v\n", err)
 		return err
 	}
-
-	// SMTP kliens létrehozása
 	client, err := smtp.NewClient(conn, cfg.SMTP.Host)
+	if err == nil && mode == "starttls" {
+		err = client.StartTLS(tlsConfig)
+	}
 	if err != nil {
 		fmt.Printf("[DEBUG SendEmail] SMTP client creation failed: %v\n", err)
 		return err
@@ -71,7 +106,11 @@ func SendEmail(cfg *YnMConfig.Config, to, subject, body string) error {
 	}
 
 	// Feladó és címzett beállítása
-	if err := client.Mail(cfg.SMTP.User); err != nil {
+	from := cfg.SMTP.From
+	if from == "" {
+		from = cfg.SMTP.User
+	}
+	if err := client.Mail(from); err != nil {
 		return err
 	}
 	if err := client.Rcpt(to); err != nil {
@@ -83,14 +122,14 @@ func SendEmail(cfg *YnMConfig.Config, to, subject, body string) error {
 	if err != nil {
 		return err
 	}
-	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\n\r\n%s",
-		cfg.SMTP.User, to, subject, body))
+	msg := []byte(fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
+		from, to, mime.QEncoding.Encode("UTF-8", subject), body))
 	_, err = w.Write(msg)
 	if err != nil {
 		return err
 	}
 	w.Close()
 
-	fmt.Printf("[DEBUG SendEmail] Email sent to %s successfully\n", to)
+	fmt.Printf("[DEBUG SendEmail] Email sent successfully\n")
 	return nil
 }

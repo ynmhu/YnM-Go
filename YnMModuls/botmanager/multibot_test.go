@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package botmanager
 
 import (
@@ -127,8 +149,13 @@ func TestDenialNoticeOnceThenSilence(t *testing.T) {
 	if !bm.denialSilenced("undernet", "MasikNick", "MasikNick!o@cloak.example", "#Magyar", "v") {
 		t.Fatal("same host should be silenced for !v")
 	}
+	// Sima user !help nem ad listát (Márkus, 2026-12-31):
+	// #YnM-Go/#Help szobában segítségkérés, máshol csend.
 	if !bm.denialSilenced("undernet", "Neved67", "Neved67!o@cloak.example", "#Magyar", "help") {
-		t.Fatal("silenced user should get no answer to other commands either")
+		t.Fatal("guest help outside support rooms must stay silent")
+	}
+	if bm.denialSilenced("undernet", "Neved67", "Neved67!o@cloak.example", "#Magyar", "ping") {
+		t.Fatal("guest ping must not be denial-silenced")
 	}
 	// Another host / another bot is unaffected.
 	if bm.denialSilenced("undernet", "Valaki", "Valaki!o@masik.example", "#Magyar", "v") {

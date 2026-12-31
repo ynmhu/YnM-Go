@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMLang
 
 import (
@@ -19,7 +41,7 @@ func init() {
 		MsgCharOneCharOnly:             "Hiba: A 'char' pontosan egy karakternek kell lennie.",
 		MsgWelcomeUpdated:              "Üdvözlés frissítve erre: '%s'",
 		MsgLangUpdated:                 "Nyelv frissítve erre: '%s'",
-		MsgInvalidLanguage:             "Hiba: Megengedett nyelvek: En, Ro, Hu (kis/nagybetű érzékeny).",
+		MsgInvalidLanguage:             "Hiba: Megengedett nyelvek: En, Ro, Hu, Ru, De (kis/nagybetű érzékeny).",
 		MsgUnknownField:                "Ismeretlen mező. Megengedett: char, welcome, pass, lang.",
 		MsgUpdateError:                 "Hiba a(z) %s frissítésénél: %v",
 		MsgUsageSet:                    "Használat: %s",
@@ -79,10 +101,10 @@ func init() {
 		MsgXPRanksTitle:    "📋 Elérhető rangok: ",
 		MsgXPRanksNone:     "Nincsenek definiált rangok ebben a csatornában.",
 		MsgXPLevelUp:       "🎉 Gratulálok %s! Elérted a %d. szintet! (%d XP, %s rang) https://ynm-go.ynm.hu/stats",
-		MsgLangSet:         "🌐 %s, a nyelved beállítva: magyar (hu). A bot válaszai és a !help ezen a nyelven jönnek. Váltás: !lang hu|ro|en",
-		MsgLangCurrent:     "🌐 %s, a jelenlegi nyelved: %s. Használat: !lang hu|ro|en",
-		MsgLangInvalidCmd:  "🌐 %s, ismeretlen nyelv: %s. Használat: !lang hu|ro|en",
-		MsgHelpHeader:      "📖 YnM-Go súgó — a te szinted: %s | Nyelv: !lang hu|ro|en",
+		MsgLangSet:         "🌐 %s, a nyelved beállítva: magyar (hu). A bot válaszai és a !help ezen a nyelven jönnek. Váltás: !lang hu|ro|en|ru|de",
+		MsgLangCurrent:     "🌐 %s, a jelenlegi nyelved: %s. Használat: !lang hu|ro|en|ru|de",
+		MsgLangInvalidCmd:  "🌐 %s, ismeretlen nyelv: %s. Használat: !lang hu|ro|en|ru|de",
+		MsgHelpHeader:      "📖 YnM-Go súgó — a te szinted: %s | Nyelv: !lang hu|ro|en|ru|de",
 		MsgHelpFooter:      "Részletek: %shelp <parancs> (pl. %shelp kell) | Web: https://ynm-go.ynm.hu | Stats: https://ynm-go.ynm.hu/stats",
 		MsgHelpSentPrivate: "📖 %s, a súgót privát üzenetben küldtem. Részletek: %shelp <parancs>",
 		MsgHelpSentNotice:  "📖 %s, a súgót notice-ban küldtem. Részletek: %shelp <parancs>",

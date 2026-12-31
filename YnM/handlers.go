@@ -1,24 +1,35 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnM
 
 import (
 	"fmt"
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/internal/privatwatch"
 	"log"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -46,7 +57,7 @@ func (l *Logger) LogMessage(msg YnMIrC.Message) {
 	logLine := fmt.Sprintf("[%s] <%s> %s\n",
 		time.Now().Format("15:04:05"),
 		msg.Sender,
-		msg.Text)
+		redactSensitiveCommand(msg.Text))
 
 	if _, err := file.WriteString(logLine); err != nil {
 	}
@@ -75,7 +86,27 @@ func (h *EventHandler) Setup() {
 	h.bot.OnConnect = h.handleConnect
 	h.bot.OnLoginSuccess = h.handleLoginSuccess
 	h.bot.OnLoginFailed = h.handleLoginFailed
+	h.bot.OnError = func(level, text string) {
+		channel := strings.TrimSpace(h.config.DebugChannel)
+		if channel == "" {
+			channel = "#YnM-Debug"
+		}
+		h.bot.SendMessage(channel, "[YnM]["+h.bot.GetNick()+"]["+level+"]: "+text)
+	}
 	h.bot.OnMessage = h.handleMessage
+	go func() {
+		// #YnM-Go-Privat szobába indulás után belépünk (login kapu után).
+		for i := 0; i < 12; i++ {
+			time.Sleep(10 * time.Second)
+			cfg := privatwatch.LoadConfig()
+			if cfg.Enabled && h.bot.IsConnected() && !h.bot.InChannel(cfg.Channel) {
+				h.bot.Join(cfg.Channel)
+			}
+			if h.bot.InChannel(privatwatch.LoadConfig().Channel) {
+				return
+			}
+		}
+	}()
 	log.Println("✅ EventHandler Setup() befejezve")
 }
 
@@ -123,6 +154,31 @@ func (h *EventHandler) handleLoginFailed(reason string) {
 }
 
 func (h *EventHandler) handleMessage(msg YnMIrC.Message) {
+	// Puppet-vakság védőháló: IRC puppet üzenet ide sem juthat
+	// (private watch/logger sem látja). WhatsApp eredetű valódi
+	// üzenet Source="whatsapp", azt nem érinti.
+	if msg.Source != "whatsapp" && (YnMIrC.IsPuppetSender(msg.Sender) || YnMIrC.IsPuppetSender(msg.Hostmask)) {
+		return
+	}
+	// #YnM-Go-Privat figyelés (Márkus, 2026-12-31): privát üzenet,
+	// CTCP és kulcsszavas csatornaüzenet másolata. WhatsApp privát
+	// és puppet soha nem kerül IRC-re, érzékeny parancs maszkolva.
+	if msg.Source == "" || msg.Source == "irc" {
+		if !msg.Replay && (msg.Command == "PRIVMSG" || msg.Command == "") &&
+			!YnMIrC.IsPuppetSender(msg.Sender) && !YnMIrC.IsPuppetSender(msg.Hostmask) {
+			privatwatch.Observe(privatwatch.Event{
+				Network: privatwatch.NetworkLabel(msg.Network),
+				BotNick: h.bot.GetNick(), Channel: msg.Channel,
+				Nick: msg.Nick, Host: msg.Hostmask, Text: msg.Text,
+			}, h.bot.SendMessageDirectNoRelay, func(ch string) bool {
+				if h.bot.InChannel(ch) {
+					return true
+				}
+				h.bot.Join(ch)
+				return false
+			})
+		}
+	}
 	// Plugin kezelés; a válasz a felhasználó profiljában beállított
 	// módban megy (private alapértelmezés, notice vagy channel).
 	if response, prepared := h.pluginManager.HandleMainMessage(msg); response != "" {

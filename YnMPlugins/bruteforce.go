@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -19,6 +28,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"sync"
 	"time"
 
 	"git.ynm.hu/markus/YnM-Go/YnMConfig"
@@ -32,6 +42,8 @@ type BruteforceAttackPlugin struct {
 	logPath         string
 	channels        []string
 	discordChannels []string // Külön lista Discord csatornákhoz
+	stopChan        chan struct{}
+	stopOnce        sync.Once
 }
 
 func NewBruteforceAttackPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, discordAdapter *discord.DiscordAdapter) *BruteforceAttackPlugin {
@@ -54,6 +66,7 @@ func NewBruteforceAttackPlugin(bot *YnMIrC.Client, config *YnMConfig.Config, dis
 		logPath:         config.BruteforceAttack.LogPath,
 		channels:        ircChannels,
 		discordChannels: discordChannels,
+		stopChan:        make(chan struct{}),
 	}
 }
 
@@ -72,6 +85,23 @@ func (p *BruteforceAttackPlugin) Start() {
 	go p.watchLog()
 }
 
+func (p *BruteforceAttackPlugin) Stop() {
+	p.stopOnce.Do(func() {
+		if p.stopChan != nil {
+			close(p.stopChan)
+		}
+	})
+}
+
+func (p *BruteforceAttackPlugin) stopped() bool {
+	select {
+	case <-p.stopChan:
+		return true
+	default:
+		return false
+	}
+}
+
 func (p *BruteforceAttackPlugin) watchLog() {
 	failedRegex := regexp.MustCompile(`(Failed password|authentication failure|Invalid user|sudo:.*authentication failure|su: Authentication failure).*?(?:from|user)?\s*(\d+\.\d+\.\d+\.\d+)?`)
 	successRegex := regexp.MustCompile(`Accepted password for (\w+) from (\d+\.\d+\.\d+\.\d+)`)
@@ -88,7 +118,11 @@ func (p *BruteforceAttackPlugin) watchLog() {
 				log.Printf("[BruteforceAttackPlugin] A naplófájl nem érhető el (%s): %v — 5 percenként újrapróbálom, további figyelmeztetés nélkül", p.logPath, err)
 				warnedMissing = true
 			}
-			time.Sleep(5 * time.Minute)
+			select {
+			case <-p.stopChan:
+				return
+			case <-time.After(5 * time.Minute):
+			}
 			continue
 		}
 		warnedMissing = false
@@ -99,7 +133,12 @@ func (p *BruteforceAttackPlugin) watchLog() {
 		for {
 			line, err := reader.ReadString('\n')
 			if err != nil {
-				time.Sleep(500 * time.Millisecond)
+				select {
+				case <-p.stopChan:
+					file.Close()
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
 				continue
 			}
 

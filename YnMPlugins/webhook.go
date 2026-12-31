@@ -1,20 +1,32 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,8 +34,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
@@ -42,6 +57,85 @@ type WebhookPlugin struct {
 	defaultChan   string
 	aiChat        func(message string, history []map[string]string, songContext string) (string, error)
 	aiChatStream  func(message string, history []map[string]string, songContext string, onChunk func(string) error) error
+	httpServer    *http.Server
+}
+
+// --- Vendégkönyv értesítés dedupe ---
+// Ugyanaz a bejegyzés (EventID/MessageID) csak egyszer értesít, webhook
+// retry és bot restart után sem ismétlődik. ID nélküli (régi/teszt) payload
+// esetén az üzenet hash-e a kulcs.
+var guestbookSeenMu sync.Mutex
+
+const guestbookSeenFile = "data/guestbook_seen.json"
+
+// A 2026-12-30-i biztonsági webhook-teszt üzenete: már kiment, soha
+// ne menjen ki újra (nincs mögötte valódi vendégkönyv-bejegyzés).
+const guestbookSuppressedTestHash = "86c6b6ba6dc87a956d0716ba2146466ca9552dce4b400013e417af9f05fc110e"
+
+func guestbookDedupeKey(data map[string]interface{}, msg string) string {
+	if v, ok := data["EventID"].(string); ok && strings.TrimSpace(v) != "" {
+		return "event:" + strings.TrimSpace(v)
+	}
+	switch v := data["MessageID"].(type) {
+	case float64:
+		if v > 0 {
+			return fmt.Sprintf("guestbook:%d", int64(v))
+		}
+	case string:
+		if strings.TrimSpace(v) != "" {
+			return "guestbook:" + strings.TrimSpace(v)
+		}
+	}
+	sum := sha256.Sum256([]byte(msg))
+	return "hash:" + hex.EncodeToString(sum[:])
+}
+
+// claimGuestbookNotification: true, ha ez az első értesítés erre a kulcsra
+// (és azonnal tartósan rögzíti); false duplikátumnál.
+func claimGuestbookNotification(key string) bool {
+	if key == "hash:"+guestbookSuppressedTestHash {
+		return false
+	}
+	guestbookSeenMu.Lock()
+	defer guestbookSeenMu.Unlock()
+	seen := map[string]int64{}
+	if raw, err := os.ReadFile(guestbookSeenFile); err == nil {
+		_ = json.Unmarshal(raw, &seen)
+	}
+	if _, dup := seen[key]; dup {
+		return false
+	}
+	seen[key] = time.Now().Unix()
+	// Korlát: legfeljebb 5000 kulcs, legrégebbiek törlődnek.
+	if len(seen) > 5000 {
+		type kv struct {
+			k string
+			t int64
+		}
+		var all []kv
+		for k, t := range seen {
+			all = append(all, kv{k, t})
+		}
+		for i := 0; i < len(all); i++ {
+			for j := i + 1; j < len(all); j++ {
+				if all[j].t < all[i].t {
+					all[i], all[j] = all[j], all[i]
+				}
+			}
+		}
+		for _, e := range all[:len(all)-5000] {
+			delete(seen, e.k)
+		}
+	}
+	if raw, err := json.Marshal(seen); err == nil {
+		tmp := guestbookSeenFile + ".tmp"
+		if err := os.MkdirAll(filepath.Dir(guestbookSeenFile), 0700); err == nil {
+			if err := os.WriteFile(tmp, raw, 0600); err == nil {
+				_ = os.Rename(tmp, guestbookSeenFile)
+			}
+		}
+	}
+	return true
 }
 
 func (p *WebhookPlugin) SetAIChat(f func(message string, history []map[string]string, songContext string) (string, error)) {
@@ -77,6 +171,137 @@ func webhookAuthorized(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
+// claudeWebhookToken: külön, visszavonható token Muse számára.
+// Forrás: YNM_CLAUDE_WEBHOOK_TOKEN env, vagy
+// data/.ynm_bot/claude_webhook_token.txt (0600, gitignore alatt).
+// Szűk scope: csak "Claude" típusú sima üzenet. IRC-eredet ->
+// #Magyar [Muse] sor; WhatsApp-eredet -> ugyanabba a WhatsApp
+// csoportba YnM-Muse néven (Group = opaque kulcs vagy alias),
+// IRC-re soha.
+// Az /ai-chat végpontra NEM érvényes (ott csak a fő token jó).
+// Visszavonás: a fájl törlése (újraindítás nélkül is azonnal hat,
+// mert minden kérésnél újra olvassuk).
+// claudeWebhookChannel: Muse üzenetek egyetlen cél szobája.
+const claudeWebhookChannel = "#Magyar"
+
+func claudeWebhookToken() string {
+	if t := strings.TrimSpace(os.Getenv("YNM_CLAUDE_WEBHOOK_TOKEN")); t != "" {
+		return t
+	}
+	if data, err := os.ReadFile("data/.ynm_bot/claude_webhook_token.txt"); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return ""
+}
+
+func webhookTokenMatches(got, expected string) bool {
+	return expected != "" && got != "" &&
+		subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+}
+
+// webhookAuthIdentity: /webhook POST azonosítása. "main" = fő token
+// (minden típus), "claude" = Muse token (csak Claude típus, #Magyar).
+// Az /ai-chat továbbra is webhookAuthReason-t használ: fő token only.
+func webhookAuthIdentity(r *http.Request) (string, string) {
+	if !webhookSourceAllowed(r) {
+		return "", "source-not-allowed"
+	}
+	got := strings.TrimSpace(r.Header.Get("X-YnM-Token"))
+	if got == "" {
+		return "", "token-missing"
+	}
+	if webhookTokenMatches(got, webhookToken()) {
+		return "main", ""
+	}
+	if webhookTokenMatches(got, claudeWebhookToken()) {
+		return "claude", ""
+	}
+	if webhookToken() == "" && claudeWebhookToken() == "" {
+		return "", "token-not-configured"
+	}
+	return "", "token-mismatch"
+}
+
+// Muse webhook rate limit: max 6 üzenet / perc.
+// claudeWhatsAppHook sends a WhatsApp-origin Muse reply into the
+// SAME group it came from, from the YnM-Muse account only
+// (group = opaque key or magyar/csalad alias). Wired by the
+// plugin manager; nil = send fails (never falls back to IRC/bot).
+var (
+	claudeWhatsAppMu   sync.Mutex
+	claudeWhatsAppHook func(group, text string) bool
+)
+
+func SetClaudeWhatsAppHook(fn func(group, text string) bool) {
+	claudeWhatsAppMu.Lock()
+	claudeWhatsAppHook = fn
+	claudeWhatsAppMu.Unlock()
+}
+
+func sendClaudeWhatsApp(group, text string) bool {
+	claudeWhatsAppMu.Lock()
+	fn := claudeWhatsAppHook
+	claudeWhatsAppMu.Unlock()
+	return fn != nil && fn(group, text)
+}
+
+// claudeReplyRoute: strict source routing (Markus 2026-12-31).
+// IRC origin -> IRC only (bot nick YnM-Muse, no prefix), never
+// WhatsApp. WhatsApp origin -> WhatsApp via YnM-Muse only.
+// Default/unknown/both = IRC only (safe default, no cross-post;
+// mixed batches must be sent separately per source).
+func claudeReplyRoute(data map[string]interface{}) (irc, whatsapp bool) {
+	src, _ := data["Source"].(string)
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "whatsapp", "wa":
+		return false, true
+	}
+	return true, false
+}
+
+var (
+	claudeWebhookMu    sync.Mutex
+	claudeWebhookTimes []time.Time
+)
+
+func claudeWebhookRateOK() bool {
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+	claudeWebhookMu.Lock()
+	defer claudeWebhookMu.Unlock()
+	kept := make([]time.Time, 0, len(claudeWebhookTimes))
+	for _, t := range claudeWebhookTimes {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= 6 {
+		claudeWebhookTimes = kept
+		return false
+	}
+	claudeWebhookTimes = append(kept, now)
+	return true
+}
+
+// sanitizeClaudeWebhookMessage: egysoros, vezérlőkarakter-mentes,
+// max 400 karakteres sima szöveg.
+func sanitizeClaudeWebhookMessage(msg string) string {
+	msg = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, msg)
+	msg = strings.Join(strings.Fields(msg), " ")
+	if runes := []rune(msg); len(runes) > 400 {
+		msg = string(runes[:400])
+	}
+	return msg
+}
+
 // webhookSourceAllowed: csak belső hálózat + loopback forrás.
 // (A token az elsődleges védelem; ez második réteg.)
 func webhookSourceAllowed(r *http.Request) bool {
@@ -91,6 +316,126 @@ func webhookSourceAllowed(r *http.Request) bool {
 	return ip.IsLoopback() || ip.IsPrivate()
 }
 
+// --- Webhook elutasítás naplókorlát ---
+// Ugyanaz a jogosulatlan hívó nem floodolhatja a journal/debug csatornát:
+// első alkalommal naplózunk fejlécnevekkel (értékek nélkül), utána
+// percenként egy összefoglalóval.
+type webhookRejectSeen struct {
+	lastSent time.Time
+	pending  int
+}
+
+var (
+	webhookRejectMu        sync.Mutex
+	webhookRejectSeenByKey = map[string]*webhookRejectSeen{}
+)
+
+func webhookAuthReason(r *http.Request) string {
+	if !webhookSourceAllowed(r) {
+		return "source-not-allowed"
+	}
+	expected := webhookToken()
+	got := strings.TrimSpace(r.Header.Get("X-YnM-Token"))
+	if expected == "" {
+		return "token-not-configured"
+	}
+	if got == "" {
+		return "token-missing"
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
+		return "token-mismatch"
+	}
+	return ""
+}
+
+func logWebhookRateLimited(key, message string) {
+	now := time.Now()
+	webhookRejectMu.Lock()
+	seen, ok := webhookRejectSeenByKey[key]
+	if ok && now.Sub(seen.lastSent) < time.Minute {
+		seen.pending++
+		webhookRejectMu.Unlock()
+		return
+	}
+	pending := 0
+	if ok {
+		pending = seen.pending
+	}
+	webhookRejectSeenByKey[key] = &webhookRejectSeen{lastSent: now}
+	webhookRejectMu.Unlock()
+	if pending > 0 {
+		log.Printf("%s (ismétlődött %dx, összevonva)", message, pending)
+		return
+	}
+	log.Print(message)
+}
+
+func logWebhookRejected(r *http.Request, reason string) {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	key := host + "|" + reason
+	now := time.Now()
+	webhookRejectMu.Lock()
+	seen, ok := webhookRejectSeenByKey[key]
+	if ok && now.Sub(seen.lastSent) < time.Minute {
+		seen.pending++
+		webhookRejectMu.Unlock()
+		return
+	}
+	pending := 0
+	if ok {
+		pending = seen.pending
+	}
+	webhookRejectSeenByKey[key] = &webhookRejectSeen{lastSent: now}
+	webhookRejectMu.Unlock()
+
+	names := make([]string, 0, len(r.Header))
+	for name := range r.Header {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	ua := strings.TrimSpace(r.UserAgent())
+	if len(ua) > 80 {
+		ua = ua[:80]
+	}
+	if pending > 0 {
+		log.Printf("[WebhookPlugin] ⛔ Jogosulatlan webhook POST elutasítva (%s, ok: %s, ismétlődött %dx, összevonva, fejlécek: %s, UA: %s)", host, reason, pending, strings.Join(names, ","), ua)
+		return
+	}
+	log.Printf("[WebhookPlugin] ⛔ Jogosulatlan webhook POST elutasítva (%s, ok: %s, fejlécek: %s, UA: %s)", host, reason, strings.Join(names, ","), ua)
+}
+
+// isAdultWebhookEvent: felnőtt tartalom címe/leírása soha ne menjen IRC-re.
+func isAdultWebhookEvent(data map[string]interface{}) bool {
+	for key := range data {
+		if strings.EqualFold(key, "Provider_theporndb") {
+			return true
+		}
+	}
+	for _, key := range []string{"Path", "Genre", "LibraryName", "OfficialRating"} {
+		v, _ := data[key].(string)
+		lower := strings.ToLower(v)
+		if strings.Contains(lower, "/x/") || strings.Contains(lower, "xxx") ||
+			strings.Contains(lower, "adult") || strings.Contains(lower, "porn") ||
+			lower == "x" || lower == "nc-17" {
+			return true
+		}
+	}
+	if genres, ok := data["Genres"].([]interface{}); ok {
+		for _, genre := range genres {
+			if s, ok := genre.(string); ok {
+				lower := strings.ToLower(s)
+				if strings.Contains(lower, "adult") || strings.Contains(lower, "porn") || strings.Contains(lower, "xxx") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (p *WebhookPlugin) handleAIChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if r.Method != http.MethodPost {
@@ -98,7 +443,8 @@ func (p *WebhookPlugin) handleAIChat(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"error": "POST kell"})
 		return
 	}
-	if !webhookSourceAllowed(r) || !webhookAuthorized(r) {
+	if reason := webhookAuthReason(r); reason != "" {
+		logWebhookRejected(r, reason)
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "Unauthorized"})
 		return
@@ -196,7 +542,7 @@ func loadMediaConfig(path string) MediaConfig {
 	return cfg
 }
 
-func (p *WebhookPlugin) StartHTTP(port string) {
+func (p *WebhookPlugin) StartHTTP(port string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/webhook", p.handleWebhook)
 	mux.HandleFunc("/ai-chat", p.handleAIChat)
@@ -208,13 +554,26 @@ func (p *WebhookPlugin) StartHTTP(port string) {
 		IdleTimeout:       60 * time.Second,
 		// WriteTimeout szándékosan nincs: ai-chat SSE stream.
 	}
+	p.httpServer = srv
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return err
+	}
 	log.Printf("[WebhookPlugin] Webhook szerver elindult a :%s porton", port)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			// Never kill the whole bot for a webhook listener failure.
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Printf("[WebhookPlugin] HTTP szerver hiba: %v", err)
 		}
 	}()
+	return nil
+}
+
+func (p *WebhookPlugin) StopHTTP() {
+	if p.httpServer != nil {
+		_ = p.httpServer.Close()
+		p.httpServer = nil
+		log.Printf("[WebhookPlugin] Webhook szerver leállítva (hot reload)")
+	}
 }
 
 func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
@@ -247,8 +606,9 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !webhookSourceAllowed(r) || !webhookAuthorized(r) {
-		log.Printf("[WebhookPlugin] ⛔ Jogosulatlan webhook POST elutasítva (%s)", r.RemoteAddr)
+	identity, reason := webhookAuthIdentity(r)
+	if reason != "" {
+		logWebhookRejected(r, reason)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -273,6 +633,51 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// --- Muse token scope + Claude típus ---
+	// Muse tokennel CSAK Claude típusú sima üzenet mehet, rate
+	// limittel, szigorú forrás-routinggal (config nem írhatja felül).
+	// A fő token is küldhet Claude típust, ugyanebben a formátumban.
+	claudeType, _ := data["NotificationType"].(string)
+	if identity == "claude" && claudeType != "Claude" {
+		logWebhookRateLimited("claude-scope", "[WebhookPlugin] \u26d4 Muse token csak Claude típusú üzenetet küldhet, elutasítva")
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	if claudeType == "Claude" {
+		rawMsg, _ := data["Message"].(string)
+		msg := sanitizeClaudeWebhookMessage(rawMsg)
+		if msg == "" {
+			http.Error(w, "Üres üzenet", http.StatusBadRequest)
+			return
+		}
+		if !claudeWebhookRateOK() {
+			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+			return
+		}
+		toIRC, toWhatsApp := claudeReplyRoute(data)
+		wa := false
+		group, _ := data["Group"].(string)
+		group = strings.TrimSpace(group)
+		if toWhatsApp {
+			// Same group it came from, YnM-Muse account only.
+			// Empty group = magyar alias (back-compat). A failed
+			// WhatsApp send NEVER falls back to IRC or the bot.
+			wa = sendClaudeWhatsApp(group, msg)
+			if !wa {
+				log.Printf("[WebhookPlugin] ⛔ Muse WhatsApp küldés sikertelen (group=%s, irc=false whatsapp=false)", group)
+				http.Error(w, "WhatsApp küldés sikertelen", http.StatusBadGateway)
+				return
+			}
+		}
+		if toIRC {
+			p.bot.SendMessageDirectNoRelay(claudeWebhookChannel, msg) // IRC-only: never relay to WhatsApp/Telegram
+		}
+		log.Printf("[WebhookPlugin] \u2705 Muse üzenet elküldve: %s group=%s (irc=%v whatsapp=%v)", claudeWebhookChannel, group, toIRC, wa)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Webhook feldolgozva"))
+		return
+	}
+
 	// =================================================================
 	// 📱 WhatsApp Webhook (Meta) kezelése
 	// =================================================================
@@ -292,7 +697,6 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 									// 1. Feladó nevének kiolvasása a contacts tömbből
 									senderName := "Ismeretlen"
-									senderNumber := "Ismeretlen szám"
 
 									if contacts, ok := value["contacts"].([]interface{}); ok && len(contacts) > 0 {
 										if contact, ok := contacts[0].(map[string]interface{}); ok {
@@ -300,9 +704,6 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 												if name, ok := profile["name"].(string); ok {
 													senderName = name
 												}
-											}
-											if waID, ok := contact["wa_id"].(string); ok {
-												senderNumber = waID
 											}
 										}
 									}
@@ -343,14 +744,8 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 													}
 												}
 
-												// Timestamp kiolvasása (opcionális)
-												timestamp := ""
-												if ts, ok := msgMap["timestamp"].(string); ok {
-													timestamp = ts
-												}
-
 												if messageText != "" {
-													ircMessage := fmt.Sprintf("[WhatsApp] 📱 %s (%s) [%s]: %s", senderName, senderNumber, timestamp, messageText)
+													ircMessage := fmt.Sprintf("[%s] %s", senderName, messageText)
 													// Itt használjuk a meglévő sendToAll funkciót
 													channels := p.config.YnMMedia["Notify"]
 													if len(channels) == 0 {
@@ -363,7 +758,7 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 															p.discordPlugin.Adapter.SendMessage(ch, ircMessage)
 														}
 													}
-													log.Printf("[WebhookPlugin] ✅ WhatsApp üzenet továbbítva: %s (%s) -> %s", senderName, senderNumber, messageText)
+													log.Printf("[WebhookPlugin] ✅ WhatsApp üzenet továbbítva: %s", senderName)
 												} else {
 													log.Printf("[WebhookPlugin] ⚠️ WhatsApp üzenet érkezett, de nem sikerült kiolvasni a szöveget")
 												}
@@ -464,6 +859,21 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if isAdultWebhookEvent(data) {
+		logWebhookRateLimited("adult|"+notificationType, "[WebhookPlugin] 🔞 Felnőtt webhook esemény IRC-re nem továbbítva ("+notificationType+")")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Webhook feldolgozva"))
+		return
+	}
+	if notificationType == "ItemDeleted" || notificationType == "SessionStart" {
+		// Könyvtár-szkennelésnél százasával érkezhet; nem IRC-üzenet,
+		// csak napló. Így nem floodolja a csatornát.
+		logWebhookRateLimited("silent|"+notificationType, "[WebhookPlugin] ℹ️ "+notificationType+" esemény naplózva, IRC-re nem továbbítva")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("Webhook feldolgozva"))
+		return
+	}
+
 	switch notificationType {
 	case "Notify":
 		msg := getString("Message")
@@ -486,6 +896,11 @@ func (p *WebhookPlugin) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		msg := getString("Message")
 		if msg == "" {
 			msg = "Új vendégkönyv üzenet érkezett."
+		}
+		key := guestbookDedupeKey(data, msg)
+		if !claimGuestbookNotification(key) {
+			log.Printf("[WebhookPlugin] 📖 Vendégkönyv duplikátum kihagyva (%s)", key)
+			break
 		}
 		ircMessage = fmt.Sprintf("[🤖] %s", msg)
 		sendToAll(ircMessage)

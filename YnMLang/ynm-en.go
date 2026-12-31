@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMLang
 
 import (
@@ -19,7 +41,7 @@ func init() {
 		MsgCharOneCharOnly:       "Error: 'char' must be exactly one character.",
 		MsgWelcomeUpdated:        "Welcome message updated to '%s'",
 		MsgLangUpdated:           "Language updated to '%s'",
-		MsgInvalidLanguage:       "Error: Allowed languages are En, Ro, Hu (case sensitive).",
+		MsgInvalidLanguage:       "Error: Allowed languages are En, Ro, Hu, Ru, De (case sensitive).",
 		MsgUnknownField:          "Unknown field. Allowed: char, welcome, pass, lang.",
 		MsgUpdateError:           "Error updating %s: %v",
 		MsgUsageSet:              "Usage: %s",
@@ -85,10 +107,10 @@ func init() {
 		MsgXPRanksTitle:    "📋 Available ranks: ",
 		MsgXPRanksNone:     "No ranks defined on this channel.",
 		MsgXPLevelUp:       "🎉 Congratulations %s! You reached level %d! (%d XP, %s rank) https://ynm-go.ynm.hu/stats",
-		MsgLangSet:         "🌐 %s, your language is set to: English (en). Bot replies and !help will use this language. Change: !lang hu|ro|en",
-		MsgLangCurrent:     "🌐 %s, your current language: %s. Usage: !lang hu|ro|en",
-		MsgLangInvalidCmd:  "🌐 %s, unknown language: %s. Usage: !lang hu|ro|en",
-		MsgHelpHeader:      "📖 YnM-Go help — your level: %s | Language: !lang hu|ro|en",
+		MsgLangSet:         "🌐 %s, your language is set to: English (en). Bot replies and !help will use this language. Change: !lang hu|ro|en|ru|de",
+		MsgLangCurrent:     "🌐 %s, your current language: %s. Usage: !lang hu|ro|en|ru|de",
+		MsgLangInvalidCmd:  "🌐 %s, unknown language: %s. Usage: !lang hu|ro|en|ru|de",
+		MsgHelpHeader:      "📖 YnM-Go help — your level: %s | Language: !lang hu|ro|en|ru|de",
 		MsgHelpFooter:      "Details: %shelp <command> (e.g. %shelp kell) | Web: https://ynm-go.ynm.hu | Stats: https://ynm-go.ynm.hu/stats",
 		MsgHelpSentPrivate: "📖 %s, I sent the help in a private message. Details: %shelp <command>",
 		MsgHelpSentNotice:  "📖 %s, I sent the help as a notice. Details: %shelp <command>",

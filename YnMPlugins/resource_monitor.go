@@ -1,14 +1,25 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -23,11 +34,11 @@ import (
 	"github.com/shirou/gopsutil/mem"
 	ps "github.com/shirou/gopsutil/process"
 
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	"git.ynm.hu/markus/YnM-Go/YnMConfig"
-	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMConfig"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
+	"git.ynm.hu/markus/YnM-Go/YnMModuls/discord"
 )
 
 type YnMResourceMonitorPlugin struct {
@@ -37,18 +48,17 @@ type YnMResourceMonitorPlugin struct {
 	channels        []string
 	discordChannels []string
 
-	threshold   float64
-	interval    time.Duration
-	enabled     bool
-	mtx         sync.Mutex
-	stopChan    chan struct{}
-	configName  string
-	
+	threshold  float64
+	interval   time.Duration
+	enabled    bool
+	mtx        sync.Mutex
+	stopChan   chan struct{}
+	configName string
+
 	// Új: megerősítési mechanizmus
 	inWarningState bool
 	warningTime    time.Time
 }
-
 
 func NewYnMResourceMonitorPlugin(bot *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin, cfg *YnMConfig.Config, discordAdapter *discord.DiscordAdapter) *YnMResourceMonitorPlugin {
 	// Alapértékek
@@ -159,7 +169,7 @@ func (p *YnMResourceMonitorPlugin) checkAndAlert() {
 	ramUsage := vm.UsedPercent
 
 	// DEBUG LOG - mindig írjuk ki a küszöböt
-	//log.Printf("[ResourceMonitor] CPU: %.2f%%, RAM: %.2f%% (küszöb: %.2f%%)", 
+	//log.Printf("[ResourceMonitor] CPU: %.2f%%, RAM: %.2f%% (küszöb: %.2f%%)",
 	//	cpuUsage, ramUsage, p.threshold)
 
 	// Ellenőrizzük, hogy meghaladja-e a küszöböt
@@ -171,10 +181,10 @@ func (p *YnMResourceMonitorPlugin) checkAndAlert() {
 			p.inWarningState = true
 			p.warningTime = time.Now()
 			log.Printf("[ResourceMonitor] Küszöb túllépve első alkalommal, várakozás 1 percig...")
-			
+
 			// Várunk 1 percet
 			time.Sleep(1 * time.Minute)
-			
+
 			// Újra ellenőrizzük
 			cpuPercents2, err2 := cpu.Percent(1*time.Second, false)
 			if err2 != nil || len(cpuPercents2) == 0 {
@@ -192,17 +202,17 @@ func (p *YnMResourceMonitorPlugin) checkAndAlert() {
 			}
 			ramUsage2 := vm2.UsedPercent
 
-			//log.Printf("[ResourceMonitor] Megerősítő ellenőrzés - CPU: %.2f%%, RAM: %.2f%%", 
+			//log.Printf("[ResourceMonitor] Megerősítő ellenőrzés - CPU: %.2f%%, RAM: %.2f%%",
 			//	cpuUsage2, ramUsage2)
 
 			// Ha még mindig meghaladja, akkor küldjünk riasztást
 			if cpuUsage2 >= p.threshold || ramUsage2 >= p.threshold {
 				topProc := p.getTopCPUProcess()
-				msg := fmt.Sprintf("🚨 Erőforrás riasztás (megerősítve)! CPU: %.2f%%, RAM: %.2f%%", 
+				msg := fmt.Sprintf("🚨 Erőforrás riasztás (megerősítve)! CPU: %.2f%%, RAM: %.2f%%",
 					cpuUsage2, ramUsage2)
-				
+
 				if topProc != nil && topProc.CPUPercent > 0.5 {
-					msg = fmt.Sprintf("%s — Process: %s (PID: %d, CPU: %.2f%%)", 
+					msg = fmt.Sprintf("%s — Process: %s (PID: %d, CPU: %.2f%%)",
 						msg, topProc.Name, topProc.PID, topProc.CPUPercent)
 				} else {
 					msg = fmt.Sprintf("%s — (Nincs jelentős CPU-fogyasztó folyamat)", msg)
@@ -213,7 +223,7 @@ func (p *YnMResourceMonitorPlugin) checkAndAlert() {
 			} else {
 				log.Printf("[ResourceMonitor] Visszaállt normál értékre, nincs riasztás.")
 			}
-			
+
 			p.inWarningState = false
 		}
 		// Ha már warning state-ben vagyunk, ne csináljunk semmit (várunk az újraellenőrzésre)
@@ -292,8 +302,12 @@ func (p *YnMResourceMonitorPlugin) getTopCPUProcess() *TopProcessInfo {
 
 // sendToAllChannels küldi az üzenetet IRC és (ha elérhető) Discord csatornákra is.
 func (p *YnMResourceMonitorPlugin) sendToAllChannels(msg string) {
+	wa := SendWhatsAppAlert(msg)
 	// IRC csatornákra
 	for _, ch := range p.channels {
+		if wa && strings.EqualFold(ch, "#Magyar") {
+			continue // WhatsApp csoport már megkapta, ne duplázzon relay
+		}
 		// Ha ch üres, kihagyjuk
 		if strings.TrimSpace(ch) == "" {
 			continue
@@ -316,7 +330,7 @@ func (p *YnMResourceMonitorPlugin) sendToAllChannels(msg string) {
 // HandleMessage kezeli a parancsokat (!monitor, !stopmonitor, !resourcestatus)
 func (p *YnMResourceMonitorPlugin) HandleMessage(msg YnMIrC.Message) string {
 	var nick, hostmask string
-	
+
 	if msg.Sender != "" {
 		// IRC user
 		nick = strings.SplitN(msg.Sender, "!", 2)[0]
@@ -332,7 +346,7 @@ func (p *YnMResourceMonitorPlugin) HandleMessage(msg YnMIrC.Message) string {
 	} else {
 		return ""
 	}
-	
+
 	// Csak azokból a csatornákból fogadunk parancsokat, amelyek a config-ban vannak
 	validChannel := false
 	// Ellenőrizzük IRC csatornákat
@@ -359,7 +373,6 @@ func (p *YnMResourceMonitorPlugin) HandleMessage(msg YnMIrC.Message) string {
 	if len(parts) == 0 {
 		return ""
 	}
-
 
 	command := strings.ToLower(parts[0])
 

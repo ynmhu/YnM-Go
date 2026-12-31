@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package owner
 
@@ -175,6 +185,7 @@ func (p *YnmAdminPlugin) handleAddAdminCommand(fullHostmask string, userArgs []s
                     _ = p.Db.UpdateUserGlobalRole(nick, targetHostmask, "admin", issuerNick)
                 }
                 
+                p.AutoApplyUserModesEverywhere(nick, targetHostmask)
                 p.Bot.SendMessage(issuingChannel, fmt.Sprintf("✅ Globális admin jog hozzáadva: %s", nick))
                 p.Bot.CleanupWhoisChannel(nick)
             }(targetNick)
@@ -293,7 +304,7 @@ func (p *YnmAdminPlugin) handleAddAdminCommand(fullHostmask string, userArgs []s
                     _ = p.Db.AddUserToChannel(nick, targetHostmask, channelName, "admin", 1, 0, 0, issuerNick, simplifiedHostmask)
                 }
 
-                p.Bot.SendRaw(fmt.Sprintf("MODE %s +o %s", channelName, nick))
+                p.AutoApplyUserModes(nick, targetHostmask, channelName)
                 p.Bot.SendMessage(issuingChannel, fmt.Sprintf("✅ Lokális admin jog hozzáadva: %s -> %s", nick, channelName))
                 p.Bot.CleanupWhoisChannel(nick)
             }(targetNick)
@@ -415,6 +426,7 @@ func (p *YnmAdminPlugin) handleAddModCommand(fullHostmask string, userArgs []str
                     _ = p.Db.UpdateUserGlobalRole(nick, targetHostmask, "mod", issuerNick)
                 }
                 
+                p.AutoApplyUserModesEverywhere(nick, targetHostmask)
                 p.Bot.SendMessage(issuingChannel, fmt.Sprintf("✅ Globális mod jog hozzáadva: %s", nick))
                 p.Bot.CleanupWhoisChannel(nick)
             }(targetNick)
@@ -531,7 +543,7 @@ func (p *YnmAdminPlugin) handleAddModCommand(fullHostmask string, userArgs []str
                     _ = p.Db.AddUserToChannel(nick, targetHostmask, channelName, "mod", 0, 0, 1, issuerNick, simplifiedHostmask)
                 }
 
-                p.Bot.SendRaw(fmt.Sprintf("MODE %s +h %s", channelName, nick))
+                p.AutoApplyUserModes(nick, targetHostmask, channelName)
                 p.Bot.SendMessage(issuingChannel, fmt.Sprintf("✅ Lokális mod jog hozzáadva: %s -> %s", nick, channelName))
                 p.Bot.CleanupWhoisChannel(nick)
             }(targetNick)
@@ -652,6 +664,7 @@ func (p *YnmAdminPlugin) handleAddVipCommand(fullHostmask string, userArgs []str
                     _ = p.Db.UpdateUserGlobalRole(nick, targetHostmask, "vip", issuerNick)
                 }
                 
+                p.AutoApplyUserModesEverywhere(nick, targetHostmask)
                 p.Bot.SendMessage(issuingChannel, fmt.Sprintf("✅ Globális VIP jog hozzáadva: %s", nick))
                 p.Bot.CleanupWhoisChannel(nick)
             }(targetNick)
@@ -879,7 +892,7 @@ func (p *YnmAdminPlugin) handleAddVipCommand(fullHostmask string, userArgs []str
                             nick, channelName, issuerNick))
                     }
 
-                    p.Bot.SendRaw(fmt.Sprintf("MODE %s +v %s", channelName, nick))
+                    p.AutoApplyUserModes(nick, targetHostmask, channelName)
                     
                     p.Bot.SendMessage(issuingChannel, 
                         fmt.Sprintf("✅ VIP jog visszaadva: %s @ %s (hozzáadta: %s, most módosította: %s)", 
@@ -887,7 +900,7 @@ func (p *YnmAdminPlugin) handleAddVipCommand(fullHostmask string, userArgs []str
                 } else {
                     // Új hozzáadás
                     _ = p.Db.AddUserToChannel(nick, targetHostmask, channelName, "vip", 0, 1, 0, issuerNick, simplifiedHostmask)
-                    p.Bot.SendRaw(fmt.Sprintf("MODE %s +v %s", channelName, nick))
+                    p.AutoApplyUserModes(nick, targetHostmask, channelName)
                     p.Bot.SendMessage(issuingChannel, fmt.Sprintf("✅ Lokális VIP jog hozzáadva: %s -> %s", nick, channelName))
                 }
                 

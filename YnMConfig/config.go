@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMConfig
 
 import (
@@ -45,9 +54,9 @@ type Config struct {
 	// numbers, group JIDs, identities). Gitignored, mode 0600.
 	// Empty = YnMConfig/whatsapp.yaml.
 	WhatsAppConfigPath string `yaml:"whatsapp_config_path"`
-	Version         string
-	ServerPassword  string        `yaml:"server_password"`
-	Console         ConsoleConfig `yaml:"console"`
+	Version            string
+	ServerPassword     string        `yaml:"server_password"`
+	Console            ConsoleConfig `yaml:"console"`
 
 	// NickServ beállítások
 	NickservBotnick      string `yaml:"NickservBotnick"`
@@ -310,6 +319,10 @@ type PluginConfig struct {
 	EnableNota               bool `yaml:"enable_nota"`
 	EnableSzamla             bool `yaml:"enable_szamla"`
 	EnableWhatsApp           bool `yaml:"enable_whatsapp"`
+	EnableAIProviders        bool `yaml:"enable_ai_providers"`
+	EnableFacebook           bool `yaml:"enable_facebook"`
+	EnableModeration         bool `yaml:"enable_moderation"`
+	EnableTamagotchi         bool `yaml:"enable_tamagotchi"`
 }
 
 type YnMApiConfig struct {
@@ -537,6 +550,8 @@ type SMTPConfig struct {
 	Port     int    `yaml:"port"`
 	User     string `yaml:"user"`
 	Password string `yaml:"password"`
+	TLS      string `yaml:"tls"`  // none | starttls | tls (üres = tls)
+	From     string `yaml:"from"` // feladó (üres = user)
 }
 
 // RSS feed config struktúra

@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnMDb
 
 import (
@@ -104,5 +126,90 @@ func TestUpsertAndRemoveWhatsAppUser(t *testing.T) {
 	}
 	if role, _ := db.GetUserRoleInChannel("Regi", "*!*@40700000001.whatsapp", "#Magyar"); role != "" {
 		t.Fatalf("WA role after unlink = %q, want empty", role)
+	}
+}
+
+func TestUpsertAndRemoveHostUser(t *testing.T) {
+	sqlDB, err := sql.Open("sqlite3", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	if _, err := sqlDB.Exec(`CREATE TABLE users (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		nick TEXT NOT NULL UNIQUE COLLATE NOCASE,
+		hostmask TEXT NOT NULL,
+		role TEXT NOT NULL DEFAULT 'user',
+		added_by TEXT NOT NULL DEFAULT 'YnM-Go',
+		lang TEXT NOT NULL DEFAULT 'en',
+		mychar TEXT DEFAULT '!',
+		invites INTEGER DEFAULT 0
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.Exec(`CREATE TABLE channel_users (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		nick TEXT NOT NULL, hostmask TEXT NOT NULL,
+		channel TEXT NOT NULL, role TEXT NOT NULL DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO users (nick, hostmask, role) VALUES
+		('Markus', '*!*@markus.ynm.hu', 'owner')`); err != nil {
+		t.Fatal(err)
+	}
+	db := &AdminDB{db: sqlDB, SQL: sqlDB}
+
+	// New IRC host user with wildcard host: nick+host recognition.
+	prev, err := db.UpsertHostUser("Arni", "*!*@*.ynm.hu", "vip", "Markus")
+	if err != nil || prev != "" {
+		t.Fatalf("host upsert new = %q, %v", prev, err)
+	}
+	if role, _ := db.GetUserRoleInChannel("Arni", "*!*@arni.ynm.hu", "#Magyar"); role != "vip" {
+		t.Fatalf("wildcard role = %q, want vip", role)
+	}
+	// Another nick under the same wildcard domain gets nothing.
+	if role, _ := db.GetUserRoleInChannel("Valaki", "*!*@valaki.ynm.hu", "#Magyar"); role != "" {
+		t.Fatalf("wildcard other nick role = %q, want empty", role)
+	}
+	// Exact host add + role update preserves the wildcard host.
+	prev, err = db.UpsertHostUser("arni", "*!*@arni.ynm.hu", "mod", "Markus")
+	if err != nil || prev != "vip" {
+		t.Fatalf("host upsert update = %q, %v", prev, err)
+	}
+	// WhatsApp link afterwards keeps IRC hosts; host del keeps WA.
+	if _, err := db.UpsertWhatsAppUser("Arni", "*!*@40700000000.whatsapp", "mod", "Markus"); err != nil {
+		t.Fatal(err)
+	}
+	users, err := db.ListHostUsers()
+	if err != nil || len(users) != 2 {
+		t.Fatalf("list host users = %+v, %v", users, err)
+	}
+	removed, err := db.RemoveHostUser("Arni")
+	if err != nil || len(removed) != 2 {
+		t.Fatalf("remove host = %v, %v", removed, err)
+	}
+	if role, _ := db.GetUserRoleInChannel("Arni", "*!*@40700000000.whatsapp", "#Magyar"); role != "mod" {
+		t.Fatalf("WA role after host del = %q, want mod", role)
+	}
+	if role, _ := db.GetUserRoleInChannel("Arni", "*!*@arni.ynm.hu", "#Magyar"); role != "" {
+		t.Fatalf("IRC role after host del = %q, want empty", role)
+	}
+	// Owner cannot be modified via host add/del.
+	if _, err := db.UpsertHostUser("Markus", "*!*@x.ynm.hu", "user", "Markus"); err == nil {
+		t.Fatal("owner host upsert must be rejected")
+	}
+	if _, err := db.RemoveHostUser("Markus"); err == nil {
+		t.Fatal("owner host del must be rejected")
+	}
+	// Sole IRC host removal drops role to user.
+	if _, err := db.UpsertHostUser("Bela", "*!*@bela.ynm.hu", "vip", "Markus"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RemoveHostUser("Bela"); err != nil {
+		t.Fatal(err)
+	}
+	if role, _ := db.GetUserRoleInChannel("Bela", "*!*@bela.ynm.hu", "#Magyar"); role != "" {
+		t.Fatalf("role after sole host del = %q, want empty", role)
 	}
 }

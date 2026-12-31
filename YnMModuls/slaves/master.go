@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package main
 
@@ -190,7 +200,11 @@ func (sb *SlaveBot) processMasterMessage(msg MasterMessage) {
 
 	case "ping":
 		// Master heartbeat: answer so it knows this connection lives.
-		sb.sendToMaster(MasterMessage{Type: "pong", BotName: sb.config.Name})
+		ircOnline := sb.ircClient != nil && sb.ircClient.IsRegistered()
+		sb.sendToMaster(MasterMessage{Type: "pong", BotName: sb.config.Name, Data: map[string]interface{}{"irc_connected": ircOnline}})
+
+	case "status_request":
+		sb.sendStatusResponse(msg.Message)
 
 	case "pong":
 		// Nothing to do.
@@ -201,11 +215,18 @@ func (sb *SlaveBot) processMasterMessage(msg MasterMessage) {
 
 	case "command":
 		// ✅ JAVÍTOTT: MODE PARANCS KEZELÉS
+		// join kulcs (msg.Message) soha nem kerül logba.
+		logMode := msg.Message
+		if msg.Action == "join" || msg.Action == "chanserv" {
+			logMode = "***"
+		}
 		log.Printf("[%s] 🔧 Command received: action=%s, user=%s, mode=%s",
-			sb.config.Name, msg.Action, msg.User, msg.Message)
+			sb.config.Name, msg.Action, msg.User, logMode)
 
 		// Message mező tartalmazza a mode type-ot ("o", "h", "v")
-		if msg.Action == "set_console" {
+		if msg.Action == "sync_channels" {
+			sb.syncChannels(msg)
+		} else if msg.Action == "set_console" {
 			// Console csatorna online csere panelről, újraindítás nélkül.
 			ch := strings.TrimSpace(msg.Channel)
 			if strings.HasPrefix(ch, "#") {

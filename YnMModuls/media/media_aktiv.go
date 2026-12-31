@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package media
 
 import (
@@ -482,6 +504,21 @@ func SuspendJellyfinUser(jellyfinURL, jellyfinToken, userID string) error {
 
 var reportersMu sync.Mutex
 var startedReporters = map[string]bool{}
+var reporterStops = map[string]chan struct{}{}
+
+func StopJellyfishReporter(cfg *YnMConfig.MediaActivityConfig) {
+	if cfg == nil {
+		return
+	}
+	key := cfg.BaseDataDir + "|" + cfg.ReportChannel
+	reportersMu.Lock()
+	if ch, ok := reporterStops[key]; ok {
+		close(ch)
+		delete(reporterStops, key)
+	}
+	delete(startedReporters, key)
+	reportersMu.Unlock()
+}
 
 // feltételezett importok: "strconv", "time", "strings", "fmt"
 func StartJellyfishReporter(cfg *YnMConfig.MediaActivityConfig, sendFunc func(target, msg string)) {
@@ -495,6 +532,8 @@ func StartJellyfishReporter(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 		return
 	}
 	startedReporters[key] = true
+	stopChan := make(chan struct{})
+	reporterStops[key] = stopChan
 	reportersMu.Unlock()
 
 	tracker := NewWarningTracker(cfg.BaseDataDir)
@@ -545,9 +584,15 @@ func StartJellyfishReporter(cfg *YnMConfig.MediaActivityConfig, sendFunc func(ta
 	// fallback: egyszerű 24 órás ticker az indítástól számítva
 	ticker := time.NewTicker(24 * time.Hour)
 	go func() {
-		for range ticker.C {
-			if cfg.ReportChannel != "" {
-				SendJellyfishReport(cfg, sendFunc, tracker)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if cfg.ReportChannel != "" {
+					SendJellyfishReport(cfg, sendFunc, tracker)
+				}
+			case <-stopChan:
+				return
 			}
 		}
 	}()

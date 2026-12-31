@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynmapi
 
@@ -49,6 +59,44 @@ func roleLevelOf(role string) int {
 
 func validRoleName(role string) bool {
 	return roleLevelOf(role) > 0
+}
+
+// grantRoleLevel: distinct grant ladder (Markus, 2026-12-31):
+// owner 5 > admin 4 > operator 3 > mod 2 > vip 1 > user 0.
+func grantRoleLevel(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "owner":
+		return 5
+	case "admin":
+		return 4
+	case "operator", "op":
+		return 3
+	case "mod":
+		return 2
+	case "vip":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// canGrantRole: admin -> operator/mod/vip, operator -> mod/vip,
+// mod -> vip, vip/user -> nobody; owner anything. Demotion to
+// "user" follows the same ladder; unchanged role is a no-op.
+func canGrantRole(callerRole, currentRole, newRole string) bool {
+	caller := grantRoleLevel(callerRole)
+	current := grantRoleLevel(currentRole)
+	next := grantRoleLevel(newRole)
+	if caller == 5 {
+		return true
+	}
+	if caller <= 1 {
+		return next == current
+	}
+	if next >= caller {
+		return next == current
+	}
+	return current < caller || next == current
 }
 
 // serviceToken: a panel<->bot közös titok (ynm-api.yaml master_token).

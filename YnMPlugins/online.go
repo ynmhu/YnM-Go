@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -36,6 +46,7 @@ type JoinMessagePlugin struct {
 	joinReasonPending       bool   // van törlendő data/join_reason.txt a küldések után
 	enableDiscord           bool
 	hasSent                 map[string]bool // Nyomon követjük mely csatornákba küldtünk már
+	enabled                 bool            // hot reload: kikapcsolt példány callbackje nem küld
 }
 
 func NewJoinMessagePluginWithDiscord(bot *YnMIrC.Client, cfg *YnMConfig.Config, discordAdapter *discord.DiscordAdapter) *JoinMessagePlugin {
@@ -127,6 +138,9 @@ func (p *JoinMessagePlugin) OnTick() []YnMIrC.Message {
 }
 
 func (p *JoinMessagePlugin) Start() {
+	p.mu.Lock()
+	p.enabled = true
+	p.mu.Unlock()
 	//log.Printf("ℹ️ JoinMessage plugin elindult. IRC csatornák: %v, Discord csatornák: %v, Késleltetés: %v",
 	//	p.ircChannels, p.discordChannels, p.delay)
 
@@ -138,9 +152,21 @@ func (p *JoinMessagePlugin) Start() {
 			originalOnConnect()
 		}
 
+		p.mu.Lock()
+		enabled := p.enabled
+		p.mu.Unlock()
+		if !enabled {
+			return
+		}
 		// Join message küldése MINDEN IRC csatornába
 		go func() {
 			time.Sleep(p.delay)
+			p.mu.Lock()
+			enabled := p.enabled
+			p.mu.Unlock()
+			if !enabled {
+				return
+			}
 
 			for _, ircChannel := range p.ircChannels {
 				if !p.hasSent[ircChannel] {
@@ -169,11 +195,13 @@ func (p *JoinMessagePlugin) Start() {
 }
 
 func (p *JoinMessagePlugin) Stop() {
-	log.Printf("🛑 JoinMessage plugin leállt")
-	// Reset állapot
+	p.mu.Lock()
+	p.enabled = false
 	for channel := range p.hasSent {
 		p.hasSent[channel] = false
 	}
+	p.mu.Unlock()
+	log.Printf("🛑 JoinMessage plugin leállt")
 }
 
 func (p *JoinMessagePlugin) handleBotJoin(channel, nick, hostmask string) {

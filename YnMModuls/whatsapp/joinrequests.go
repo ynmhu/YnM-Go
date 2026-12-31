@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 // WhatsApp group join-request screening.
@@ -751,6 +773,43 @@ func (p *Plugin) notifyJoinAdmins(req *joinRequest) {
 	for _, phone := range recipients {
 		_ = p.sendJoinDM(client, types.NewJID(phone, types.DefaultUserServer), text)
 	}
+}
+
+// NotifyOwner sends a private WhatsApp message to the owner
+// numbers only (support !help alert, Márkus 2026-12-31). The text
+// never goes to a group. Returns how many recipients got it.
+func (p *Plugin) NotifyOwner(text string) int {
+	client := p.joinClientOrNil()
+	if client == nil || !client.IsConnected() {
+		return 0
+	}
+	seen := map[string]bool{}
+	n := 0
+	send := func(phone string) {
+		phone = extractPhoneNumber(phone)
+		if phone == "" || seen[phone] {
+			return
+		}
+		seen[phone] = true
+		if err := p.sendJoinDM(client, types.NewJID(phone, types.DefaultUserServer), text); err == nil {
+			n++
+		}
+	}
+	if p.dispatcher != nil {
+		for phone, id := range p.cfg.Identities {
+			if strings.EqualFold(p.dispatcher.UserRole(id.Nick, id.Hostmask, ""), "owner") {
+				send(phone)
+			}
+		}
+	}
+	if n == 0 {
+		// No mapped owner identity: fall back to the private
+		// config admin list so the alert still arrives.
+		for _, admin := range p.cfg.Admins.WhatsApp {
+			send(admin)
+		}
+	}
+	return n
 }
 
 // joinAdminPhones collects admin/owner WhatsApp numbers: the private

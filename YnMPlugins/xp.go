@@ -1,15 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://ynm-go.ynm.hu  – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
-
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -18,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,11 +36,11 @@ import (
 	"sync"
 	"time"
 	"unicode"
-	
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
-	"git.ynm.hu/markus/YnM-Go/YnMModule"
+
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMLang"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
 	"gopkg.in/yaml.v3"
 )
 
@@ -48,18 +58,70 @@ type XPConfig struct {
 		File      string `yaml:"file"`
 		BackupDir string `yaml:"backup_dir"`
 	} `yaml:"database"`
-	
-	Cooldown        string                     `yaml:"cooldown"`
-	BackupInterval  string                     `yaml:"backup_interval"`
-	ExcludedNicks   []string                   `yaml:"excluded_nicks"`
-	DefaultXPPerMsg int                        `yaml:"default_xp_per_message"`
-	DefaultLevelBase int                       `yaml:"default_level_base"`
-	DefaultRanks    map[int]string             `yaml:"default_ranks"`
-	Channels        map[string]XPChannelConfig `yaml:"channels"`
+
+	Cooldown         string                     `yaml:"cooldown"`
+	BackupInterval   string                     `yaml:"backup_interval"`
+	ExcludedNicks    []string                   `yaml:"excluded_nicks"`
+	DefaultXPPerMsg  int                        `yaml:"default_xp_per_message"`
+	DefaultLevelBase int                        `yaml:"default_level_base"`
+	DefaultRanks     map[int]string             `yaml:"default_ranks"`
+	Channels         map[string]XPChannelConfig `yaml:"channels"`
 }
 
 // XPStatsURL a webes statisztika oldal címe, az XP válaszok ezt linkelik.
 const XPStatsURL = "https://ynm-go.ynm.hu/stats"
+
+// XPMainNetwork: a fő szerver publikus hostja, stats scope-hoz.
+const XPMainNetwork = "irc.ynm.hu"
+
+// xpScopeKey: szerver+szoba kulcs ("ruschat.net|#ynm-go"), hogy ugyanaz
+// a szobanév különböző szervereken külön statisztikát kapjon.
+func xpScopeKey(network, channel string) string {
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	network = strings.ToLower(strings.TrimSpace(network))
+	if network == "" || !strings.HasPrefix(channel, "#") {
+		return channel
+	}
+	return network + "|" + channel
+}
+
+// xpParseScopeKey visszaadja a (szerver, szoba) párt scope kulcsból.
+func xpParseScopeKey(key string) (string, string) {
+	if i := strings.Index(key, "|"); i > 0 {
+		return key[:i], key[i+1:]
+	}
+	return "", key
+}
+
+// xpLegacyScopeKey: régi, szerver nélküli sorok migrációja betöltéskor.
+// A #ynm-go mai aktivitása RusChatről jött, a többi a fő szerveré.
+func xpLegacyScopeKey(channel string) string {
+	channel = strings.ToLower(strings.TrimSpace(channel))
+	if !strings.HasPrefix(channel, "#") || strings.Contains(channel, "|") {
+		return channel
+	}
+	if channel == "#ynm-go" {
+		return xpScopeKey("ruschat.net", channel)
+	}
+	return xpScopeKey(XPMainNetwork, channel)
+}
+
+// xpStatsScopedURL: pontosan az adott szerver+szoba stat oldal linkje.
+func xpStatsScopedURL(network, channel string) string {
+	if network == "" || !strings.HasPrefix(channel, "#") {
+		return XPStatsURL
+	}
+	return XPStatsURL + "?server=" + url.QueryEscape(network) + "&channel=" + url.QueryEscape(channel)
+}
+
+// xpMsgScope: üzenet scope kulcsa + linkje.
+func xpMsgScope(msg YnMIrC.Message, channel string) (string, string) {
+	network := msg.Network
+	if network == "" && msg.OriginBot == "" {
+		network = XPMainNetwork
+	}
+	return xpScopeKey(network, channel), xpStatsScopedURL(network, channel)
+}
 
 // XPData tárolja egy user XP adatait egy csatornán
 type XPData struct {
@@ -73,7 +135,7 @@ type XPData struct {
 	LastSeen    int64
 	// Hours: óránkénti aktivitás, 24 számláló (0-23 óra, helyi idő).
 	// Minden XP-re jogosult üzenet növeli, cooldown alatt is.
-	Hours       [24]int
+	Hours [24]int
 }
 
 // XPManager kezeli az XP adatokat és mentést
@@ -94,8 +156,8 @@ type XPManager struct {
 
 // XPPlugin handles XP-related IRC commands
 type XPPlugin struct {
-    Manager *XPManager
-    adminPlugin *owner.YnmAdminPlugin
+	Manager     *XPManager
+	adminPlugin *owner.YnmAdminPlugin
 }
 
 // LoadXPConfig betölti a YAML konfigurációt
@@ -104,12 +166,12 @@ func LoadXPConfig(configFile string) (*XPConfig, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config fájl olvasási hiba: %v", err)
 	}
-	
+
 	var config XPConfig
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("YAML parsing hiba: %v", err)
 	}
-	
+
 	// Default értékek beállítása
 	if config.DefaultXPPerMsg <= 0 {
 		config.DefaultXPPerMsg = 1
@@ -117,7 +179,7 @@ func LoadXPConfig(configFile string) (*XPConfig, error) {
 	if config.DefaultLevelBase <= 0 {
 		config.DefaultLevelBase = 100
 	}
-	
+
 	// Csatornák konfigurációjának ellenőrzése
 	for chanName, chanConfig := range config.Channels {
 		if chanConfig.XPPerMsg <= 0 {
@@ -134,7 +196,7 @@ func LoadXPConfig(configFile string) (*XPConfig, error) {
 			config.Channels[chanName] = chanConfig
 		}
 	}
-	
+
 	return &config, nil
 }
 
@@ -144,21 +206,21 @@ func NewXPManagerFromConfig(configFile string) (*XPManager, error) {
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Cooldown parsing
 	cooldown, err := time.ParseDuration(config.Cooldown)
 	if err != nil {
 		log.Printf("Hibás cooldown formátum (%s), alapértelmezett 60s használata", config.Cooldown)
 		cooldown = 60 * time.Second
 	}
-	
+
 	// Backup interval parsing
 	backupInterval, err := time.ParseDuration(config.BackupInterval)
 	if err != nil {
 		log.Printf("Hibás backup interval formátum (%s), alapértelmezett 1h használata", config.BackupInterval)
 		backupInterval = time.Hour
 	}
-	
+
 	xm := &XPManager{
 		db:            make(map[string]map[string]*XPData),
 		config:        config,
@@ -242,179 +304,181 @@ func (xp *XPPlugin) isAdmin(msg YnMIrC.Message) bool {
 
 // getChannelConfig visszaadja egy csatorna konfigurációját
 func (xm *XPManager) getChannelConfig(chanName string) *XPChannelConfig {
-    // Remove # prefix if present for config lookup
-    cleanChanName := strings.TrimPrefix(strings.ToLower(chanName), "#")
-    
-    if config, exists := xm.config.Channels[cleanChanName]; exists {
-        return &config
-    }
-    
-    // Try with original name (including # if present)
-    if config, exists := xm.config.Channels[chanName]; exists {
-        return &config
-    }
-    
-    // If no specific config, return default
-    return &XPChannelConfig{
-        Enabled:   true, // Default to enabled
-        Ranks:     xm.config.DefaultRanks,
-        XPPerMsg:  xm.config.DefaultXPPerMsg,
-        LevelBase: xm.config.DefaultLevelBase,
-    }
+	if _, ch := xpParseScopeKey(chanName); ch != "" {
+		chanName = ch
+	}
+	// Remove # prefix if present for config lookup
+	cleanChanName := strings.TrimPrefix(strings.ToLower(chanName), "#")
+
+	if config, exists := xm.config.Channels[cleanChanName]; exists {
+		return &config
+	}
+
+	// Try with original name (including # if present)
+	if config, exists := xm.config.Channels[chanName]; exists {
+		return &config
+	}
+
+	// If no specific config, return default
+	return &XPChannelConfig{
+		Enabled:   true, // Default to enabled
+		Ranks:     xm.config.DefaultRanks,
+		XPPerMsg:  xm.config.DefaultXPPerMsg,
+		LevelBase: xm.config.DefaultLevelBase,
+	}
 }
 
 // load betölti az adatbázist fájlból
 func (xm *XPManager) load() error {
-    xm.Lock()
-    defer xm.Unlock()
+	xm.Lock()
+	defer xm.Unlock()
 
-   // log.Printf("Attempting to load XP database from: %s", xm.dbFile)
+	// log.Printf("Attempting to load XP database from: %s", xm.dbFile)
 
-    file, err := os.Open(xm.dbFile)
-    if err != nil {
-        if os.IsNotExist(err) {
-            log.Printf("XP database file does not exist, starting with empty database")
-            xm.db = make(map[string]map[string]*XPData)
-            return nil
-        }
-        log.Printf("Error opening XP database: %v", err)
-        return err
-    }
-    defer file.Close()
+	file, err := os.Open(xm.dbFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			log.Printf("XP database file does not exist, starting with empty database")
+			xm.db = make(map[string]map[string]*XPData)
+			return nil
+		}
+		log.Printf("Error opening XP database: %v", err)
+		return err
+	}
+	defer file.Close()
 
-    // Initialize empty database
-    xm.db = make(map[string]map[string]*XPData)
-    
-    scanner := bufio.NewScanner(file)
-    scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-    lineNum := 0
-    entriesLoaded := 0
-    skippedLines := 0
-    
+	// Initialize empty database
+	xm.db = make(map[string]map[string]*XPData)
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	lineNum := 0
+	entriesLoaded := 0
+	skippedLines := 0
+
 	for scanner.Scan() {
 		lineNum++
 		line := strings.TrimSpace(scanner.Text())
-		
+
 		// Skip empty lines
 		if line == "" {
 			skippedLines++
 			continue
 		}
-		
+
 		// Skip ONLY lines that start with # AND have only one field (pure comments)
 		// OR lines that are clearly header comments (contain "Format:" or "Database")
 		// Data lines like "#magyar ml 1 ..." should NOT be skipped
 		if strings.HasPrefix(line, "#") {
 			fields := strings.Fields(line)
 			// Check if it's a header/comment line
-			isComment := len(fields) < 5 || 
-						strings.Contains(line, "Format:") || 
-						strings.Contains(line, "XP Database")
-			
+			isComment := len(fields) < 5 ||
+				strings.Contains(line, "Format:") ||
+				strings.Contains(line, "XP Database")
+
 			if isComment {
 				skippedLines++
 				continue
 			}
 		}
-        
-        // format: chan nick xp last_xp_gain msgcount level last_seen
-        parts := strings.Fields(line)
-        
-        if len(parts) < 5 {
-            skippedLines++
-            continue
-        }
-        
-        // KRITIKUS JAVÍTÁS: Normalizáljuk a csatorna nevet betöltéskor
-        chanName := strings.ToLower(parts[0])
-        nick := strings.ToLower(parts[1])
-        displayNick := parts[1] // tárolt pontos írásmód, régi soroknál kisbetűs marad
-        
-        xp, err1 := strconv.Atoi(parts[2])
-        lastXpGain, err2 := strconv.ParseInt(parts[3], 10, 64)
-        msgCount, err3 := strconv.Atoi(parts[4])
-        
-        if err1 != nil || err2 != nil || err3 != nil {
-            skippedLines++
-            continue
-        }
-        
-        // Optional fields for backward compatibility
-        level := 0
-        lastSeen := time.Now().Unix()
-        
-        if len(parts) >= 6 {
-            if l, err := strconv.Atoi(parts[5]); err == nil {
-                level = l
-            }
-        }
-        if len(parts) >= 7 {
-            if ls, err := strconv.ParseInt(parts[6], 10, 64); err == nil {
-                lastSeen = ls
-            }
-        }
-        // Opcionális 8. mező: óránkénti aktivitás, 24 vesszős szám.
-        // Régi fájlokban nincs ilyen mező, akkor minden óra 0 marad.
-        var hours [24]int
-        if len(parts) >= 8 {
-            for i, h := range strings.Split(parts[7], ",") {
-                if i >= 24 {
-                    break
-                }
-                if v, err := strconv.Atoi(h); err == nil && v > 0 {
-                    hours[i] = v
-                }
-            }
-        }
-        
-        if xm.db[chanName] == nil {
-            xm.db[chanName] = make(map[string]*XPData)
-        }
-        
-        xm.db[chanName][nick] = &XPData{
-            DisplayNick: displayNick,
-            XP:         xp,
-            LastXPGain: lastXpGain,
-            MsgCount:   msgCount,
-            Level:      level,
-            LastSeen:   lastSeen,
-            Hours:      hours,
-        }
-        
-        entriesLoaded++
-    }
 
-    if err := scanner.Err(); err != nil {
-        log.Printf("Scanner error: %v", err)
-        return err
-    }
-    
-    //log.Printf("XP database loaded successfully: %d entries from %d total lines (%d skipped)", entriesLoaded, lineNum, skippedLines)
-    //log.Printf("Channels in memory: %d", len(xm.db))
-    //for chanName, users := range xm.db {
-       // log.Printf("  Channel '%s': %d users", chanName, len(users))
-   // }
-    
-    return nil
+		// format: chan nick xp last_xp_gain msgcount level last_seen
+		parts := strings.Fields(line)
+
+		if len(parts) < 5 {
+			skippedLines++
+			continue
+		}
+
+		// KRITIKUS JAVÍTÁS: Normalizáljuk a csatorna nevet betöltéskor
+		chanName := xpLegacyScopeKey(parts[0])
+		nick := strings.ToLower(parts[1])
+		displayNick := parts[1] // tárolt pontos írásmód, régi soroknál kisbetűs marad
+
+		xp, err1 := strconv.Atoi(parts[2])
+		lastXpGain, err2 := strconv.ParseInt(parts[3], 10, 64)
+		msgCount, err3 := strconv.Atoi(parts[4])
+
+		if err1 != nil || err2 != nil || err3 != nil {
+			skippedLines++
+			continue
+		}
+
+		// Optional fields for backward compatibility
+		level := 0
+		lastSeen := time.Now().Unix()
+
+		if len(parts) >= 6 {
+			if l, err := strconv.Atoi(parts[5]); err == nil {
+				level = l
+			}
+		}
+		if len(parts) >= 7 {
+			if ls, err := strconv.ParseInt(parts[6], 10, 64); err == nil {
+				lastSeen = ls
+			}
+		}
+		// Opcionális 8. mező: óránkénti aktivitás, 24 vesszős szám.
+		// Régi fájlokban nincs ilyen mező, akkor minden óra 0 marad.
+		var hours [24]int
+		if len(parts) >= 8 {
+			for i, h := range strings.Split(parts[7], ",") {
+				if i >= 24 {
+					break
+				}
+				if v, err := strconv.Atoi(h); err == nil && v > 0 {
+					hours[i] = v
+				}
+			}
+		}
+
+		if xm.db[chanName] == nil {
+			xm.db[chanName] = make(map[string]*XPData)
+		}
+
+		xm.db[chanName][nick] = &XPData{
+			DisplayNick: displayNick,
+			XP:          xp,
+			LastXPGain:  lastXpGain,
+			MsgCount:    msgCount,
+			Level:       level,
+			LastSeen:    lastSeen,
+			Hours:       hours,
+		}
+
+		entriesLoaded++
+	}
+
+	if err := scanner.Err(); err != nil {
+		log.Printf("Scanner error: %v", err)
+		return err
+	}
+
+	//log.Printf("XP database loaded successfully: %d entries from %d total lines (%d skipped)", entriesLoaded, lineNum, skippedLines)
+	//log.Printf("Channels in memory: %d", len(xm.db))
+	//for chanName, users := range xm.db {
+	// log.Printf("  Channel '%s': %d users", chanName, len(users))
+	// }
+
+	return nil
 }
-
 
 func (xm *XPManager) VerifyDatabaseFile() error {
 	if _, err := os.Stat(xm.dbFile); os.IsNotExist(err) {
 		log.Printf("📄 Database file does not exist yet: %s", xm.dbFile)
 		return nil
 	}
-	
+
 	//log.Printf("📄 Database file exists: %s", xm.dbFile)
-	
+
 	content, err := os.ReadFile(xm.dbFile)
 	if err != nil {
 		log.Printf("❌ Error reading database file: %v", err)
 		return err
 	}
-	
+
 	//log.Printf("📊 Database file size: %d bytes", len(content))
-	
+
 	// Check if file is empty or only contains comments
 	lines := strings.Split(string(content), "\n")
 	dataLines := 0
@@ -424,9 +488,9 @@ func (xm *XPManager) VerifyDatabaseFile() error {
 			dataLines++
 		}
 	}
-	
+
 	//log.Printf("📊 Database file contains %d data lines", dataLines)
-	
+
 	return nil
 }
 
@@ -467,20 +531,20 @@ func (xm *XPManager) backup() error {
 func (xm *XPManager) calculateLevel(chanName string, xp int) int {
 	chanConfig := xm.getChannelConfig(chanName)
 	levelBase := chanConfig.LevelBase
-	
+
 	if xp < levelBase {
 		return 0
 	}
-	
+
 	// Exponential level progression: level = floor(log2(xp / levelBase)) + 1
 	level := 0
 	requiredXP := levelBase
-	
+
 	for xp >= requiredXP {
 		level++
 		requiredXP *= 2 // Each level requires double the XP
 	}
-	
+
 	return level
 }
 
@@ -489,7 +553,7 @@ func (xm *XPManager) getXPForLevel(chanName string, level int) int {
 	if level <= 0 {
 		return 0
 	}
-	
+
 	chanConfig := xm.getChannelConfig(chanName)
 	xp := chanConfig.LevelBase
 	for i := 1; i < level; i++ {
@@ -501,17 +565,17 @@ func (xm *XPManager) getXPForLevel(chanName string, level int) int {
 // Rang meghatározása csatornánként
 func (xm *XPManager) GetRank(chanName string, xp int) string {
 	chanConfig := xm.getChannelConfig(chanName)
-	
+
 	if len(chanConfig.Ranks) == 0 {
 		return "Nincs rang"
 	}
-	
+
 	// Rangküszöbök csökkenő sorrendben
 	var keys []int
 	for k := range chanConfig.Ranks {
 		keys = append(keys, k)
 	}
-	
+
 	sort.Sort(sort.Reverse(sort.IntSlice(keys)))
 
 	for _, threshold := range keys {
@@ -526,7 +590,7 @@ func (xm *XPManager) GetRank(chanName string, xp int) string {
 func (xm *XPManager) GetXP(chanName, nick string) int {
 	xm.RLock()
 	defer xm.RUnlock()
-	
+
 	if users, ok := xm.db[strings.ToLower(chanName)]; ok {
 		if data, ok2 := users[strings.ToLower(nick)]; ok2 {
 			return data.XP
@@ -563,19 +627,18 @@ func (xm *XPManager) GetUserData(chanName, nick string) *XPData {
 	return nil
 }
 
-
 // XP hozzáadása cooldownnal
 func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelUp bool, err error) {
 	now := time.Now().Unix()
-	
+
 	// CRITICAL FIX: Normalize BEFORE any operations
 	chanLower := strings.ToLower(chanName)
 	nickLower := strings.ToLower(nick)
-	
+
 	if xm.excludedNicks[nickLower] {
 		return 0, false, nil
 	}
-	
+
 	// Check channel configuration - use ORIGINAL name for config lookup
 	chanConfig := xm.getChannelConfig(chanName) // This handles normalization internally
 	if !chanConfig.Enabled {
@@ -589,11 +652,11 @@ func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelU
 	if xm.db[chanLower] == nil {
 		xm.db[chanLower] = make(map[string]*XPData)
 	}
-	
+
 	userData := xm.db[chanLower][nickLower]
 	if userData == nil {
 		userData = &XPData{
-			Level: 0,
+			Level:    0,
 			LastSeen: now,
 		}
 		xm.db[chanLower][nickLower] = userData
@@ -620,10 +683,10 @@ func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelU
 	userData.MsgCount++
 	userData.LastXPGain = now
 	userData.LastSeen = now
-	
+
 	// Use ORIGINAL channel name for level calculation (it normalizes internally)
 	userData.Level = xm.calculateLevel(chanName, userData.XP)
-	
+
 	levelUp = userData.Level > oldLevel
 
 	// CRITICAL FIX: Use saveUnsafe since we already hold the lock
@@ -631,81 +694,81 @@ func (xm *XPManager) AddXP(chanName, nick string, amount int) (newXP int, levelU
 		return userData.XP, levelUp, err
 	}
 	_ = xm.exportStatsUnsafe()
-	
+
 	return userData.XP, levelUp, nil
 }
 
 func (xm *XPManager) saveUnsafe() error {
-    log.Printf("Saving XP database to: %s", xm.dbFile)
-    
-    // Create temporary file first
-    tempFile := xm.dbFile + ".tmp"
-    f, err := os.Create(tempFile)
-    if err != nil {
-        log.Printf("Error creating temp file: %v", err)
-        return err
-    }
-    
-    // Header comment
-    if _, err := f.WriteString("# XP Database - Format: channel nick xp last_xp_gain msgcount level last_seen hours24csv\n"); err != nil {
-        f.Close()
-        os.Remove(tempFile)
-        log.Printf("Error writing header: %v", err)
-        return err
-    }
+	log.Printf("Saving XP database to: %s", xm.dbFile)
 
-    entriesWritten := 0
-    for chanName, users := range xm.db {
-        for nick, data := range users {
-            hourParts := make([]string, 24)
-            for i, h := range data.Hours {
-                hourParts[i] = strconv.Itoa(h)
-            }
-            displayNick := data.DisplayNick
-            if displayNick == "" {
-                displayNick = nick
-            }
-            line := fmt.Sprintf("%s %s %d %d %d %d %d %s\n",
-                chanName, displayNick, data.XP, data.LastXPGain, data.MsgCount, data.Level, data.LastSeen, strings.Join(hourParts, ","))
-            if _, err := f.WriteString(line); err != nil {
-                f.Close()
-                os.Remove(tempFile)
-                log.Printf("Error writing line: %v", err)
-                return err
-            }
-            entriesWritten++
-        }
-    }
-    
-    if err := f.Close(); err != nil {
-        os.Remove(tempFile)
-        log.Printf("Error closing file: %v", err)
-        return err
-    }
-    
-    // Atomic rename
-    if err := os.Rename(tempFile, xm.dbFile); err != nil {
-        os.Remove(tempFile)
-        log.Printf("Error renaming file: %v", err)
-        return err
-    }
-    
-    log.Printf("XP database saved successfully: %d entries written", entriesWritten)
-    return nil
+	// Create temporary file first
+	tempFile := xm.dbFile + ".tmp"
+	f, err := os.Create(tempFile)
+	if err != nil {
+		log.Printf("Error creating temp file: %v", err)
+		return err
+	}
+
+	// Header comment
+	if _, err := f.WriteString("# XP Database - Format: channel nick xp last_xp_gain msgcount level last_seen hours24csv\n"); err != nil {
+		f.Close()
+		os.Remove(tempFile)
+		log.Printf("Error writing header: %v", err)
+		return err
+	}
+
+	entriesWritten := 0
+	for chanName, users := range xm.db {
+		for nick, data := range users {
+			hourParts := make([]string, 24)
+			for i, h := range data.Hours {
+				hourParts[i] = strconv.Itoa(h)
+			}
+			displayNick := data.DisplayNick
+			if displayNick == "" {
+				displayNick = nick
+			}
+			line := fmt.Sprintf("%s %s %d %d %d %d %d %s\n",
+				chanName, displayNick, data.XP, data.LastXPGain, data.MsgCount, data.Level, data.LastSeen, strings.Join(hourParts, ","))
+			if _, err := f.WriteString(line); err != nil {
+				f.Close()
+				os.Remove(tempFile)
+				log.Printf("Error writing line: %v", err)
+				return err
+			}
+			entriesWritten++
+		}
+	}
+
+	if err := f.Close(); err != nil {
+		os.Remove(tempFile)
+		log.Printf("Error closing file: %v", err)
+		return err
+	}
+
+	// Atomic rename
+	if err := os.Rename(tempFile, xm.dbFile); err != nil {
+		os.Remove(tempFile)
+		log.Printf("Error renaming file: %v", err)
+		return err
+	}
+
+	log.Printf("XP database saved successfully: %d entries written", entriesWritten)
+	return nil
 }
 
 // XP beállítása (admin funkció)
 func (xm *XPManager) SetXP(chanName, nick string, amount int) error {
 	chanLower := strings.ToLower(chanName)
 	nickLower := strings.ToLower(nick)
-	
+
 	xm.Lock()
 	defer xm.Unlock()
 
 	if xm.db[chanLower] == nil {
 		xm.db[chanLower] = make(map[string]*XPData)
 	}
-	
+
 	userData := xm.db[chanLower][nickLower]
 	if userData == nil {
 		userData = &XPData{
@@ -713,7 +776,7 @@ func (xm *XPManager) SetXP(chanName, nick string, amount int) error {
 		}
 		xm.db[chanLower][nickLower] = userData
 	}
-	
+
 	if strings.TrimSpace(nick) != "" {
 		userData.DisplayNick = strings.TrimSpace(nick)
 	}
@@ -729,48 +792,48 @@ func (xm *XPManager) SetXP(chanName, nick string, amount int) error {
 
 // XP törlése egy nicken
 func (xm *XPManager) DeleteXP(nick string) error {
-    nickLower := strings.ToLower(nick)
-    
-    xm.Lock()
-    defer xm.Unlock()
+	nickLower := strings.ToLower(nick)
 
-    found := false
-    for chanName, users := range xm.db {
-        if _, ok := users[nickLower]; ok {
-            delete(users, nickLower)
-            found = true
-            
-            // If channel is now empty, remove it
-            if len(users) == 0 {
-                delete(xm.db, chanName)
-            }
-        }
-    }
-    
-    if !found {
-        return fmt.Errorf("user not found")
-    }
+	xm.Lock()
+	defer xm.Unlock()
 
-    if err := xm.saveUnsafe(); err != nil {
-        return err
-    }
-    return xm.exportStatsUnsafe()
+	found := false
+	for chanName, users := range xm.db {
+		if _, ok := users[nickLower]; ok {
+			delete(users, nickLower)
+			found = true
+
+			// If channel is now empty, remove it
+			if len(users) == 0 {
+				delete(xm.db, chanName)
+			}
+		}
+	}
+
+	if !found {
+		return fmt.Errorf("user not found")
+	}
+
+	if err := xm.saveUnsafe(); err != nil {
+		return err
+	}
+	return xm.exportStatsUnsafe()
 }
 
 // XP top lista egy csatornán
 func (xm *XPManager) TopXP(chanName string, limit int) []struct {
-	Nick    string
-	XP      int
-	Level   int
+	Nick     string
+	XP       int
+	Level    int
 	MsgCount int
 } {
 	xm.RLock()
 	defer xm.RUnlock()
 
 	var list []struct {
-		Nick    string
-		XP      int
-		Level   int
+		Nick     string
+		XP       int
+		Level    int
 		MsgCount int
 	}
 
@@ -778,16 +841,16 @@ func (xm *XPManager) TopXP(chanName string, limit int) []struct {
 	if !ok {
 		return list
 	}
-	
+
 	for nick, data := range users {
 		displayNick := data.DisplayNick
 		if displayNick == "" {
 			displayNick = nick
 		}
 		list = append(list, struct {
-			Nick    string
-			XP      int
-			Level   int
+			Nick     string
+			XP       int
+			Level    int
 			MsgCount int
 		}{displayNick, data.XP, data.Level, data.MsgCount})
 	}
@@ -800,7 +863,7 @@ func (xm *XPManager) TopXP(chanName string, limit int) []struct {
 	if limit > 0 && len(list) > limit {
 		list = list[:limit]
 	}
-	
+
 	return list
 }
 
@@ -808,18 +871,18 @@ func (xm *XPManager) TopXP(chanName string, limit int) []struct {
 func (xm *XPManager) GetStats(chanName string) (totalUsers, totalXP, totalMessages int) {
 	xm.RLock()
 	defer xm.RUnlock()
-	
+
 	users, ok := xm.db[strings.ToLower(chanName)]
 	if !ok {
 		return 0, 0, 0
 	}
-	
+
 	totalUsers = len(users)
 	for _, data := range users {
 		totalXP += data.XP
 		totalMessages += data.MsgCount
 	}
-	
+
 	return totalUsers, totalXP, totalMessages
 }
 
@@ -847,7 +910,6 @@ func (xm *XPManager) GetPosition(chanName, nick string) int {
 	}
 	return pos
 }
-
 
 // --- Ki kivel beszél (pókháló) + emoji statisztika ---
 
@@ -997,6 +1059,7 @@ func (xm *XPManager) RecordSocial(chanName, nick, text string) {
 
 type xpStatsUser struct {
 	Nick           string  `json:"nick"`
+	Server         string  `json:"server"`
 	Channel        string  `json:"channel"`
 	XP             int     `json:"xp"`
 	Level          int     `json:"level"`
@@ -1007,6 +1070,7 @@ type xpStatsUser struct {
 }
 
 type xpStatsChannel struct {
+	Server         string  `json:"server"`
 	Channel        string  `json:"channel"`
 	Users          int     `json:"users"`
 	TotalXP        int     `json:"total_xp"`
@@ -1088,11 +1152,12 @@ func (xm *XPManager) exportStatsUnsafe() error {
 	levelCounts := make(map[int]int)
 	totalXP, totalMessages := 0, 0
 
-	for chanName, users := range xm.db {
+	for scopeKey, users := range xm.db {
+		server, chanName := xpParseScopeKey(scopeKey)
 		if !strings.HasPrefix(chanName, "#") {
 			continue // privát/Discord/szerver bejegyzések nem kerülnek a webstatisztikába
 		}
-		chanStats := xpStatsChannel{Channel: chanName}
+		chanStats := xpStatsChannel{Server: server, Channel: chanName}
 		for nick, data := range users {
 			if xpStatsExcludedNick(nick) {
 				continue
@@ -1114,10 +1179,11 @@ func (xm *XPManager) exportStatsUnsafe() error {
 			}
 			export.Users = append(export.Users, xpStatsUser{
 				Nick:           displayNick,
+				Server:         server,
 				Channel:        chanName,
 				XP:             data.XP,
 				Level:          data.Level,
-				Rank:           xm.GetRank(chanName, data.XP),
+				Rank:           xm.GetRank(scopeKey, data.XP),
 				Messages:       data.MsgCount,
 				HourlyActivity: data.Hours,
 				LastSeen:       data.LastSeen,
@@ -1143,6 +1209,9 @@ func (xm *XPManager) exportStatsUnsafe() error {
 	sort.Slice(export.Channels, func(i, j int) bool {
 		if export.Channels[i].TotalMessages != export.Channels[j].TotalMessages {
 			return export.Channels[i].TotalMessages > export.Channels[j].TotalMessages
+		}
+		if export.Channels[i].Server != export.Channels[j].Server {
+			return export.Channels[i].Server < export.Channels[j].Server
 		}
 		return export.Channels[i].Channel < export.Channels[j].Channel
 	})
@@ -1387,7 +1456,8 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 
 	// Top lista: !xp top, !xptop, !topxp
 	if cmd == "!xptop" || cmd == "!topxp" || (cmd == "!xp" && len(fields) >= 2 && strings.EqualFold(fields[1], "top")) {
-		topList := xp.Manager.TopXP(msg.Channel, 10)
+		scopeKey, statsURL := xpMsgScope(msg, msg.Channel)
+		topList := xp.Manager.TopXP(scopeKey, 10)
 		if len(topList) == 0 {
 			return t(YnMLang.MsgXPNoData)
 		}
@@ -1406,7 +1476,7 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 			}
 			response += t(YnMLang.MsgXPTopEntry, medal, entry.Nick, entry.XP, entry.Level)
 		}
-		return strings.TrimSpace(response) + " " + XPStatsURL
+		return strings.TrimSpace(response) + " " + statsURL
 	}
 
 	// Statisztika: !xp stats, !stats, !stats #csatorna
@@ -1415,12 +1485,13 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 		if cmd == "!stats" && len(fields) == 2 && strings.HasPrefix(fields[1], "#") {
 			channel = fields[1]
 		}
-		totalUsers, totalXP, totalMessages := xp.Manager.GetStats(channel)
+		scopeKey, statsURL := xpMsgScope(msg, channel)
+		totalUsers, totalXP, totalMessages := xp.Manager.GetStats(scopeKey)
 		if totalUsers == 0 {
 			return t(YnMLang.MsgXPNoData)
 		}
-		return t(YnMLang.MsgXPStats, channel, totalUsers, totalXP, totalMessages,
-			totalXP/totalUsers, totalMessages/totalUsers)
+		return strings.Replace(t(YnMLang.MsgXPStats, channel, totalUsers, totalXP, totalMessages,
+			totalXP/totalUsers, totalMessages/totalUsers), XPStatsURL, statsURL, 1)
 	}
 
 	// Rangok listája: !xp ranks, !ranks
@@ -1438,7 +1509,8 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 		for _, xpReq := range keys {
 			ranks = append(ranks, fmt.Sprintf("%s (%d XP)", chanConfig.Ranks[xpReq], xpReq))
 		}
-		return t(YnMLang.MsgXPRanksTitle) + strings.Join(ranks, ", ") + " " + XPStatsURL
+		_, statsURL := xpMsgScope(msg, msg.Channel)
+		return t(YnMLang.MsgXPRanksTitle) + strings.Join(ranks, ", ") + " " + statsURL
 	}
 
 	// Saját (vagy megadott nick) rang/szint: !rank [nick]
@@ -1447,26 +1519,28 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 		if len(fields) >= 2 {
 			targetNick = fields[1]
 		}
-		userData := xp.Manager.GetUserData(msg.Channel, targetNick)
+		scopeKey, _ := xpMsgScope(msg, msg.Channel)
+		userData := xp.Manager.GetUserData(scopeKey, targetNick)
 		if userData == nil {
 			if strings.EqualFold(targetNick, msg.Nick) {
 				return t(YnMLang.MsgXPNone, msg.Nick)
 			}
 			return t(YnMLang.MsgXPOtherNone, targetNick)
 		}
-		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
-		position := xp.Manager.GetPosition(msg.Channel, targetNick)
+		rank := xp.Manager.GetRank(scopeKey, userData.XP)
+		position := xp.Manager.GetPosition(scopeKey, targetNick)
 		return t(YnMLang.MsgXPRank, targetNick, rank, userData.Level, userData.XP, userData.MsgCount, position)
 	}
 
 	// Saját XP: !xp
 	if cmd == "!xp" && len(fields) == 1 {
-		userData := xp.Manager.GetUserData(msg.Channel, msg.Nick)
+		scopeKey, _ := xpMsgScope(msg, msg.Channel)
+		userData := xp.Manager.GetUserData(scopeKey, msg.Nick)
 		if userData == nil {
 			return t(YnMLang.MsgXPNone, msg.Nick)
 		}
-		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
-		nextLevelXP := xp.Manager.getXPForLevel(msg.Channel, userData.Level+1)
+		rank := xp.Manager.GetRank(scopeKey, userData.XP)
+		nextLevelXP := xp.Manager.getXPForLevel(scopeKey, userData.Level+1)
 		progress := ""
 		if nextLevelXP > 0 {
 			needed := nextLevelXP - userData.XP
@@ -1481,11 +1555,12 @@ func (xp *XPPlugin) HandleXPCommand(msg YnMIrC.Message) string {
 	// Más user XP-je: !xp <nick>
 	if cmd == "!xp" && len(fields) == 2 {
 		targetNick := fields[1]
-		userData := xp.Manager.GetUserData(msg.Channel, targetNick)
+		scopeKey, _ := xpMsgScope(msg, msg.Channel)
+		userData := xp.Manager.GetUserData(scopeKey, targetNick)
 		if userData == nil {
 			return t(YnMLang.MsgXPOtherNone, targetNick)
 		}
-		rank := xp.Manager.GetRank(msg.Channel, userData.XP)
+		rank := xp.Manager.GetRank(scopeKey, userData.XP)
 		return t(YnMLang.MsgXPOther, targetNick, userData.XP, userData.Level, rank, userData.MsgCount)
 	}
 
@@ -1505,16 +1580,17 @@ func (xp *XPPlugin) HandleXPGain(msg YnMIrC.Message) string {
 	// Csatorna specifikus XP mennyiség
 	chanConfig := xp.Manager.getChannelConfig(msg.Channel)
 
-	newXP, levelUp, err := xp.Manager.AddXP(msg.Channel, msg.Nick, chanConfig.XPPerMsg)
+	scopeKey, _ := xpMsgScope(msg, msg.Channel)
+	newXP, levelUp, err := xp.Manager.AddXP(scopeKey, msg.Nick, chanConfig.XPPerMsg)
 	if err != nil {
 		return ""
 	}
 
 	// Level up üzenet a felhasználó nyelvén
 	if levelUp {
-		userData := xp.Manager.GetUserData(msg.Channel, msg.Nick)
+		userData := xp.Manager.GetUserData(scopeKey, msg.Nick)
 		if userData != nil {
-			rank := xp.Manager.GetRank(msg.Channel, userData.XP)
+			rank := xp.Manager.GetRank(scopeKey, userData.XP)
 			return YnMLang.T(xp.userLang(msg), YnMLang.MsgXPLevelUp,
 				msg.Nick, userData.Level, newXP, rank)
 		}
@@ -1525,7 +1601,7 @@ func (xp *XPPlugin) HandleXPGain(msg YnMIrC.Message) string {
 
 // OnTick implements the Plugin interface - called periodically
 func (xp *XPPlugin) OnTick() []YnMIrC.Message {
-    return nil
+	return nil
 }
 
 // Shutdown meghívása program leállításkor
@@ -1558,7 +1634,6 @@ func (xm *XPManager) IsNickExcluded(nick string) bool {
 	defer xm.RUnlock()
 	return xm.excludedNicks[strings.ToLower(nick)]
 }
-
 
 func (xm *XPManager) ForceSave() error {
 	if err := xm.save(); err != nil {

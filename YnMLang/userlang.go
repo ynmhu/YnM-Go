@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu          – főoldal
-//  https://forum.ynm.hu    – hivatalos fórum
-//  https://ynm-go.ynm.hu   – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package YnMLang
 
@@ -22,7 +32,7 @@ import (
 )
 
 // UserLangFile tárolja a !lang paranccsal beállított felhasználói nyelveket
-// (nick kisbetűvel -> "hu"|"ro"|"en"). A !lang a DB users.lang mezőjét is
+// (nick kisbetűvel -> "hu"|"ro"|"en"|"ru"|"de"). A !lang a DB users.lang mezőjét is
 // frissíti, ha a felhasználónak van DB sora, de ez a fájl az elsődleges:
 // a DB lang alapértéke 'en'/'En', ezért abból nem derül ki, hogy a
 // felhasználó tényleg angolt választott-e.
@@ -78,11 +88,15 @@ func NormalizeLang(s string) string {
 		return "ro"
 	case "en":
 		return "en"
+	case "ru", "russian", "русский":
+		return "ru"
+	case "de", "german", "deutsch", "német":
+		return "de"
 	}
 	return ""
 }
 
-// DBLangValue a DB users.lang mezőjében használt alak: "Hu"|"Ro"|"En".
+// DBLangValue a DB users.lang mezőjében használt alak: "Hu"|"Ro"|"En"|"Ru"|"De".
 func DBLangValue(lang string) string {
 	switch NormalizeLang(lang) {
 	case "hu":
@@ -91,6 +105,10 @@ func DBLangValue(lang string) string {
 		return "Ro"
 	case "en":
 		return "En"
+	case "ru":
+		return "Ru"
+	case "de":
+		return "De"
 	}
 	return ""
 }
@@ -128,7 +146,7 @@ func ResolveUserLang(nick, dbLang string) string {
 	if lang, ok := StoredUserLang(nick); ok {
 		return lang
 	}
-	if normalized := NormalizeLang(dbLang); normalized == "hu" || normalized == "ro" {
+	if normalized := NormalizeLang(dbLang); normalized == "hu" || normalized == "ro" || normalized == "ru" || normalized == "de" {
 		return normalized
 	}
 	return GlobalDefaultLang()
@@ -182,7 +200,9 @@ func T(lang string, key MessageKey, args ...interface{}) string {
 		template, ok = Messages["En"][key]
 	}
 	if !ok || template == "" {
-		template, ok = Messages["Hu"][key]
+		if code == "Hu" {
+			template, ok = Messages["Hu"][key]
+		}
 	}
 	if !ok || template == "" {
 		return string(key)
@@ -191,4 +211,42 @@ func T(lang string, key MessageKey, args ...interface{}) string {
 		return fmt.Sprintf(template, args...)
 	}
 	return template
+}
+
+// LangForNick returns the requester's language (stored !lang choice,
+// otherwise the panel/global default, English fallback).
+func LangForNick(nick string) string {
+	return ResolveUserLang(nick, "")
+}
+
+// Pick returns the text in the requester's language.
+// Fallback is English, never Hungarian for non-Hungarian users.
+func Pick(lang, hu, ro, en, ru string, de ...string) string {
+	switch NormalizeLang(lang) {
+	case "hu":
+		if hu != "" {
+			return hu
+		}
+	case "ro":
+		if ro != "" {
+			return ro
+		}
+	case "ru":
+		if ru != "" {
+			return ru
+		}
+	case "de":
+		if len(de) > 0 && de[0] != "" {
+			return de[0]
+		}
+	}
+	if en != "" {
+		return en
+	}
+	return hu
+}
+
+// PickForNick is Pick with the language resolved from the nick.
+func PickForNick(nick, hu, ro, en, ru string, de ...string) string {
+	return Pick(LangForNick(nick), hu, ro, en, ru, de...)
 }

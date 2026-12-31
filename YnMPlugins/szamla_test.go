@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -12,13 +34,13 @@ func TestParseBillAmount(t *testing.T) {
 		"1.234,56": 123456, "80RON": 8000, "80 lei": 8000,
 	}
 	for in, want := range cases {
-		got, err := parseBillAmount(in)
+		got, err := parseBillAmount(in, "hu")
 		if err != nil || got != want {
 			t.Fatalf("parseBillAmount(%q)=%d,%v want %d", in, got, err, want)
 		}
 	}
 	for _, in := range []string{"", "0", "-1", "abc", "1,234"} {
-		if _, err := parseBillAmount(in); err == nil {
+		if _, err := parseBillAmount(in, "hu"); err == nil {
 			t.Fatalf("parseBillAmount(%q) should fail", in)
 		}
 	}
@@ -49,7 +71,7 @@ func TestSzamlaStoreAndSummary(t *testing.T) {
 	if _, err := p.db.Exec("UPDATE bills SET status='paid', paid_at=CURRENT_TIMESTAMP WHERE category='villany'"); err != nil {
 		t.Fatal(err)
 	}
-	list, err := p.szamlakList("Markus")
+	list, err := p.szamlakList("Markus", "hu")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +83,7 @@ func TestSzamlaStoreAndSummary(t *testing.T) {
 	if strings.Index(list, "Víz") > strings.Index(list, "Villany") {
 		t.Fatalf("open bills must come before paid:\n%s", list)
 	}
-	summary, err := p.monthlySummary("Markus", "2026-12")
+	summary, err := p.monthlySummary("Markus", "2026-12", "hu")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +107,7 @@ func TestSzamlaACLIsolation(t *testing.T) {
 	if _, err := p.addBill("Eszter", "gaz", 25000, "2026-12-20", "", "Eszter"); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.handleBillACL("Joska", 2, []string{"add", "Eszter", "view,pay"}); !strings.Contains(got, "view,pay") {
+	if got := p.handleBillACL("Joska", 2, []string{"add", "Eszter", "view,pay"}, "hu"); !strings.Contains(got, "view,pay") {
 		t.Fatalf("acl add: %s", got)
 	}
 	perms := p.billPermissionsFor("Eszter", 1, "Joska")
@@ -109,11 +131,11 @@ func TestSzamlaACLIsolation(t *testing.T) {
 		t.Fatal("owner must manage every workspace")
 	}
 	// ACL kezelés csak tulajdonosnak: Eszter nem adhat jogot Joska tárához.
-	if got := p.handleBillACL("Eszter", 1, []string{"add", "@Joska", "Eszter", "mind"}); !strings.Contains(got, "csak a számlatár tulajdonosa") {
+	if got := p.handleBillACL("Eszter", 1, []string{"add", "@Joska", "Eszter", "mind"}, "hu"); !strings.Contains(got, "csak a számlatár tulajdonosa") {
 		t.Fatalf("acl manage denial: %s", got)
 	}
 	// Levétel után semmi jog nem marad.
-	if got := p.handleBillACL("Joska", 2, []string{"torol", "Eszter"}); !strings.Contains(got, "levéve") {
+	if got := p.handleBillACL("Joska", 2, []string{"torol", "Eszter"}, "hu"); !strings.Contains(got, "levéve") {
 		t.Fatalf("acl del: %s", got)
 	}
 	if p.billPermissionsFor("Eszter", 1, "Joska").any() {
@@ -122,11 +144,11 @@ func TestSzamlaACLIsolation(t *testing.T) {
 }
 
 func TestParseBillPermissions(t *testing.T) {
-	perms, err := parseBillPermissions("pay")
+	perms, err := parseBillPermissions("pay", "hu")
 	if err != nil || !perms.Pay || !perms.View {
 		t.Fatalf("pay implies view: %+v err=%v", perms, err)
 	}
-	if _, err := parseBillPermissions("root"); err == nil {
+	if _, err := parseBillPermissions("root", "hu"); err == nil {
 		t.Fatal("unknown permission must fail")
 	}
 }

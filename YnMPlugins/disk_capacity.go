@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
 import (
@@ -169,7 +191,11 @@ func (p *DiskMonitorPlugin) capacityChannels() []string {
 
 func (p *DiskMonitorPlugin) sendCapacityAlert(msg string) {
 	log.Printf("[DiskMonitor] %s", msg)
+	wa := SendWhatsAppAlert(msg)
 	for _, ch := range p.capacityChannels() {
+		if wa && strings.EqualFold(ch, "#Magyar") {
+			continue // WhatsApp csoport már megkapta, ne duplázzon relay
+		}
 		if p.bot != nil {
 			p.bot.SendMessage(ch, msg)
 		}
@@ -305,8 +331,11 @@ func (p *DiskMonitorPlugin) checkCapacity() {
 	now := time.Now()
 	today := now.Format("2006-01-02")
 	mention := cfg.CapacityMention
-	if mention == "" {
-		mention = "@Márkus Lajos"
+	// Highlight the owner's real IRC nick (ML), never the full name:
+	// "@Márkus Lajos" highlights nobody. The WhatsApp relay converts
+	// @ML into a real WhatsApp @mention of the owner identity.
+	if mention == "" || mention == "@Márkus Lajos" || mention == "@Markus Lajos" {
+		mention = "@ML"
 	}
 	changed := false
 

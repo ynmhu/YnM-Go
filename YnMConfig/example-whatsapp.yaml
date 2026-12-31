@@ -1,3 +1,25 @@
+# ╔══════════════════════════════════════════════════════════
+# ║                      YnM-Go IRC Bot
+# ║        Modern, többhálózatos IRC-bot Go nyelven
+# ╠══════════════════════════════════════════════════════════
+# ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+# ║
+# ║  🌐 https://ynm.hu        – YnM főoldal
+# ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+# ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+# ║  🧪 https://demo.ynm.hu   – Online demo
+# ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+# ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+# ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+# ║
+# ║  Az YnM-Go rendszert Márkus építette és irányítja,
+# ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+# ║
+# ║  Minden jog fenntartva. A kód Márkus tulajdona;
+# ║  terjesztése vagy módosítása csak a szerző írásos
+# ║  engedélyével engedélyezett.
+# ╚══════════════════════════════════════════════════════════
+
 # WhatsApp modul — PRIVÁT config minta (placeholder értékekkel).
 #
 # A valódi config: YnMConfig/whatsapp.yaml — telefonszámokat,
@@ -19,6 +41,14 @@ sent_db_path: "data/whatsapp/sent_messages.db"
 group_channels:
   "CHANGE_ME_GROUP_JID@g.us": "#Magyar"
   # "CHANGE_ME_OTHER_GROUP_JID@g.us": "#Csalad"
+
+# Relay irány páronként (panel: WhatsApp Console, azonnal hat).
+# both = mindkét irány (alap), whatsapp_to_irc = csak WhatsApp -> IRC,
+# irc_to_whatsapp = csak IRC -> WhatsApp, none = sehova.
+# Parancs a forrásoldalon minden beállításnál működik; IRC mode
+# esemény (+v/-v/...) soha nem megy WhatsAppra.
+group_relay_directions:
+  "CHANGE_ME_GROUP_JID@g.us": "both"
 
 # Telefonszám (országhívóval, csak számjegyek) -> megjelenített nick.
 contacts:
@@ -81,3 +111,24 @@ transcribe:
   max_bytes: 10485760
 
 debug_bridge: false
+
+# Per-user IRC puppet kliensek (alapból KI). Csak saját IRC szerveren:
+# a server csak akkor használható, ha szerepel az allowed_servers
+# listában; más hálózaton (Libera/Undernet) a puppet nem indul.
+puppets:
+  enabled: false
+  server: "192.168.0.154:6697"
+  tls: true
+  tls_server_name: "irc.ynm.hu"  # cert name, ha a server IP-cím
+  allowed_servers: ["192.168.0.154:6697"]
+  max_clients: 40
+  idle_minutes: 30  # csak ha persistent: false
+  auto_connect: true  # minden ismert VIP+ puppet automatikusan csatlakozik
+  persistent: true  # fent marad idle kilépés nélkül, szakadáskor újracsatlakozik
+  nick_retry_minutes: 5  # -wa fallbackról exact nick visszavétel próbája
+  channels: {}
+  # WEBIRC csak saját Ergón (certfp + jelszó a privát configban):
+  webirc_password: "CHANGE_ME"
+  webirc_cert_file: "data/whatsapp/puppet-cert.pem"
+  webirc_key_file: "data/whatsapp/puppet-key.pem"
+  webirc_hostname_suffix: "ynm.hu"

@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package botmanager
 
@@ -25,7 +35,9 @@ import (
 	"syscall"
 	"time"
 
+	"git.ynm.hu/markus/YnM-Go/YnMDebug"
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMLang"
 	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
@@ -273,6 +285,10 @@ func (bm *BotManagerPlugin) registerSlaveConnection(botName string, conn net.Con
 		}
 		slave.Conn = conn
 		slave.LastSeen = time.Now()
+		slave.IRCConnected = false
+		slave.HealthFails = 0
+		slave.HealthAlerted = false
+		slave.Stopping = false
 		slave.Status = "running"
 		log.Printf("✅ Futó slave újracsatlakozott: %s (PID: %d)", botName, slave.PID)
 	} else {
@@ -317,7 +333,7 @@ func (bm *BotManagerPlugin) handleLoginCommand(botName, channel, user, hostmask,
 	parts := strings.Fields(message)
 
 	if len(parts) < 3 {
-		bm.sendLoginResponse(botName, channel, user, false, "Használat: login <felhasználónév> <jelszó>")
+		bm.sendLoginResponse(botName, channel, user, false, YnMLang.PickForNick(user, "Használat: login <felhasználónév> <jelszó>", "Utilizare: login <utilizator> <parolă>", "Usage: login <username> <password>", "Использование: login <имя> <пароль>", "Verwendung: login <username> <password>"))
 		return
 	}
 
@@ -327,7 +343,7 @@ func (bm *BotManagerPlugin) handleLoginCommand(botName, channel, user, hostmask,
 	log.Printf("🔐 Login details - username: %s (password not logged)", targetUsername)
 
 	if bm.loginRateLimited(botName, hostmask) {
-		bm.sendLoginResponse(botName, channel, user, false, "Túl sok sikertelen próbálkozás, várj 10 percet.")
+		bm.sendLoginResponse(botName, channel, user, false, YnMLang.PickForNick(user, "Túl sok sikertelen próbálkozás, várj 10 percet.", "Prea multe încercări eșuate, așteaptă 10 minute.", "Too many failed attempts, wait 10 minutes.", "Слишком много неудачных попыток, подождите 10 минут.", "Zu viele fehlgeschlagene Versuche, warte 10 Minuten."))
 		return
 	}
 	if bm.adminPlugin != nil {
@@ -337,10 +353,11 @@ func (bm *BotManagerPlugin) handleLoginCommand(botName, channel, user, hostmask,
 			canonical = info.Nick
 		}
 		valid, err := bm.adminPlugin.Db.VerifyPassword(canonical, password)
+		YnMDebug.AuthAttempt("IRC/"+botName, canonical, len(password), hostmask, err == nil && valid)
 		if err != nil || !valid {
 			bm.recordLoginFail(botName, hostmask)
 			log.Printf("🔐 ❌ Sikertelen login: %s as %s on %s", user, canonical, botName)
-			bm.sendLoginResponse(botName, channel, user, false, "Hibás felhasználónév vagy jelszó!")
+			bm.sendLoginResponse(botName, channel, user, false, YnMLang.PickForNick(user, "Hibás felhasználónév vagy jelszó!", "Utilizator sau parolă greșită!", "Wrong username or password!", "Неверное имя пользователя или пароль!", "Falscher Benutzername oder falsches Passwort!"))
 			return
 		}
 		bm.clearLoginFails(botName, hostmask)
@@ -366,13 +383,13 @@ func (bm *BotManagerPlugin) handleLoginCommand(botName, channel, user, hostmask,
 		if role == "" {
 			role = "user"
 		}
-		msg := fmt.Sprintf("✅ Sikeres bejelentkezés %s felhasználóként ezen a hálózaton (%s), jog: %s.", canonical, network, role)
+		msg := fmt.Sprintf(YnMLang.PickForNick(user, "✅ Sikeres bejelentkezés %s felhasználóként ezen a hálózaton (%s), jog: %s.", "✅ Autentificare reușită ca %s pe această rețea (%s), drepturi: %s.", "✅ Logged in successfully as %s on this network (%s), rights: %s.", "✅ Вы успешно вошли как %s в этой сети (%s), права: %s.", "✅ Erfolgreich als %s in diesem Netzwerk (%s) angemeldet, Rechte: %s."), canonical, network, role)
 		if hostSaved {
-			msg += " Hostod mentve a fiókodhoz."
+			msg += YnMLang.PickForNick(user, " Hostod mentve a fiókodhoz.", " Hostul tău a fost salvat în cont.", " Your host was saved to your account.", " Ваш хост сохранён в аккаунте.", " Dein Host wurde in deinem Konto gespeichert.")
 		}
 		bm.sendLoginResponse(botName, channel, user, true, msg)
 	} else {
-		bm.sendLoginResponse(botName, channel, user, false, "Login rendszer nem elérhető!")
+		bm.sendLoginResponse(botName, channel, user, false, YnMLang.PickForNick(user, "Login rendszer nem elérhető!", "Sistemul de autentificare nu este disponibil!", "Login system unavailable!", "Система входа недоступна!", "Anmeldesystem nicht verfügbar!"))
 	}
 }
 
@@ -388,7 +405,7 @@ func (bm *BotManagerPlugin) handleLogoutCommand(botName, channel, user, hostmask
 			bm.sendLogoutResponse(botName, channel, user, true, "Sikeres kijelentkezés!")
 		} else {
 			log.Printf("🔐 ❌ No active session for %s", user)
-			bm.sendLogoutResponse(botName, channel, user, false, "Nincs aktív session!")
+			bm.sendLogoutResponse(botName, channel, user, false, YnMLang.PickForNick(user, "Nincs aktív session!", "Nu există sesiune activă!", "No active session!", "Нет активной сессии!", "Keine aktive Sitzung!"))
 		}
 	} else {
 		log.Printf("🔐 ❌ owner plugin nincs inicializálva!")
@@ -651,7 +668,8 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 		"sasl_user":       cfg.SASLUser, "sasl_pass": cfg.SASLPass,
 		"nickserv_bot": cfg.NickServBot, "nickserv_nick": cfg.NickServNick, "nickserv_pass": cfg.NickServPass,
 		"undernet_user": cfg.UndernetUser, "undernet_pass": cfg.UndernetPass, "undernet_modes": cfg.UndernetModes,
-		"topic_channel": cfg.TopicChannel, "console_channel": cfg.EffectiveConsoleChannel(), "topic_update_interval": cfg.TopicUpdateInterval, "web_url": bm.effectiveSlaveWebURL(cfg),
+		"login_before_join": cfg.LoginBeforeJoinEnabled(),
+		"topic_channel":     cfg.TopicChannel, "console_channel": cfg.EffectiveConsoleChannel(), "topic_update_interval": cfg.TopicUpdateInterval, "web_url": bm.effectiveSlaveWebURL(cfg),
 	}
 	configData, err := json.Marshal(configWithName)
 	if err != nil {
@@ -719,6 +737,26 @@ func (bm *BotManagerPlugin) startSlaveAsync(name string, cfg SlaveConfig) error 
 
 	log.Printf("📝 [DEBUG] Slave registered in manager: %s", name)
 
+	// Auto-restart if the slave process dies (not on intentional stop).
+	go func() {
+		err := cmd.Wait()
+		bm.mutex.Lock()
+		slave, ok := bm.slaves[name]
+		intentional := bm.shuttingDown || !ok || slave.Stopping || slave.PID != cmd.Process.Pid
+		if ok && slave.PID == cmd.Process.Pid {
+			slave.Conn = nil
+			slave.IRCConnected = false
+			slave.Status = "offline"
+		}
+		bm.mutex.Unlock()
+		if intentional {
+			return
+		}
+		log.Printf("❌ Slave %s process kilépett (%v), auto-restart 5 mp múlva", name, err)
+		time.Sleep(5 * time.Second)
+		bm.restartSlaveQuiet(name)
+	}()
+
 	// ✅ NE TÖRÖLJÜK AZONNAL - várjunk 30 mp-et
 	go func() {
 		time.Sleep(30 * time.Second)
@@ -765,6 +803,7 @@ func (bm *BotManagerPlugin) stopSlaveAsync(name string) error {
 		return fmt.Errorf("slave bot nem található")
 	}
 
+	slave.Stopping = true
 	log.Printf("🛑 Stopping slave bot '%s'", name)
 
 	if slave.Conn != nil {

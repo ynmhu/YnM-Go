@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package whatsapp
 
 // Owner console support: session state and on-demand QR pairing for
@@ -19,16 +41,17 @@ import (
 // ConsoleStatus is the owner-visible WhatsApp session state.
 // It deliberately contains no phone number and no group JID.
 type ConsoleStatus struct {
-	Enabled            bool     `json:"enabled"`
-	Connected          bool     `json:"connected"`
-	LoggedIn           bool     `json:"logged_in"`
-	Pairing            bool     `json:"pairing"`
-	ManualDisconnected bool     `json:"manual_disconnected"`
-	GroupsMapped       int      `json:"groups_mapped"`
-	Channels           []string `json:"channels"`
-	QRPngBase64        string   `json:"qr_png_base64,omitempty"`
-	QRExpiresInSec     int      `json:"qr_expires_in_sec,omitempty"`
-	Message            string   `json:"message,omitempty"`
+	Enabled            bool              `json:"enabled"`
+	Connected          bool              `json:"connected"`
+	LoggedIn           bool              `json:"logged_in"`
+	Pairing            bool              `json:"pairing"`
+	ManualDisconnected bool              `json:"manual_disconnected"`
+	GroupsMapped       int               `json:"groups_mapped"`
+	Channels           []string          `json:"channels"`
+	QRPngBase64        string            `json:"qr_png_base64,omitempty"`
+	QRExpiresInSec     int               `json:"qr_expires_in_sec,omitempty"`
+	Message            string            `json:"message,omitempty"`
+	YnMAccount         *YnMAccountStatus `json:"ynm_account,omitempty"`
 }
 
 var (
@@ -76,6 +99,8 @@ func (p *Plugin) Status() ConsoleStatus {
 		}
 	}
 	p.pairingMutex.Unlock()
+	ynmSt := p.YnMAccountStatus()
+	st.YnMAccount = &ynmSt
 	return st
 }
 

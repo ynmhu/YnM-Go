@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynmapi
 
 import (
@@ -23,7 +32,31 @@ import (
 	"time"
 
 	"git.ynm.hu/markus/YnM-Go/YnMDb"
+	"git.ynm.hu/markus/YnM-Go/YnMDebug"
+	"git.ynm.hu/markus/YnM-Go/internal/privatwatch"
 )
+
+// notifyWebLogin: panel/weboldal belépés jelzése a private watch
+// szobába (Márkus, 2026-12-31). Csak a panel saját hívására megy
+// (érvényes service token), külső API/APK auth nem riaszt.
+// Jelszó/token/session soha nem kerül az üzenetbe.
+func (p *YnMApiPlugin) notifyWebLogin(r *http.Request, username, role, method string, success bool, clientIP string) {
+	// OAuth úton a service token fejléc már törölve van a híváskor,
+	// ott a handler maga ellenőrizte (loopback + token) belépés előtt.
+	if p.client == nil || (method != "oauth" && !p.validServiceToken(r)) {
+		return
+	}
+	privatwatch.NotifyWebLogin(privatwatch.WebLoginEvent{
+		Username: username, Role: role, Method: method,
+		Success: success, IP: clientIP,
+	}, p.client.SendMessageDirectNoRelay, func(ch string) bool {
+		if p.client.InChannel(ch) {
+			return true
+		}
+		p.client.Join(ch)
+		return false
+	})
+}
 
 func (p *YnMApiPlugin) handleAuth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -43,6 +76,7 @@ func (p *YnMApiPlugin) handleAuth(w http.ResponseWriter, r *http.Request) {
 	}
 
 	success := p.validatePassword(req.Username, req.Password)
+	YnMDebug.AuthAttempt("Web", req.Username, len(req.Password), clientIP, success)
 	response := AuthResponse{Success: success}
 
 	if success {
@@ -52,16 +86,18 @@ func (p *YnMApiPlugin) handleAuth(w http.ResponseWriter, r *http.Request) {
 
 		response.Message = "Login successful"
 		response.Token = token
-		response.ExpiresIn = 3600
+		response.ExpiresIn = sessionLifetimeSeconds(p)
 		response.Role = role
 		response.Username = req.Username
 		response.UserID = userID // ✅ ÚJ
 
 		p.updateLastLogin(req.Username)
 		p.logAudit(req.Username, "✅", clientIP, fmt.Sprintf("Role: %s", role))
+		p.notifyWebLogin(r, req.Username, role, "panel", true, clientIP)
 	} else {
 		response.Message = "Invalid username or password"
 		p.logAudit(req.Username, "❌", clientIP, "Invalid credentials")
+		p.notifyWebLogin(r, req.Username, "", "panel", false, clientIP)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -131,6 +167,7 @@ func (p *YnMApiPlugin) handleAuthOAuth(w http.ResponseWriter, r *http.Request) {
     `, username).Scan(&userID, &canonicalNick, &role)
 	if err != nil {
 		p.logAudit(username, "❌ OAUTH", r.RemoteAddr, "OAuth login rejected: no such bot user")
+		p.notifyWebLogin(r, username, "", "oauth", false, r.RemoteAddr)
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(AuthResponse{Success: false, Message: "No bot user for this YnM Auth account"})
 		return
@@ -143,11 +180,12 @@ func (p *YnMApiPlugin) handleAuthOAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	p.updateLastLogin(canonicalNick)
 	p.logAudit(canonicalNick, "✅ OAUTH", r.RemoteAddr, fmt.Sprintf("OAuth login via YnM Auth, Role: %s", role))
+	p.notifyWebLogin(r, canonicalNick, role, "oauth", true, r.RemoteAddr)
 	json.NewEncoder(w).Encode(AuthResponse{
 		Success:   true,
 		Message:   "OAuth login successful",
 		Token:     token,
-		ExpiresIn: 3600,
+		ExpiresIn: sessionLifetimeSeconds(p),
 		Role:      role,
 		Username:  canonicalNick,
 		UserID:    userID,
@@ -169,6 +207,14 @@ func (p *YnMApiPlugin) getUserID(username string) int {
 		return 0
 	}
 	return id
+}
+
+func sessionLifetimeSeconds(p *YnMApiPlugin) int64 {
+	cfg := p.GetConfig()
+	if cfg.YnM.Session.Lifetime > 0 {
+		return int64(cfg.YnM.Session.Lifetime)
+	}
+	return 86400
 }
 
 func (p *YnMApiPlugin) generateSessionToken(username string) string {

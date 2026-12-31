@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package YnMIrC
 
@@ -152,18 +162,26 @@ func checkGlobalFlood(c *Client, nick string) bool {
 // ─────────────────────── Main Read Loop ─────────────────────────
 
 func (c *Client) readLoop() {
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("💥 Panic a readLoop-ban [%s]: %v", c.config.Server, r)
 		}
 
+		// Csak a saját kapcsolatunk leállása indítson reconnectet:
+		// egy régi readLoop nem ölheti meg az új kapcsolatot.
+		c.mu.RLock()
+		current := c.conn
+		c.mu.RUnlock()
+		if conn != nil && current != conn {
+			return
+		}
 		log.Printf("❌ readLoop leállt [%s], auto reconnect indul", c.config.Server)
 		c.Disconnect(false)
 	}()
-
-	c.mu.RLock()
-	conn := c.conn
-	c.mu.RUnlock()
 
 	if conn == nil {
 		log.Printf("❌ Nincs aktív kapcsolat [%s]", c.config.Server)
@@ -432,8 +450,58 @@ func extractNickFromPrefix(prefix string) string {
 	return prefix
 }
 
+// isUndernetLoginHint csak valódi szerver-numeric vagy X/NickServ
+// privát NOTICE esetén igaz. Csatorna PRIVMSG/NOTICE szövegében
+// szereplő login mondat soha nem login jelzés: különben a debug
+// szobába kiírt sor másik botnál újabb debug sort és echo-loopot
+// indítana.
+func isUndernetLoginHint(line, nick string) bool {
+	fields := strings.Fields(line)
+	if len(fields) < 4 || !strings.HasPrefix(fields[0], ":") {
+		return false
+	}
+	prefix := strings.TrimPrefix(fields[0], ":")
+	command := strings.ToUpper(fields[1])
+	target := fields[2]
+	if command == "PRIVMSG" || strings.HasPrefix(target, "#") || strings.HasPrefix(target, "&") {
+		return false
+	}
+	if nick != "" && target != "*" && !strings.EqualFold(target, nick) {
+		return false
+	}
+	sender := extractNickFromPrefix(prefix)
+	phrase := strings.Contains(line, "You are now logged in as") ||
+		strings.Contains(line, "Welcome to the UnderNET") ||
+		strings.Contains(line, "registered and protected") ||
+		(strings.EqualFold(sender, "X") && strings.Contains(line, "users.undernet.org"))
+	if !phrase {
+		return false
+	}
+	if command == "NOTICE" {
+		return strings.EqualFold(sender, "X") || strings.EqualFold(sender, "NickServ")
+	}
+	// Szerver numeric: a prefixben nincs user/host rész.
+	if len(command) == 3 && !strings.Contains(prefix, "!") {
+		for _, r := range command {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
 	tags, line := parseIRCTags(line)
+	// Puppet-vakság (Márkus, 2026-12-31): WhatsApp puppet IRC
+	// üzenetét a főbot nem látja/nem dolgozza fel. Legkorábbi
+	// szűrés, minden feldolgozás (parancs, Muse sor, private
+	// watch, stats/XP, log) előtt némán eldobva. A puppet
+	// kiírása az embereknek marad, relay változatlan.
+	if IsPuppetMessageLine(line) {
+		return
+	}
 	if c.handleBatchLine(line) {
 		return
 	}
@@ -453,10 +521,7 @@ func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
 		}
 	}
 
-	if strings.Contains(line, "You are now logged in as") ||
-		strings.Contains(line, "Welcome to the UnderNET") ||
-		strings.Contains(line, "registered and protected") ||
-		(strings.Contains(line, " NOTICE ") && strings.Contains(line, c.nick) && strings.Contains(line, "users.undernet.org")) {
+	if isUndernetLoginHint(line, c.nick) {
 
 		// max logolj, de NE állíts undernetLoggedIn-t és NE joinolj itt
 		log.Printf("[DEBUG] undernet login hint: %s", line)
@@ -465,15 +530,41 @@ func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
 
 	if strings.Contains(line, " NOTICE ") {
 
+		// X bármilyen NOTICE válasza: X online van.
+		if strings.HasPrefix(line, ":X!") && c.config != nil && c.config.Undernet.Enabled {
+			c.noteUndernetXOnline()
+		}
+
 		if strings.HasPrefix(line, ":X!") &&
 			strings.Contains(line, "AUTHENTICATION SUCCESSFUL") {
-
-			c.mu.Lock()
-			c.undernetLoggedIn = true
-			c.mu.Unlock()
-
-			log.Printf("✅ Undernet X auth OK (NOTICE). Waiting for 396 hidden host before joining.")
+			c.markUndernetLoggedIn("NOTICE")
 			return
+		}
+
+		// Csak valódi LOGIN hiba számít hibának; INFO válasz
+		// (pl. "not logged in" info szöveg) nem hiba, és már
+		// loginolt állapotban X üzenet nem vált ki Warn-t.
+		if strings.HasPrefix(line, ":X!") && c.config != nil && c.config.Undernet.Enabled &&
+			!c.IsUndernetAuthenticated() &&
+			(strings.Contains(line, "FAILED") || strings.Contains(line, "SYNTAX") ||
+				strings.Contains(strings.ToLower(line), "invalid password") ||
+				strings.Contains(strings.ToLower(line), "authentication failed")) {
+			// X hibaüzenet: ok logba (jelszó soha nem kerülhet bele).
+			msg := line
+			if i := strings.Index(line, " :"); i >= 0 {
+				msg = line[i+2:]
+			}
+			if pw := c.config.Undernet.Password; pw != "" {
+				msg = strings.ReplaceAll(msg, pw, "***")
+			}
+			if len(msg) > 200 {
+				msg = msg[:200]
+			}
+			c.mu.Lock()
+			c.lastAuthError = "Undernet X válasz: " + msg
+			c.mu.Unlock()
+			log.Printf("❌ Undernet X login válasz: %s", msg)
+			c.ReportError("Error", "Undernet X login: "+msg)
 		}
 
 		if c.handleNickServNotice(line) {
@@ -492,6 +583,13 @@ func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
 		low := strings.ToLower(line)
 		my := strings.ToLower(c.nick)
 		if strings.Contains(low, " 396 "+my+" ") {
+			c.mu.Lock()
+			c.undernetLoggedIn = true
+			c.undernetXOnline = true
+			c.undernetLoginPending = false
+			c.undernetXProbePending = false
+			c.lastLoginWarn = ""
+			c.mu.Unlock()
 			c.markAuthComplete("396 logged-in")
 
 			// 1) itt már rejtett host -> most lépünk be mindenhova
@@ -630,14 +728,29 @@ func (c *Client) handleRawMessage(line string, receivedTime time.Time) {
 			}
 		}
 
+		if msg.Command == "NOTICE" {
+			// Services (ChanServ/X) answer with private NOTICE.
+			// Route private NOTICE to OnMessage only: never
+			// plugins, flood checks, XP or command dispatch.
+			// Channel NOTICE stays ignored as before.
+			if !c.IsChannel(msg.Params[0]) && c.OnMessage != nil {
+				c.OnMessage(*msg)
+			}
+			return
+		}
 		if msg.Command == "PRIVMSG" {
 			// History visszajátszás (belépés előtti régi üzenet) soha nem
 			// futhat le parancsként: pl. régi "!kapu nyit" restart után.
 			msg.Replay = c.isReplayMessage(msg, receivedTime)
 			if msg.Replay {
 				if isCommandLike(msg.Text) {
-					log.Printf("[IRC HISTORY] Régi parancs figyelmen kívül hagyva: %s %s %q", msg.Nick, msg.Channel, msg.Text)
+					log.Printf("[IRC HISTORY] Régi parancs figyelmen kívül hagyva: %s %s %q", msg.Nick, msg.Channel, RedactSecrets(msg.Text))
 				}
+				return
+			}
+			// WhatsApp puppet üzenete soha nem parancs/jog/relay:
+			// a puppet csak megjelenít, a bot számára inert.
+			if IsPuppetSender(msg.Sender) {
 				return
 			}
 			target := msg.Params[0]
@@ -805,7 +918,7 @@ func (c *Client) handleWelcome(line string) {
 	c.markRegistered(actualNick)
 
 	go func() {
-		time.Sleep(3 * time.Second)
+		time.Sleep(1 * time.Second)
 
 		if c.config.Undernet.Enabled {
 			c.mu.Lock()
@@ -833,41 +946,14 @@ func (c *Client) handleUndernetResponse(msg Message) {
 		return
 	}
 
+	c.noteUndernetXOnline()
 	response := strings.ToLower(msg.Text)
 
 	//fmt.Printf("📋 Undernet X response: %s\n", msg.Text)
 
-	// Handle successful login responses
-	if strings.Contains(response, "authentication successful") {
-		////fmt.Println("✅ Undernet X authentication successful")
-		c.mu.Lock()
-		c.undernetLoggedIn = true
-		c.mu.Unlock()
-		return
-	}
-
-	// Handle already logged in
-	if strings.Contains(response, "authentication successful") {
-		c.mu.Lock()
-		c.undernetLoggedIn = true
-		c.mu.Unlock()
-
-		if c.OnLoginSuccess != nil {
-			c.OnLoginSuccess()
-		}
-		go c.joinAllChannels()
-		return
-	}
-
-	if strings.Contains(response, "already authenticated") {
-		c.mu.Lock()
-		c.undernetLoggedIn = true
-		c.mu.Unlock()
-
-		if c.OnLoginSuccess != nil {
-			c.OnLoginSuccess()
-		}
-		go c.joinAllChannels()
+	if strings.Contains(response, "authentication successful") ||
+		strings.Contains(response, "already authenticated") {
+		c.markUndernetLoggedIn("X válasz")
 		return
 	}
 }
@@ -950,7 +1036,7 @@ func (c *Client) handleJoin(line string) {
 	}
 }
 func (c *Client) joinAllChannels() {
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(consoleFallbackAfter)
 
 	for {
 		c.mu.RLock()
@@ -981,11 +1067,11 @@ func (c *Client) joinAllChannels() {
 			break
 		}
 
-		// UnderNet ON, nincs auth, de lejárt a 15mp: csak console
+		// UnderNet ON, nincs auth, de lejárt az 1 perc: csak console
 		if time.Now().After(deadline) {
-			if console != "" {
-				log.Printf("⏳ No X-auth in 15s -> joining ConsoleChannel only: %s", console)
-				c.Join(console)
+			if console != "" && !c.config.AutoJoinWithoutLogin {
+				log.Printf("⏳ No X-auth in 1m -> joining ConsoleChannel only: %s", console)
+				c.joinConsoleFallback(console)
 			}
 			return
 		}
@@ -1067,7 +1153,9 @@ func (c *Client) handlePart(line string) {
 		delete(c.channels, strings.ToLower(channel))
 		c.mu.Unlock()
 		// Console csatorna mindig legyen: ha kikerülünk belőle, visszalépünk.
-		if c.isConsoleChannel(channel) {
+		// Kivétel: szándékos cycle (HoldRejoin) — ott a megadott
+		// másodperc után lépünk vissza, nem 2 mp múlva.
+		if c.isConsoleChannel(channel) && !c.rejoinHeld(channel) {
 			go func() {
 				time.Sleep(2 * time.Second)
 				if c.IsConnected() {
@@ -1085,8 +1173,6 @@ func (c *Client) handlePart(line string) {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	key := strings.ToLower(channel)
 	if ch, exists := c.channels[key]; exists {
 		ch.RemoveUser(nick)
@@ -1096,9 +1182,19 @@ func (c *Client) handlePart(line string) {
 			delete(c.channels, channel)
 		}
 	}
+	c.mu.Unlock()
 
 	if c.OnPart != nil {
 		c.OnPart(channel, nick, reason)
+	}
+	// Moderation protections (join/part flood) need PART events.
+	if c.OnMessage != nil {
+		_, hostmask := parseNickHostmask(prefix)
+		c.OnMessage(Message{
+			Sender: prefix, Nick: nick, Hostmask: hostmask,
+			Channel: channel, Text: "", Command: "PART",
+			Params: []string{channel, reason}, Time: time.Now(),
+		})
 	}
 }
 
@@ -1190,8 +1286,6 @@ func (c *Client) handleNickChange(line string) {
 	newNick := strings.TrimPrefix(parts[2], ":")
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	// Update nick in all channels
 	for _, ch := range c.channels {
 		if user, exists := ch.GetUser(oldNick); exists {
@@ -1204,9 +1298,19 @@ func (c *Client) handleNickChange(line string) {
 	if oldNick == c.nick {
 		c.nick = newNick
 	}
+	c.mu.Unlock()
 
 	if c.OnNickChange != nil {
 		c.OnNickChange(oldNick, newNick)
+	}
+	// Moderation protections (nick flood) need NICK events.
+	if c.OnMessage != nil {
+		_, hostmask := parseNickHostmask(prefix)
+		c.OnMessage(Message{
+			Sender: prefix, Nick: oldNick, Hostmask: hostmask,
+			Channel: "", Text: "", Command: "NICK",
+			Params: []string{newNick}, Time: time.Now(),
+		})
 	}
 }
 
@@ -1812,7 +1916,7 @@ func parseMessage(line string) *Message {
 
 	// Külön kezelés különböző parancsokhoz
 	switch command {
-	case "PRIVMSG":
+	case "PRIVMSG", "NOTICE":
 		if len(parts) < 4 {
 			return nil
 		}

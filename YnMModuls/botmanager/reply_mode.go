@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package botmanager
 
 import (
@@ -52,8 +74,14 @@ func (bm *BotManagerPlugin) sendReplyToSlaveMode(botName, channel, user, mode, r
 		slave.Conn = nil
 		return
 	}
+	// !fb replies carry the post preview + confirmation code:
+	// never write them to the log.
+	logReply := reply
+	if strings.Contains(reply, "Facebook előnézet") || strings.Contains(reply, "Facebook preview") {
+		logReply = "!fb ***"
+	}
 	log.Printf("📤 Válasz átadva slave-nek [%s/%s/%s -> %s]: %s",
-		botName, channel, replyMsg["reply_mode"], user, reply)
+		botName, channel, replyMsg["reply_mode"], user, logReply)
 }
 
 // sendMultiLineResponseMode splits a response and hands every line to the
@@ -88,7 +116,9 @@ func (bm *BotManagerPlugin) sendUserReply(botName, channel, user, hostmask, repl
 // route back to this slave.
 func (bm *BotManagerPlugin) prepareSlaveMessage(botName, channel, user, hostmask, text string, isCommand bool) YnMIrC.Message {
 	account, mode := bm.resolveReplyContext(botName, user, hostmask)
-	if isBillCommand(text) {
+	if isBillCommand(text) || parseCommand(text) == "msg" || parseCommand(text) == "fb" ||
+		(!strings.HasPrefix(channel, "#") && !strings.HasPrefix(channel, "&")) {
+		// Asked in private (or !msg/!fb): answered in private.
 		mode = YnMIrC.ReplyModePrivate
 	}
 	msg := YnMIrC.Message{
@@ -100,8 +130,16 @@ func (bm *BotManagerPlugin) prepareSlaveMessage(botName, channel, user, hostmask
 		Hostmask:  hostmask,
 		IsCommand: isCommand,
 		OriginBot: botName,
+		Network:   bm.slaveNetworkHost(botName),
 		Account:   account,
 		ReplyMode: mode,
+	}
+	username, _, lvl := bm.effectiveRole(botName, user, hostmask, channel)
+	msg.EffectiveLevel = lvl
+	msg.HasEffectiveLevel = true
+	msg.Registered = username != "" || account != "" || lvl > 0
+	if msg.Account == "" {
+		msg.Account = username
 	}
 	if isCommand {
 		msg.ReplyFunc = func(reply string) bool {
@@ -120,7 +158,8 @@ func (bm *BotManagerPlugin) sendSlaveCommandResponse(botName, channel, user, hos
 		return
 	}
 	account, mode := bm.resolveReplyContext(botName, user, hostmask)
-	if isBillCommand(text) {
+	if isBillCommand(text) || parseCommand(text) == "msg" || parseCommand(text) == "fb" ||
+		(!strings.HasPrefix(channel, "#") && !strings.HasPrefix(channel, "&")) {
 		mode = YnMIrC.ReplyModePrivate
 	}
 	isChannel := strings.HasPrefix(channel, "#") || strings.HasPrefix(channel, "&")
@@ -155,4 +194,23 @@ func isBillCommand(text string) bool {
 		return true
 	}
 	return false
+}
+
+// slaveNetworkHost returns the public server host for stats scoping.
+// Own-server slaves (LAN IP / ynm.hu) map to irc.ynm.hu so internal
+// addresses never appear in public stats URLs.
+func (bm *BotManagerPlugin) slaveNetworkHost(botName string) string {
+	if bm.config != nil {
+		if cfg, ok := bm.config.Slaves[botName]; ok {
+			host := cfg.Server
+			if host != "" && !YnMIrC.IsOwnServerHost(host) {
+				return host
+			}
+			if host != "" {
+				return "irc.ynm.hu"
+			}
+			return cfg.NetworkName(botName)
+		}
+	}
+	return botName
 }

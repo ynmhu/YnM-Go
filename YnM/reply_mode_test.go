@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package YnM
 
 import "testing"
@@ -32,6 +54,8 @@ func TestResolveReplyModeSourceDependent(t *testing.T) {
 		{"whatsapp", "!ynm info Betti", "private", "private"},
 		{"whatsapp", "!számlák", "channel", "private"},
 		{"whatsapp", "!quote", "private", "channel"},
+		{"whatsapp", "!Muse szia", "private", "channel"},
+		{"whatsapp", "!Claude szia", "", "channel"},
 		{"", "!ynm info Markus", "channel", "channel"},
 		{"", "!ynm info Markus", "notice", "notice"},
 		{"", "!ynm info Markus", "private", "private"},
@@ -39,6 +63,8 @@ func TestResolveReplyModeSourceDependent(t *testing.T) {
 		{"", "!számlák", "channel", "private"},
 		{"", "!join list", "channel", "private"},
 		{"", "!add vip X +123", "channel", "private"},
+		{"", "!Muse szia", "private", "channel"},
+		{"", "!Gemini szia", "notice", "channel"},
 		{"", "!quote", "channel", "channel"},
 	}
 	for _, tc := range cases {

@@ -1,3 +1,27 @@
+<!--
+  ╔══════════════════════════════════════════════════════════
+  ║                      YnM-Go IRC Bot
+  ║        Modern, többhálózatos IRC-bot Go nyelven
+  ╠══════════════════════════════════════════════════════════
+  ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+  ║
+  ║  🌐 https://ynm.hu        – YnM főoldal
+  ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+  ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+  ║  🧪 https://demo.ynm.hu   – Online demo
+  ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+  ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+  ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+  ║
+  ║  Az YnM-Go rendszert Márkus építette és irányítja,
+  ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+  ║
+  ║  Minden jog fenntartva. A kód Márkus tulajdona;
+  ║  terjesztése vagy módosítása csak a szerző írásos
+  ║  engedélyével engedélyezett.
+  ╚══════════════════════════════════════════════════════════
+-->
+
 # YnM-Go Permission System ⚡
 
 ## Role Hierarchy 🏰
@@ -169,3 +193,46 @@ denial reply; afterwards the bot ignores all commands from that host
 (`*!*@host` stored in `denial_notices`, scoped per bot, no nick stored).
 Granting a role or a successful private login clears the entry
 immediately; entries expire after 24 hours.
+
+---
+
+# Jogok / Permissions
+
+Szintskála mindenhol: **0 = felhasználó, 1 = VIP, 2 = mod,
+3 = admin, 4 = owner**.
+
+## Plugin jogszint panelről
+
+Panel → **Pluginok**: minden plugin mellett jogszint választó van.
+A beállított szint azonnal érvényes (nincs újraindítás): a plugin
+parancsai attól a szinttől használhatók fő botton, WhatsAppon és
+slave hálózatokon is. Tárolás: `plugin_permissions` tábla
+(`plugin_key`, `min_level`). Alapérték a beépített parancs-joglista
+(`YnMCmd/ynm_help.go`), felülírás nélkül az érvényes.
+
+Veszélyes parancsok nem vihetők a védett padló alá panelről sem:
+`!restart/!die/!reload/!update` és az AI parancsok owner (4),
+`!service/!ssh/!nmap/!kapu/!mode` admin (3) minimum
+(`internal/command/plugin.go: FloorFor`).
+
+Megjegyzés: néhány plugin belül is ellenőriz jogot (pl. alparancs
+szinten). A panel szint a kapu; ha alacsonyabbra állítod, mint a
+plugin belső ellenőrzése, a belső szabály továbbra is érvényes.
+
+## Parancs előjelek
+
+Minden parancs működik három előjellel és nickkel is:
+
+- `!status`, `.status`, `-status`
+- `YnM-Go status`, `YnM-Go: status`, `YnM-Beta, .lista tej`
+
+A profil oldalon (Panel → Profile → Command Character) állítható a
+saját előjel (`!`, `.`, `-`), online, újraindítás nélkül. A három
+előjel ettől függetlenül mindig működik; a profil érték a súgóban
+megjelenő formát adja.
+
+EN: Levels 0=user, 1=VIP, 2=mod, 3=admin, 4=owner. Panel → Plugins
+sets a per-plugin minimum level, effective immediately on main bot,
+WhatsApp and slaves; dangerous commands keep a protected floor.
+Commands work with `!`, `.`, `-` and nick addressing
+(`YnM-Go status`); the profile command character is set online.

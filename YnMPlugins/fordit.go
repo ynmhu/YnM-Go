@@ -1,6 +1,28 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynm
 
-// !fordit – HU/RO/EN fordítás kulcs nélküli MyMemory API-val,
+// !fordit – HU/RO/EN/RU/DE fordítás kulcs nélküli MyMemory API-val,
 // cache-sel és rate limittel. WhatsApp hídról is működik.
 //   !fordit ro->hu szöveg
 //   !fordit hu->en szöveg
@@ -47,7 +69,7 @@ func (p *ForditPlugin) OnTick() []YnMIrC.Message { return nil }
 func (p *ForditPlugin) Start()                   {}
 func (p *ForditPlugin) Stop()                    {}
 
-var reLangPair = regexp.MustCompile(`^(hu|ro|en)\s*(?:->|>|-|/)\s*(hu|ro|en)\s+(.*)$`)
+var reLangPair = regexp.MustCompile(`^(hu|ro|en|ru|de)\s*(?:->|>|-|/)\s*(hu|ro|en|ru|de)\s+(.*)$`)
 
 // detectLang egyszerű HU/RO/EN felismerés ékezetek és gyakori szavak alapján.
 func detectLang(text string) string {
@@ -110,7 +132,7 @@ func parseForditArgs(args string) (src, dst, text string) {
 	return src, dst, trimmed
 }
 
-func (p *ForditPlugin) translate(src, dst, text string) (string, error) {
+func (p *ForditPlugin) translate(src, dst, text, lang string) (string, error) {
 	key := src + "|" + dst + "|" + text
 	p.mu.Lock()
 	if cached, ok := p.cache[key]; ok {
@@ -127,7 +149,7 @@ func (p *ForditPlugin) translate(src, dst, text string) (string, error) {
 	req.Header.Set("User-Agent", "YnM-Go-Fordit/1.0 (+https://ynm-go.ynm.hu)")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("fordító szolgáltatás nem elérhető")
+		return "", fmt.Errorf("%s", ynmPickLang(lang, "fordító szolgáltatás nem elérhető", "serviciul de traducere nu este disponibil", "translation service unavailable", "сервис перевода недоступен", "Übersetzungsdienst nicht verfügbar"))
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -138,13 +160,13 @@ func (p *ForditPlugin) translate(src, dst, text string) (string, error) {
 		ResponseStatus interface{} `json:"responseStatus"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil || data.ResponseData.TranslatedText == "" {
-		return "", fmt.Errorf("fordító szolgáltatás hibás választ adott")
+		return "", fmt.Errorf("%s", ynmPickLang(lang, "fordító szolgáltatás hibás választ adott", "serviciul de traducere a dat un răspuns invalid", "translation service gave an invalid response", "сервис перевода дал неверный ответ", "Übersetzungsdienst gab eine ungültige Antwort"))
 	}
 	result := strings.TrimSpace(data.ResponseData.TranslatedText)
 	if strings.Contains(strings.ToUpper(result), "QUERY LENGTH LIMIT") ||
 		strings.Contains(strings.ToUpper(result), "MYMEMORY WARNING") ||
 		strings.Contains(strings.ToUpper(result), "INVALID") {
-		return "", fmt.Errorf("fordítás nem sikerült (limit vagy érvénytelen kérés)")
+		return "", fmt.Errorf("%s", ynmPickLang(lang, "fordítás nem sikerült (limit vagy érvénytelen kérés)", "traducerea a eșuat (limită sau cerere invalidă)", "translation failed (limit or invalid request)", "перевод не удался (лимит или неверный запрос)", "Übersetzung fehlgeschlagen (Limit oder ungültige Anfrage)"))
 	}
 	p.mu.Lock()
 	if len(p.cache) > 500 {
@@ -161,25 +183,25 @@ func (p *ForditPlugin) HandleMessage(msg YnMIrC.Message) string {
 		return ""
 	}
 	if strings.TrimSpace(args) == "" {
-		return ynmTr(msg.Nick, "🌐 Használat: !fordit ro->hu szöveg | !fordit hu->en szöveg | !fordit szöveg", "🌐 Utilizare: !fordit ro->hu text | !fordit hu->en text | !fordit text", "🌐 Usage: !fordit ro->hu text | !fordit hu->en text | !fordit text")
+		return ynmPick(ynmMsgNick(msg), "🌐 Használat: !fordit ro->hu szöveg | !fordit hu->en szöveg | !fordit szöveg", "🌐 Utilizare: !fordit ro->hu text | !fordit hu->en text | !fordit text", "🌐 Usage: !fordit ro->hu text | !fordit hu->en text | !fordit text", "🌐 Использование: !fordit ro->hu текст | !fordit hu->en текст | !fordit текст", "🌐 Verwendung: !fordit ro->hu text | !fordit hu->en text | !fordit text")
 	}
 	if len([]rune(args)) > 500 {
-		return "🌐 Túl hosszú szöveg (max 500 karakter)."
+		return ynmPick(ynmMsgNick(msg), "🌐 Túl hosszú szöveg (max 500 karakter).", "🌐 Text prea lung (max 500 de caractere).", "🌐 Text too long (max 500 characters).", "🌐 Текст слишком длинный (макс. 500 символов).", "🌐 Text zu lang (max. 500 Zeichen).")
 	}
 	nick := msg.Nick
 	if nick == "" {
 		nick = strings.Split(msg.Sender, "!")[0]
 	}
 	if !p.limiter.allow(strings.ToLower(nick)) {
-		return "🌐 Lassabban, pár másodperc múlva próbáld újra."
+		return ynmPick(nick, "🌐 Lassabban, pár másodperc múlva próbáld újra.", "🌐 Mai încet, încearcă din nou peste câteva secunde.", "🌐 Slow down, try again in a few seconds.", "🌐 Помедленнее, попробуйте снова через несколько секунд.", "🌐 Langsam, versuche es in ein paar Sekunden erneut.")
 	}
 	src, dst, text := parseForditArgs(args)
 	if src == dst {
-		return "🌐 A forrás- és célnyelv ugyanaz."
+		return ynmPick(nick, "🌐 A forrás- és célnyelv ugyanaz.", "🌐 Limba sursă și cea țintă sunt aceleași.", "🌐 Source and target language are the same.", "🌐 Исходный и целевой языки одинаковы.", "🌐 Quell- und Zielsprache sind gleich.")
 	}
-	result, err := p.translate(src, dst, text)
+	result, err := p.translate(src, dst, text, ynmLang(nick))
 	if err != nil {
-		return "🌐 " + err.Error() + ", próbáld később."
+		return "🌐 " + err.Error() + ynmPick(nick, ", próbáld később.", ", încearcă mai târziu.", ", try later.", ", попробуйте позже.", ", versuche es später.")
 	}
 	return fmt.Sprintf("🌐 %s→%s: %s", strings.ToUpper(src), strings.ToUpper(dst), result)
 }

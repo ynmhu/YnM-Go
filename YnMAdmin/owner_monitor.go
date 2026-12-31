@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package owner
 
@@ -44,7 +54,7 @@ const (
 	RETRY_DELAY        = 15 * time.Second
 )
 
-var YnMVersion string = "YnM-v1.0.40.98"
+var YnMVersion string = "YnM-Go v1.0.40.98"
 
 type BotData struct {
 	BotUUID   string `json:"bot_uuid"`
@@ -77,7 +87,12 @@ type BotMonitor struct {
 	cancel     context.CancelFunc
 	logger     *log.Logger
 	// nickProvider a valódi IRC nick pontos írásmódját adja (001 alapján).
-	nickProvider func() string
+	nickProvider   func() string
+	pmSender       func(nick, text string)
+	verifyCode     string
+	verifyNick     string
+	verifyExpires  time.Time
+	verifyLastSent time.Time
 }
 
 // SetNickProvider beállítja a valódi IRC nick forrását a heartbeathez.
@@ -85,6 +100,65 @@ func (bm *BotMonitor) SetNickProvider(fn func() string) {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()
 	bm.nickProvider = fn
+}
+
+// SetPMSender beállítja a privát IRC üzenetküldőt uptime bizonyításhoz.
+func (bm *BotMonitor) SetPMSender(fn func(nick, text string)) {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	bm.pmSender = fn
+}
+
+// handleVerifyResponse pending bizonyítást tárol és azonnal PM-et küld
+// a verifier nicknek a bot saját IRC kapcsolatáról. Csak az API-tól
+// kapott egyszeri kód + verifier nick alapján; idegen privátra a bot
+// nem reagál, kód logba/relayre nem kerül.
+func (bm *BotMonitor) handleVerifyResponse(resp map[string]interface{}) {
+	code, _ := resp["verify_code"].(string)
+	verifier, _ := resp["verifier_nick"].(string)
+	if code == "" || verifier == "" {
+		return
+	}
+	expires := time.Now().Add(10 * time.Minute)
+	if exp, ok := resp["verify_expires"].(float64); ok && exp > 0 {
+		expires = time.Unix(int64(exp), 0)
+	}
+	bm.mu.Lock()
+	bm.verifyCode = code
+	bm.verifyNick = verifier
+	bm.verifyExpires = expires
+	bm.verifyLastSent = time.Time{}
+	bm.mu.Unlock()
+	bm.logger.Printf("📊 Uptime nick bizonyítás pending, kód küldése privátban: %s", verifier)
+	bm.sendVerifyPM()
+}
+
+// sendVerifyPM elküldi a kódot, ha pending bizonyítás él. Verifier
+// esetleg még nem csatlakozott: heartbeat ciklusban újrapróbáljuk.
+func (bm *BotMonitor) sendVerifyPM() {
+	bm.mu.Lock()
+	code, verifier, expires, last := bm.verifyCode, bm.verifyNick, bm.verifyExpires, bm.verifyLastSent
+	sender := bm.pmSender
+	if code == "" || verifier == "" || sender == nil || time.Now().After(expires) {
+		if code != "" && time.Now().After(expires) {
+			bm.verifyCode, bm.verifyNick = "", ""
+		}
+		bm.mu.Unlock()
+		return
+	}
+	if time.Since(last) < 20*time.Second {
+		bm.mu.Unlock()
+		return
+	}
+	bm.verifyLastSent = time.Now()
+	bm.mu.Unlock()
+	sender(verifier, "YnM-VERIFY "+code)
+}
+
+func (bm *BotMonitor) clearVerify() {
+	bm.mu.Lock()
+	bm.verifyCode, bm.verifyNick = "", ""
+	bm.mu.Unlock()
 }
 func (bm *BotMonitor) generateBotIdentifier() string {
 	nick, ircServer, runner, _ := bm.getCurrentConfigData()
@@ -592,6 +666,7 @@ func (bm *BotMonitor) ensureUptimePageKey(nick, ircServer, runner string) string
 	}
 	resp, code, err := bm.uptimePageRequest("/register", "", map[string]interface{}{
 		"nick": nick, "owner": runner, "irc_server": ircServer, "version": bm.version,
+		"irc_tls": strings.HasSuffix(ircServer, ":6697"),
 	})
 	if err != nil || code != http.StatusOK {
 		bm.logger.Printf("Uptime oldal regisztráció hiba (%d): %v %v", code, err, resp)
@@ -607,6 +682,7 @@ func (bm *BotMonitor) ensureUptimePageKey(nick, ircServer, runner string) string
 			bm.logger.Printf("Uptime API kulcs mentési hiba: %v", err)
 		}
 	}
+	bm.handleVerifyResponse(resp)
 	bm.logger.Printf("✅ Regisztrálva az uptime.ynm.hu oldalra (%s)", nick)
 	return key
 }
@@ -626,12 +702,27 @@ func (bm *BotMonitor) sendUptimePageHeartbeat(nick, ircServer, runner string, up
 			nick = actual
 		}
 	}
-	_, code, err := bm.uptimePageRequest("/heartbeat", key, map[string]interface{}{
+	bm.sendVerifyPM()
+	resp, code, err := bm.uptimePageRequest("/heartbeat", key, map[string]interface{}{
 		"nick":           nick,
 		"uptime_seconds": uptime, "version": bm.version,
 		"irc_server": ircServer, "owner": runner, "connected": true, "bot_type": "YnM-Go",
+		"irc_tls": strings.HasSuffix(ircServer, ":6697"),
 	})
+	if code == http.StatusUnauthorized {
+		// Kulcs érvénytelen (törölték/rotálták): újraregisztráció bizonyítással.
+		_ = os.Remove(bm.uptimeKeyFile())
+		bm.logger.Printf("Uptime API kulcs érvénytelen, újraregisztráció a következő ciklusban")
+		return
+	}
 	if err != nil || code != http.StatusOK {
-		bm.logger.Printf("Uptime oldal heartbeat hiba (%d): %v", code, err)
+		if code != http.StatusForbidden { // 403 = bizonyítás pending, nem hiba
+			bm.logger.Printf("Uptime oldal heartbeat hiba (%d): %v", code, err)
+		}
+		return
+	}
+	bm.handleVerifyResponse(resp)
+	if _, pending := resp["pending_nick_change"]; !pending {
+		bm.clearVerify()
 	}
 }

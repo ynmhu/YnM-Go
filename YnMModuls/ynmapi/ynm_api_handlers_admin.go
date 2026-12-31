@@ -1,16 +1,25 @@
-// ==================================================
-//
-//	Szerzői jog © 2025 Markus (markus@ynm.hu)
-//	https://ynm.hu   – főoldal
-//	https://forum.ynm.hu   – hivatalos fórum
-//	https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//	Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//	módosítani a szerző írásos engedélye nélkül.
-//
-//	Ez a fájl a YnM-Go IRC-bot rendszerének része.
-//
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package ynmapi
 
 import (
@@ -380,10 +389,10 @@ func (p *YnMApiPlugin) handleUsersAdd(w http.ResponseWriter, r *http.Request) {
 		role = r
 	}
 
-	// Adható szerep legfeljebb a hívó saját szintje (owner fiókot
-	// így csak owner hozhat létre, admin legfeljebb admint adhat).
+	// Grant ladder: admin -> operator/mod/vip, operator -> mod/vip,
+	// mod -> vip, vip -> nobody; only owner creates admin/owner.
 	role = strings.ToLower(strings.TrimSpace(role))
-	if !validRoleName(role) || roleLevelOf(role) > roleLevelOf(callerRole) {
+	if !validRoleName(role) || !canGrantRole(callerRole, "", role) {
 		sendJSON(w, http.StatusForbidden, map[string]interface{}{
 			"success": false,
 			"error":   "Ilyen szerepet nem adhatsz (legfeljebb a saját szintedet)",
@@ -520,13 +529,13 @@ func (p *YnMApiPlugin) handleUsersUpdate(w http.ResponseWriter, r *http.Request)
 	}
 	// Magasabb szintű fiókot nem szerkeszthet (owner cél: csak owner),
 	// és adható szerep legfeljebb a hívó saját szintje.
-	if !isOwnerCaller && roleLevelOf(targetRole) > roleLevelOf(callerRole) && !strings.EqualFold(targetNick, caller) {
+	if !isOwnerCaller && grantRoleLevel(targetRole) >= grantRoleLevel(callerRole) && !strings.EqualFold(targetNick, caller) {
 		http.Error(w, "Magasabb szintű felhasználót nem szerkeszthetsz", http.StatusForbidden)
 		return
 	}
 	if newRole, ok := updateData["role"].(string); ok && strings.TrimSpace(newRole) != "" {
 		newRole = strings.ToLower(strings.TrimSpace(newRole))
-		if !validRoleName(newRole) || roleLevelOf(newRole) > roleLevelOf(callerRole) {
+		if !validRoleName(newRole) || !canGrantRole(callerRole, targetRole, newRole) {
 			http.Error(w, "Ilyen szerepet nem adhatsz (legfeljebb a saját szintedet)", http.StatusForbidden)
 			return
 		}

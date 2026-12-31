@@ -1,19 +1,37 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  Minden jog fenntartva.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
 import (
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
-	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 	"git.ynm.hu/markus/YnM-Go/YnMAdmin"
-	"git.ynm.hu/markus/YnM-Go/YnMModule"
 	"git.ynm.hu/markus/YnM-Go/YnMDb"
+	"git.ynm.hu/markus/YnM-Go/YnMIrC"
+	"git.ynm.hu/markus/YnM-Go/YnMModule"
 )
 
 // formatUptime: Go duration stringet (pl. "660h51m0s") alakít át
@@ -45,6 +63,26 @@ func formatUptime(s string) string {
 	}
 	return fmt.Sprintf("%ds", seconds)
 }
+
+// publicStatusServer: belső cím sosem megy ki státuszválaszban; a
+// saját YnM szerver publikus neve irc.ynm.hu.
+func publicStatusServer(server string) string {
+	host := strings.TrimSpace(server)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	lower := strings.ToLower(host)
+	if host == "" || lower == "irc.ynm.hu" || lower == "ynm.hu" ||
+		strings.HasSuffix(lower, ".ynm.hu") || lower == "localhost" || host == "192.168.0.154" {
+		return "irc.ynm.hu"
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsUnspecified()) {
+		return "IRC"
+	}
+	return host
+}
+
 type StatusPlugin struct {
 	client      *YnMIrC.Client
 	adminPlugin *owner.YnmAdminPlugin
@@ -62,15 +100,15 @@ func NewStatusPlugin(client *YnMIrC.Client, adminPlugin *owner.YnmAdminPlugin, d
 func (p *StatusPlugin) HandleMessage(msg YnMIrC.Message) string {
 	text := strings.TrimSpace(msg.Text)
 	args := strings.Fields(text)
-	
+
 	if len(args) == 0 {
 		return ""
 	}
-	
+
 	// Admin ellenőrzés
 	hostmask := YnMModule.SimplifyHostmask(msg.Sender)
 	nick, hostmask := YnMModule.GetEffectiveNickAndHost(p.adminPlugin, msg.Sender)
-	
+
 	// Legalább 1-es szint kell (user)
 	if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, 1) {
 		return ""
@@ -124,8 +162,19 @@ func (p *StatusPlugin) HandleMessage(msg YnMIrC.Message) string {
 			p.BasicStatusCommand(msg.Channel)
 		}
 		return ""
+	case "!ynmstatus":
+		p.BasicStatusCommand(msg.Channel)
+		return ""
 	case "!stats":
 		if len(args) > 1 && args[1] == "global" {
+			// Globális statisztika szerverinformáció: owner minimum.
+			if msg.HasEffectiveLevel {
+				if msg.EffectiveLevel < 4 {
+					return ""
+				}
+			} else if !YnMModule.HasMinAdminLevelWithDB(p.adminPlugin.Db, nick, hostmask, msg.Channel, 4) {
+				return ""
+			}
 			p.GlobalStatsCommand(msg.Channel)
 		} else {
 			p.BasicStatusCommand(msg.Channel)
@@ -159,7 +208,7 @@ func (p *StatusPlugin) BasicStatusCommand(channel string) {
 		execPath         string
 		channels         string
 		owner            string
-		totalUsers	int
+		totalUsers       int
 	)
 
 	err := p.Db.SQL.QueryRow(`
@@ -213,7 +262,6 @@ func (p *StatusPlugin) BasicStatusCommand(channel string) {
 		&channels,
 		&totalUsers,
 		&owner,
-
 	)
 
 	if err != nil {
@@ -239,9 +287,9 @@ func (p *StatusPlugin) BasicStatusCommand(channel string) {
 		channelCount = len(strings.Split(channels, ", "))
 	}
 
-	p.client.SendMessage(channel, fmt.Sprintf("🤖 Bot: %s (%s) | %s %s", botNick, version, connStatus, tlsStatus))
+	p.client.SendMessage(channel, fmt.Sprintf("🤖 Bot: %s (%s) | %s %s Server: %s", botNick, version, connStatus, tlsStatus, publicStatusServer(server)))
 	p.client.SendMessage(channel, fmt.Sprintf("🕒 Uptime: %s | Max: %s", formatUptime(botUptimeStr), formatUptime(botMaxUptimeStr)))
-	p.client.SendMessage(channel, fmt.Sprintf("🔌 Max connect: %s | 🖥️ Server: %s", formatUptime(botMaxConnectStr), server))
+	p.client.SendMessage(channel, fmt.Sprintf("🔌 Max connect: %s | 🖥️ Server: %s", formatUptime(botMaxConnectStr), publicStatusServer(server)))
 	p.client.SendMessage(channel, fmt.Sprintf("🧠 RAM: %.1fMB | 🔄 CPU: %.1f%% | 🧵 %s", ramUsedMB, cpuPercent, loadAvg))
 	p.client.SendMessage(channel, fmt.Sprintf("🌐 Network: %s | 💾 Disk: %s", networkTraffic, diskUsage))
 	p.client.SendMessage(channel, fmt.Sprintf("📡 Channels: %d | 🏆 Owner: %s | 👥 Total Users: %d", channelCount, owner, totalUsers))
@@ -271,7 +319,7 @@ func (p *StatusPlugin) DetailedStatusCommand(channel string) {
 		execPath         string
 		channels         string
 		owner            string
-		totalUsers	int
+		totalUsers       int
 		lastUpdated      time.Time
 	)
 
@@ -364,7 +412,7 @@ func (p *StatusPlugin) DetailedStatusCommand(channel string) {
 	p.client.SendMessage(channel, fmt.Sprintf("💾 Tárhely: %s | I/O: %s", diskUsage, diskIO))
 	p.client.SendMessage(channel, fmt.Sprintf("📡 Csatornák: %d db | 🏆 Owner: %s | 👥 Total Users: %d", channelCount, owner, totalUsers))
 	p.client.SendMessage(channel, fmt.Sprintf("🕐 Utolsó frissítés: %s", lastUpdated.Format("15:04:05")))
-	
+
 	// Csatornalista (ha kevés)
 	if channelCount > 0 && channelCount <= 8 {
 		p.client.SendMessage(channel, fmt.Sprintf("📋 Csatornák: %s", strings.Join(channelsList, ", ")))
@@ -374,7 +422,7 @@ func (p *StatusPlugin) DetailedStatusCommand(channel string) {
 // GLOBAL ADMINS
 func (p *StatusPlugin) GlobalAdminsCommand(channel string) {
 	var globalAdminsJSON string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT globaladmins FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -401,7 +449,7 @@ func (p *StatusPlugin) GlobalAdminsCommand(channel string) {
 	if len(adminList) == 0 {
 		p.client.SendMessage(channel, "📋 Global Admins: Nincs admin")
 	} else {
-		p.client.SendMessage(channel, fmt.Sprintf("📋 Global Admins (%d): %s", 
+		p.client.SendMessage(channel, fmt.Sprintf("📋 Global Admins (%d): %s",
 			len(adminList), strings.Join(adminList, ", ")))
 	}
 }
@@ -409,7 +457,7 @@ func (p *StatusPlugin) GlobalAdminsCommand(channel string) {
 // GLOBAL MODS
 func (p *StatusPlugin) GlobalModsCommand(channel string) {
 	var globalModsJSON string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT globalmods FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -435,7 +483,7 @@ func (p *StatusPlugin) GlobalModsCommand(channel string) {
 	if len(modList) == 0 {
 		p.client.SendMessage(channel, "📋 Global Mods: Nincs mod")
 	} else {
-		p.client.SendMessage(channel, fmt.Sprintf("📋 Global Mods (%d): %s", 
+		p.client.SendMessage(channel, fmt.Sprintf("📋 Global Mods (%d): %s",
 			len(modList), strings.Join(modList, ", ")))
 	}
 }
@@ -443,7 +491,7 @@ func (p *StatusPlugin) GlobalModsCommand(channel string) {
 // GLOBAL VIPS
 func (p *StatusPlugin) GlobalVipsCommand(channel string) {
 	var globalVipsJSON string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT globalvips FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -469,7 +517,7 @@ func (p *StatusPlugin) GlobalVipsCommand(channel string) {
 	if len(vipList) == 0 {
 		p.client.SendMessage(channel, "📋 Global VIPs: Nincs VIP")
 	} else {
-		p.client.SendMessage(channel, fmt.Sprintf("📋 Global VIPs (%d): %s", 
+		p.client.SendMessage(channel, fmt.Sprintf("📋 Global VIPs (%d): %s",
 			len(vipList), strings.Join(vipList, ", ")))
 	}
 }
@@ -477,7 +525,7 @@ func (p *StatusPlugin) GlobalVipsCommand(channel string) {
 // LOCAL ADMINS
 func (p *StatusPlugin) AdminsCommand(channel string) {
 	var adminsJSON string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT admins FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -503,7 +551,7 @@ func (p *StatusPlugin) AdminsCommand(channel string) {
 	if len(adminList) == 0 {
 		p.client.SendMessage(channel, "📋 Local Admins: Nincs admin")
 	} else {
-		p.client.SendMessage(channel, fmt.Sprintf("📋 Local Admins (%d): %s", 
+		p.client.SendMessage(channel, fmt.Sprintf("📋 Local Admins (%d): %s",
 			len(adminList), strings.Join(adminList, ", ")))
 	}
 }
@@ -511,7 +559,7 @@ func (p *StatusPlugin) AdminsCommand(channel string) {
 // LOCAL MODS
 func (p *StatusPlugin) ModsCommand(channel string) {
 	var modsJSON string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT mods FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -537,7 +585,7 @@ func (p *StatusPlugin) ModsCommand(channel string) {
 	if len(modList) == 0 {
 		p.client.SendMessage(channel, "📋 Local Mods: Nincs mod")
 	} else {
-		p.client.SendMessage(channel, fmt.Sprintf("📋 Local Mods (%d): %s", 
+		p.client.SendMessage(channel, fmt.Sprintf("📋 Local Mods (%d): %s",
 			len(modList), strings.Join(modList, ", ")))
 	}
 }
@@ -545,7 +593,7 @@ func (p *StatusPlugin) ModsCommand(channel string) {
 // LOCAL VIPS
 func (p *StatusPlugin) VipsCommand(channel string) {
 	var vipsJSON string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT vips FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -571,7 +619,7 @@ func (p *StatusPlugin) VipsCommand(channel string) {
 	if len(vipList) == 0 {
 		p.client.SendMessage(channel, "📋 Local VIPs: Nincs VIP")
 	} else {
-		p.client.SendMessage(channel, fmt.Sprintf("📋 Local VIPs (%d): %s", 
+		p.client.SendMessage(channel, fmt.Sprintf("📋 Local VIPs (%d): %s",
 			len(vipList), strings.Join(vipList, ", ")))
 	}
 }
@@ -579,7 +627,7 @@ func (p *StatusPlugin) VipsCommand(channel string) {
 // OWNER
 func (p *StatusPlugin) OwnerCommand(channel string) {
 	var owner string
-	
+
 	err := p.Db.SQL.QueryRow(`
 		SELECT owner FROM bot_stats 
 		WHERE key = 'YnM-Go'
@@ -653,10 +701,10 @@ func (p *StatusPlugin) GlobalStatsCommand(channel string) {
 // PID INFO
 func (p *StatusPlugin) PIDStatusCommand(channel string) {
 	var (
-		pid      int
-		execPath string
-		botNick  string
-		version  string
+		pid       int
+		execPath  string
+		botNick   string
+		version   string
 		goVersion string
 	)
 
@@ -706,7 +754,7 @@ func (p *StatusPlugin) NetworkStatusCommand(channel string) {
 	}
 
 	p.client.SendMessage(channel, "🌐 *Hálózati Statisztika*")
-	p.client.SendMessage(channel, fmt.Sprintf("🤖 Bot: %s | %s | 🖥️ %s", botNick, connStatus, server))
+	p.client.SendMessage(channel, fmt.Sprintf("🤖 Bot: %s | %s | 🖥️ %s", botNick, connStatus, publicStatusServer(server)))
 	p.client.SendMessage(channel, fmt.Sprintf("📊 Forgalom: %s", networkTraffic))
 }
 

@@ -1,3 +1,25 @@
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
+
 package botmanager
 
 import (
@@ -112,12 +134,12 @@ func (bm *BotManagerPlugin) apiBots(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, 400, err)
 			return
 		}
-		pub, err := bm.upsertBot(name, cfg, true)
+		pub, summary, err := bm.upsertBotWithSummary(name, cfg, true)
 		if err != nil {
 			apiErr(w, 400, err)
 			return
 		}
-		apiJSON(w, 201, map[string]interface{}{"success": true, "bot": pub})
+		apiJSON(w, 201, map[string]interface{}{"success": true, "bot": pub, "edit": summary})
 	default:
 		apiErr(w, 405, fmt.Errorf("method not allowed"))
 	}
@@ -167,13 +189,19 @@ func (bm *BotManagerPlugin) apiBot(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, 400, err)
 			return
 		}
-		pub, err := bm.upsertBot(name, cfg, false)
+		pub, summary, err := bm.upsertBotWithSummary(name, cfg, false)
 		if err != nil {
 			apiErr(w, 400, err)
 			return
 		}
-		apiJSON(w, 200, map[string]interface{}{"success": true, "bot": pub,
-			"message": "Mentve slaves.yaml-ba. Futó botnál start/restart után érvényes a kapcsolat-beállítás."})
+		message := "Mentve slaves.yaml-ba. Csatorna join/part futó slave-nél azonnal érvényes."
+		if summary.RestartRequired {
+			message = "Mentve slaves.yaml-ba. Restart kell érvénybe lépéshez: " + strings.Join(summary.RestartReasons, ", ")
+		}
+		if summary.Warning != "" {
+			message += " " + summary.Warning
+		}
+		apiJSON(w, 200, map[string]interface{}{"success": true, "bot": pub, "edit": summary, "message": message})
 	case http.MethodDelete:
 		if err := bm.deleteBot(name); err != nil {
 			apiErr(w, 400, err)

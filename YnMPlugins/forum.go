@@ -1,14 +1,24 @@
-// ==================================================
-//  Szerzői jog © 2025 Markus (markus@ynm.hu)
-//  https://ynm.hu   – főoldal
-//  https://forum.ynm.hu   – hivatalos fórum
-//  https://bot.ynm.hu     – bot oldala és dokumentáció
-//
-//  Minden jog fenntartva. A kód Markus tulajdona, tilos terjeszteni vagy
-//  módosítani a szerző írásos engedélye nélkül.
-//
-//  Ez a fájl a YnM-Go IRC-bot rendszerének része.
-// ==================================================
+// ╔══════════════════════════════════════════════════════════
+// ║                      YnM-Go IRC Bot
+// ║        Modern, többhálózatos IRC-bot Go nyelven
+// ╠══════════════════════════════════════════════════════════
+// ║  Szerzői jog © 2025–2026 Márkus (markus@ynm.hu)
+// ║
+// ║  🌐 https://ynm.hu        – YnM főoldal
+// ║  🤖 https://ynm-go.ynm.hu – Bot oldala és dokumentáció
+// ║  🐳 https://bot.ynm.hu    – Docker verzió panelje
+// ║  🧪 https://demo.ynm.hu   – Online demo
+// ║  📊 https://uptime.ynm.hu – Bot uptime rangsor
+// ║  💬 https://forum.ynm.hu  – Hivatalos fórum
+// ║  🗂️ https://git.ynm.hu/markus/YnM-Go – Forráskód
+// ║
+// ║  Az YnM-Go rendszert Márkus építette és irányítja,
+// ║  AI-asszisztens segítségével. Ember áll a rendszer mögött.
+// ║
+// ║  Minden jog fenntartva. A kód Márkus tulajdona;
+// ║  terjesztése vagy módosítása csak a szerző írásos
+// ║  engedélyével engedélyezett.
+// ╚══════════════════════════════════════════════════════════
 
 package ynm
 
@@ -19,10 +29,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
-	
-	"github.com/mmcdole/gofeed"
+
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/mmcdole/gofeed"
 	"gopkg.in/yaml.v3"
 
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
@@ -34,12 +45,12 @@ type MessageSender interface {
 }
 
 type ForumPluginConfig struct {
-	DbPath          string   `yaml:"DB_PATH"`           // pl: ./data/forum.db
-	RssUrl          string   `yaml:"RSS_URL"`           // pl: https://forum.ynm.hu/latest.rss
-	IrcChannels     []string `yaml:"IRC_CHANNELS"`      // pl: ["#Magyar", "#YnM"]
-	ChannelsAlias   []string `yaml:"CHANNELS"`          // régi kulcsnév a forum.yaml-ban
-	DiscordChannels []string `yaml:"DISCORD_CHANNELS"`  // Discord channel ID-k
-	IntervalS       int      `yaml:"INTERVAL_S"`        // ellenőrzési idő másodpercben
+	DbPath          string   `yaml:"DB_PATH"`          // pl: ./data/forum.db
+	RssUrl          string   `yaml:"RSS_URL"`          // pl: https://forum.ynm.hu/latest.rss
+	IrcChannels     []string `yaml:"IRC_CHANNELS"`     // pl: ["#Magyar", "#YnM"]
+	ChannelsAlias   []string `yaml:"CHANNELS"`         // régi kulcsnév a forum.yaml-ban
+	DiscordChannels []string `yaml:"DISCORD_CHANNELS"` // Discord channel ID-k
+	IntervalS       int      `yaml:"INTERVAL_S"`       // ellenőrzési idő másodpercben
 }
 
 type ForumPlugin struct {
@@ -47,6 +58,8 @@ type ForumPlugin struct {
 	discordAdapter MessageSender
 	config         *ForumPluginConfig
 	db             *sql.DB
+	stopChan       chan struct{}
+	stopOnce       sync.Once
 }
 
 func LoadForumPluginConfig() (*ForumPluginConfig, error) {
@@ -102,7 +115,7 @@ func NewForumPlugin(ircBot *YnMIrC.Client, discordAdapter MessageSender) (*Forum
 		return nil, fmt.Errorf("nem sikerült létrehozni az adatbázis mappáját: %w", err)
 	}
 
-	db, err := sql.Open("sqlite3", cfg.DbPath)
+	db, err := sql.Open("sqlite3", cfg.DbPath+"?_journal_mode=WAL&_busy_timeout=5000&_synchronous=NORMAL")
 	if err != nil {
 		return nil, fmt.Errorf("nem sikerült megnyitni az adatbázist: %w", err)
 	}
@@ -123,6 +136,7 @@ func NewForumPlugin(ircBot *YnMIrC.Client, discordAdapter MessageSender) (*Forum
 		discordAdapter: discordAdapter,
 		config:         cfg,
 		db:             db,
+		stopChan:       make(chan struct{}),
 	}, nil
 }
 
@@ -130,22 +144,38 @@ func (p *ForumPlugin) StartPolling() {
 	//log.Printf("[Forum Plugin] Indítás: %d másodperces frissítéssel", p.config.IntervalS)
 	//log.Printf("[Forum Plugin] IRC csatornák: %v", p.config.IrcChannels)
 	//log.Printf("[Forum Plugin] Discord csatornák: %v", p.config.DiscordChannels)
-	
+
 	go func() {
 		// Első ellenőrzés csak akkor, amikor a bot csatlakozva van és
 		// bent van a célcsatornákban, különben a hír elveszne újraindításkor.
 		// Ha ez nem jön össze időben, a CheckRSS seen-logikája miatt a
 		// következő poll újrapróbálja, semmi nem vész el.
 		for i := 0; i < 60 && !p.ircReady(); i++ {
-			time.Sleep(time.Second)
+			select {
+			case <-p.stopChan:
+				return
+			case <-time.After(time.Second):
+			}
+		}
+		select {
+		case <-p.stopChan:
+			return
+		default:
 		}
 		p.CheckRSS()
-		
-		ticker := time.NewTicker(time.Duration(p.config.IntervalS) * time.Second)
+		interval := p.config.IntervalS
+		if interval <= 0 {
+			interval = 300
+		}
+		ticker := time.NewTicker(time.Duration(interval) * time.Second)
 		defer ticker.Stop()
-
-		for range ticker.C {
-			p.CheckRSS()
+		for {
+			select {
+			case <-ticker.C:
+				p.CheckRSS()
+			case <-p.stopChan:
+				return
+			}
 		}
 	}()
 }
@@ -157,7 +187,6 @@ func (p *ForumPlugin) Name() string {
 func (p *ForumPlugin) HandleMessage(msg YnMIrC.Message) string {
 	return ""
 }
-
 
 // ircReady igaz, ha a bot csatlakozva van és bent van minden célcsatornában.
 func (p *ForumPlugin) ircReady() bool {
@@ -227,11 +256,11 @@ func (p *ForumPlugin) CheckRSS() {
 		}
 
 		// IRC üzenet (sima szöveg)
-		ircMsg := fmt.Sprintf("📰: %s - Link: %s - Közzétéve: %s", 
+		ircMsg := fmt.Sprintf("📰: %s - Link: %s - Közzétéve: %s",
 			item.Title, item.Link, published)
 
 		// Discord üzenet (formázott)
-		discordMsg := fmt.Sprintf("📰 **Új fórum bejegyzés**\n**%s**\n🔗 %s\n📅 %s", 
+		discordMsg := fmt.Sprintf("📰 **Új fórum bejegyzés**\n**%s**\n🔗 %s\n📅 %s",
 			item.Title, item.Link, published)
 
 		// Küldés IRC csatornákra, ellenőrzötten. Seen csak akkor lesz,
@@ -281,10 +310,15 @@ func (p *ForumPlugin) CheckRSS() {
 }
 
 func (p *ForumPlugin) Stop() {
-	if p.db != nil {
-		p.db.Close()
+	p.stopOnce.Do(func() {
+		if p.stopChan != nil {
+			close(p.stopChan)
+		}
+		if p.db != nil {
+			p.db.Close()
+		}
 		log.Println("[Forum Plugin] Leállítva")
-	}
+	})
 }
 
 // OnTick - implements the Plugin interface
