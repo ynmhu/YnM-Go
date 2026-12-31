@@ -46,6 +46,18 @@ Un bot IRC puternic și modular scris în Go cu sistem de plugin. Conceput pentr
 
 ---
 
+## ▶️ Demo live — încearcă-l
+
+**[https://demo.ynm.hu](https://demo.ynm.hu)** — autentificare cu
+utilizatorul `demo`, parola `demo` (fără înregistrare), activează botul
+demo și testează pluginurile live în canalul `#YnM-Go` de pe LiberaChat
+(nick `YnM-Go-Demo`). Rulează un singur demo comun, maximum 30 de minute,
+apoi se oprește singur și își șterge datele temporare. Sunt active doar
+pluginuri sigure (`!help`, `!quote`, `!nevnap`, `!horoszkop`, `!lista`,
+`!szavazas`, `!fordit`, `!lang hu|ro|en`); comenzile periculoase (ssh,
+restart, update etc.) sunt oprite, iar demo-ul nu are acces la sistemul
+YnM de producție. Pagina demo este în HU/RO/EN (implicit: engleză).
+
 ## 🆕 Noutăți (2026-12-27 – 2026-12-28)
 
 O rundă mare de dezvoltare de două zile, totul live în producție pe rețeaua YnM:
