@@ -37,7 +37,7 @@ import (
 	"git.ynm.hu/markus/YnM-Go/YnMIrC"
 )
 
-const testToken = "123456789:AAEtesttokenfortests1234567890abcd"
+var testToken = "123456789:" + strings.Repeat("A", 35)
 
 type fakeDispatcher struct {
 	mu         sync.Mutex
